@@ -1,0 +1,99 @@
+# Checkmate AI Receptionist
+
+## Project Summary
+
+Checkmate AI Receptionist is an AI phone-answering system built for a real
+estate team, **Checkmate Group** (primary contact: **Bo**). The system:
+
+- Answers incoming calls to the business line.
+- Classifies each caller into one of: buyer, seller, existing client, vendor,
+  wrong number, likely spam, or unclear.
+- Collects lead information from callers.
+- Answers only pre-approved FAQs (never improvises answers outside that list).
+- Attempts to transfer calls under defined rules.
+- Saves all call data to a database.
+- Sends Bo a notification after each qualified call.
+
+This is a **pilot for one business only** — see hard rules below.
+
+## Hard Engineering Rules
+
+1. **TypeScript everywhere on the backend.**
+2. **Never write API keys or secrets directly in source code.** Always use
+   environment variables. Keep `.env.example` up to date with every required
+   variable name, with no real values.
+3. **Never commit `.env`** or any file containing real secrets.
+4. **This is a single-tenant pilot.** Do not build multi-tenant features,
+   billing, or a mobile app unless explicitly asked.
+5. **Before creating any custom MCP server, STOP and explain first:**
+   - What system access is needed.
+   - What tasks it would perform.
+   - Why a normal API/SDK call isn't sufficient.
+   Do not build one without explicit approval.
+6. **Before making a build-vs-buy or architecture decision** (e.g. hosting
+   provider, SMS provider), briefly lay out the tradeoffs and ask, unless the
+   decision has already been made in this file (see below).
+7. **The AI must never fabricate an answer** to a question outside its
+   approved FAQ list. It must never give legal, tax, financial, or lending
+   advice. It must never claim to be human if asked directly.
+
+## Decisions Already Made
+
+- **Voice platform:** ElevenLabs Agents (not Retell).
+- **Hosting:** TBD — decide during the deployment phase.
+- **Database:** Supabase.
+
+## Decisions Still Open (Section 20 — from Bo)
+
+### Call handling
+- Should the AI answer every call, missed calls, after-hours calls, or a separate number?
+- What business name and greeting should it use?
+- Should the AI identify itself as an automated assistant?
+- Should calls be recorded?
+- What hours should the AI operate?
+- What hours may it transfer calls?
+
+### Transfers
+- Which caller types should transfer immediately?
+- What number receives transfers?
+- What should happen when Bo is unavailable?
+- Should another team member receive backup transfers?
+
+### Notifications
+- SMS, email, or both?
+- Which calls should generate notifications?
+- Who should receive them?
+- What counts as urgent?
+
+### Buyer qualification
+- Which questions are required?
+- Which questions are optional?
+- Does Bo want to ask whether the buyer already has an agent?
+- What makes a buyer a qualified lead?
+
+### Seller qualification
+- Which questions are required?
+- What makes a seller a qualified lead?
+- Should the AI ask about property condition or estimated value?
+
+### FAQs
+- What exact questions may the AI answer?
+- What exact approved answers should it use?
+- What must always be referred to a human?
+
+### Appointments and CRM
+- Should the AI schedule appointments?
+- What calendar system is used?
+- Does Bo use a CRM?
+- Should leads automatically enter the CRM?
+
+### Volume and cost
+- Approximately how many calls arrive per day or week?
+- Average call length?
+- How many are believed to be spam?
+- How many are real buyer or seller calls?
+
+### Data
+- How long should transcripts and recordings be retained?
+- Who may view call information?
+- Does Bo need recordings, transcripts, or only summaries?
