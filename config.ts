@@ -8,31 +8,848 @@
  *
  * Override any value via environment variables (see each field below).
  * No real secrets or real contact info belong in this file's fallbacks —
- * only obviously-fake placeholders (e.g. reserved 555 phone numbers).
+ * only obviously-fake placeholders (e.g. reserved 555 phone numbers and the
+ * example.com domain).
+ *
+ * Structural validation (malformed values, contradictory settings) runs
+ * unconditionally, in every environment. A separate staging/production
+ * readiness gate (bottom of this file) additionally refuses to start in
+ * `staging` or `production` APP_MODE while required values are still
+ * placeholders, fake, missing, or unapproved — see `assertReadinessGate`.
+ *
+ * Error messages never include full phone numbers, email addresses, or
+ * other contact values — see `redactLast2`. At most the final two
+ * characters are shown, only where that's genuinely useful for debugging.
  */
+
+import { createHash, createHmac } from "node:crypto";
 
 function getEnvString(name: string, fallback: string): string {
   const value = process.env[name];
   return value === undefined || value === "" ? fallback : value;
 }
 
+// Only exact "true" / "false" (case-insensitive, trimmed) are accepted.
+// Anything else fails startup rather than silently coercing to a boolean.
 function getEnvBool(name: string, fallback: boolean): boolean {
   const value = process.env[name];
   if (value === undefined || value === "") return fallback;
-  return value.toLowerCase() === "true";
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "true") return true;
+  if (normalized === "false") return false;
+  throw new Error(
+    `Invalid value for ${name}: "${value}". Allowed values are "true" or "false".`
+  );
 }
 
-function getEnvNumber(name: string, fallback: number): number {
-  const value = process.env[name];
-  if (value === undefined || value === "") return fallback;
-  const parsed = Number(value);
-  return Number.isNaN(parsed) ? fallback : parsed;
+// Shows at most the final 2 characters of a value using a constant-length
+// prefix, so errors reveal neither the full value nor its length.
+function redactLast2(value: string): string {
+  if (value.length === 0) return "(empty)";
+  if (value.length <= 2) return "**";
+  return `**${value.slice(-2)}`;
 }
 
-function getEnvList(name: string, fallback: string[]): string[] {
+// ---------------------------------------------------------------------------
+// Operating mode
+// ---------------------------------------------------------------------------
+//
+// This is the ONE mechanism that decides whether the readiness gate runs.
+// There is deliberately no NODE_ENV or PRODUCTION_MODE fallback logic
+// anywhere in this file — APP_MODE must be set explicitly, and an
+// unset/unknown value fails startup rather than quietly defaulting to a
+// "safe" mode. "staging" and "production" both run the full gate.
+
+const APP_MODES = ["development", "test", "staging", "production"] as const;
+type AppMode = (typeof APP_MODES)[number];
+
+function getAppMode(): AppMode {
+  const raw = process.env.APP_MODE;
+  if (raw === undefined || raw.trim() === "") {
+    throw new Error(
+      `APP_MODE is required and was not set. Must be exactly one of: ${APP_MODES.join(", ")}.`
+    );
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (!(APP_MODES as readonly string[]).includes(normalized)) {
+    throw new Error(
+      `Invalid APP_MODE: "${raw}". Must be exactly one of: ${APP_MODES.join(", ")}.`
+    );
+  }
+  return normalized as AppMode;
+}
+
+const appMode = getAppMode();
+const isReadinessGateRequired = appMode === "staging" || appMode === "production";
+
+// ---------------------------------------------------------------------------
+// Answer mode
+// ---------------------------------------------------------------------------
+//
+// Replaces a plain ANSWER_CALLS_24X7 boolean: a boolean can only ever mean
+// "on" or "off", but call-answering behavior has more than two meaningful
+// states, and a boolean invites an implicit, undocumented default. There is
+// no undefined/implicit state here — ANSWER_MODE is required (no fallback)
+// and must be exactly one of the three values below, in every APP_MODE.
+//
+// - "always": answer every incoming call, 24/7, regardless of hours. This
+//   is the current pilot default (see PILOT_CONFIG.md).
+// - "business_hours_only": answer only during callHandling.operatingHours;
+//   outside those hours the call should go to voicemail/a message-only
+//   flow instead. Not consumed by any call-handling logic yet — reserved
+//   for future use once that logic exists.
+// - "missed_calls_only": the AI does not answer live at all; it only
+//   engages with calls a human/other system already missed (e.g. a
+//   callback/voicemail-drop flow). Also reserved for future use.
+const ANSWER_MODES = ["always", "business_hours_only", "missed_calls_only"] as const;
+type AnswerMode = (typeof ANSWER_MODES)[number];
+
+function getValidatedAnswerMode(name: string): AnswerMode {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") {
+    throw new Error(
+      `${name} is required and was not set. Must be exactly one of: ${ANSWER_MODES.join(", ")}.`
+    );
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (!(ANSWER_MODES as readonly string[]).includes(normalized)) {
+    throw new Error(
+      `Invalid value for ${name}: "${raw}". Must be exactly one of: ${ANSWER_MODES.join(", ")}.`
+    );
+  }
+  return normalized as AnswerMode;
+}
+
+const answerMode = getValidatedAnswerMode("ANSWER_MODE");
+
+function isValidIanaTimeZone(timeZone: string): boolean {
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getEnvTimeZone(name: string, fallback: string): string {
+  const value = getEnvString(name, fallback);
+  if (!isValidIanaTimeZone(value)) {
+    throw new Error(`Invalid IANA time zone for ${name}: "${value}".`);
+  }
+  return value;
+}
+
+// Retention days must be a finite positive whole number within a sane range
+// (1 day .. 10 years). Invalid values fail startup instead of falling back silently.
+function getValidatedRetentionDays(
+  name: string,
+  fallback: number,
+  { min, max }: { min: number; max: number }
+): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const parsed = Number(raw);
+  if (
+    !Number.isFinite(parsed) ||
+    !Number.isInteger(parsed) ||
+    parsed < min ||
+    parsed > max
+  ) {
+    throw new Error(
+      `Invalid value for ${name}: "${raw}". Must be a whole number between ${min} and ${max}.`
+    );
+  }
+  return parsed;
+}
+
+// ---------------------------------------------------------------------------
+// Days / hours validation
+// ---------------------------------------------------------------------------
+
+const ALLOWED_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
+type Day = (typeof ALLOWED_DAYS)[number];
+
+// Rejects empty lists, blank entries, values outside the fixed weekday set,
+// and duplicates. No silent filtering — a malformed entry fails startup.
+function getValidatedDays(name: string, fallback: readonly Day[]): Day[] {
   const value = process.env[name];
-  if (value === undefined || value === "") return fallback;
-  return value.split(",").map((item) => item.trim()).filter(Boolean);
+  const items =
+    value === undefined || value === ""
+      ? [...fallback]
+      : value.split(",").map((item) => item.trim());
+
+  if (items.length === 0) {
+    throw new Error(`Invalid value for ${name}: day list must not be empty.`);
+  }
+
+  const seen = new Set<string>();
+  for (const day of items) {
+    if (day === "") {
+      throw new Error(`Invalid value for ${name}: blank day entries are not allowed.`);
+    }
+    if (!(ALLOWED_DAYS as readonly string[]).includes(day)) {
+      throw new Error(
+        `Invalid day "${day}" for ${name}. Allowed values: ${ALLOWED_DAYS.join(", ")}.`
+      );
+    }
+    if (seen.has(day)) {
+      throw new Error(`Invalid value for ${name}: duplicate day "${day}".`);
+    }
+    seen.add(day);
+  }
+
+  return items as Day[];
+}
+
+const TIME_24H_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+// Strict 24-hour HH:MM only — "9:00", "24:00", "9am", etc. all fail startup.
+function getValidatedTime(name: string, fallback: string): string {
+  const value = getEnvString(name, fallback);
+  if (!TIME_24H_PATTERN.test(value)) {
+    throw new Error(
+      `Invalid time for ${name}: "${value}". Must be 24-hour HH:MM (e.g. "09:00").`
+    );
+  }
+  return value;
+}
+
+// The exact, documented interpretation of a day + overnight interval: a
+// listed day owns the interval beginning on that day and ending the
+// following morning. E.g. Mon 22:00-06:00 (overnight) means Monday 22:00
+// through Tuesday 06:00 — every consumer of `days`/`start`/`end`/`overnight`
+// must use this same interpretation, not invent its own.
+const OVERNIGHT_DAY_OWNERSHIP_RULE =
+  "Each listed day owns the interval starting on that day and ending the following calendar day's morning (e.g. Mon 22:00-06:00 means Monday 22:00 through Tuesday 06:00).";
+
+// An hours interval must have a genuine direction that matches `overnight`
+// exactly — nothing is silently corrected:
+//   overnight=false requires start < end (a same-day interval)
+//   overnight=true  requires start > end (an overnight interval)
+// Equal start/end is always invalid, regardless of `overnight`.
+function getValidatedHoursInterval(
+  startName: string,
+  startFallback: string,
+  endName: string,
+  endFallback: string,
+  overnightName: string
+): { start: string; end: string; overnight: boolean; dayOwnershipRule: string | null } {
+  const start = getValidatedTime(startName, startFallback);
+  const end = getValidatedTime(endName, endFallback);
+  const overnight = getEnvBool(overnightName, false);
+
+  if (start === end) {
+    throw new Error(
+      `Invalid hours interval: ${startName} and ${endName} must not be equal ("${start}").`
+    );
+  }
+
+  // "HH:MM" is fixed-width and zero-padded, so lexicographic comparison of
+  // the validated strings is equivalent to numeric time-of-day comparison.
+  const startBeforeEnd = start < end;
+
+  if (!overnight && !startBeforeEnd) {
+    throw new Error(
+      `Invalid hours interval: ${overnightName} is "false" but ${startName} ("${start}") is after ${endName} ("${end}"). A same-day interval requires ${startName} before ${endName} — fix the times, or set ${overnightName}="true" for an overnight interval.`
+    );
+  }
+  if (overnight && startBeforeEnd) {
+    throw new Error(
+      `Invalid hours interval: ${overnightName} is "true" but ${startName} ("${start}") is before ${endName} ("${end}"). An overnight interval requires ${startName} to be AFTER ${endName} (e.g. 22:00-06:00) — fix the times, or set ${overnightName}="false".`
+    );
+  }
+
+  return { start, end, overnight, dayOwnershipRule: overnight ? OVERNIGHT_DAY_OWNERSHIP_RULE : null };
+}
+
+// ---------------------------------------------------------------------------
+// Transfer categories
+// ---------------------------------------------------------------------------
+
+// Fixed set matching PILOT_CONFIG.md's 5 documented immediate-transfer
+// scenarios exactly. Not expanded via environment variables.
+const ALLOWED_TRANSFER_CATEGORIES = [
+  "qualified_buyer",
+  "qualified_seller",
+  "existing_client_urgent",
+  "callback_from_bo",
+  "bo_requested_transfer",
+] as const;
+
+// The runtime set must equal `required` exactly — same 5 members, no more,
+// no fewer, no duplicates, no blanks. An env override that drops or adds a
+// category fails startup rather than silently taking effect.
+function getExactCategorySet(name: string, required: readonly string[]): string[] {
+  const value = process.env[name];
+  if (value === undefined || value === "") return [...required];
+
+  const items = value.split(",").map((item) => item.trim());
+  if (items.some((item) => item === "")) {
+    throw new Error(`Invalid value for ${name}: blank category entries are not allowed.`);
+  }
+
+  const uniqueCount = new Set(items).size;
+  if (uniqueCount !== items.length) {
+    throw new Error(`Invalid value for ${name}: duplicate categories are not allowed.`);
+  }
+
+  const providedSet = new Set(items);
+  const requiredSet = new Set(required);
+  const missing = required.filter((category) => !providedSet.has(category));
+  const extra = items.filter((category) => !requiredSet.has(category));
+  if (missing.length > 0 || extra.length > 0) {
+    const parts: string[] = [];
+    if (missing.length > 0) parts.push(`missing: ${missing.join(", ")}`);
+    if (extra.length > 0) parts.push(`unexpected: ${extra.join(", ")}`);
+    throw new Error(
+      `Invalid value for ${name}: must contain exactly these categories — ${required.join(", ")} (${parts.join("; ")}).`
+    );
+  }
+
+  return items;
+}
+
+// A general "pick a subset of a fixed allowlist" validator, used for lists
+// that are allowed to be a subset (unlike transfer categories, which must
+// match exactly). Rejects blanks, unknown values, and duplicates without
+// ever silently dropping a bad entry. `allowEmpty` permits a genuinely
+// optional list (e.g. optional qualification questions).
+//
+// Unset (env var not present at all) falls back to `fallback`. An env var
+// that IS present but blank/whitespace-only is treated as an explicit,
+// deliberate empty list — not as "unset" — so it's distinguishable from
+// not configuring the variable at all: `allowEmpty` lists accept it as
+// `[]`, and lists that require at least one entry correctly reject it with
+// the "must not be empty" error below, rather than silently falling back
+// to defaults and masking the fact that something was explicitly cleared.
+function getValidatedAllowedList(
+  name: string,
+  fallback: readonly string[],
+  allowed: readonly string[],
+  options: { allowEmpty?: boolean } = {}
+): string[] {
+  const value = process.env[name];
+  let items: string[];
+  if (value === undefined) {
+    items = [...fallback];
+  } else if (value.trim() === "") {
+    items = [];
+  } else {
+    items = value.split(",").map((item) => item.trim());
+  }
+
+  if (!options.allowEmpty && items.length === 0) {
+    throw new Error(`Invalid value for ${name}: list must not be empty.`);
+  }
+
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (item === "") {
+      throw new Error(`Invalid value for ${name}: blank entries are not allowed.`);
+    }
+    if (!allowed.includes(item)) {
+      throw new Error(`Invalid value "${item}" for ${name}. Allowed values: ${allowed.join(", ")}.`);
+    }
+    if (seen.has(item)) {
+      throw new Error(`Invalid value for ${name}: duplicate entry "${item}".`);
+    }
+    seen.add(item);
+  }
+
+  return items;
+}
+
+// Every field in `mandatory` must be present in `list` — used so an env
+// override can narrow *which optional extras* are asked, but can never drop
+// a field the documented qualification rule structurally depends on.
+function assertContainsAll(name: string, list: readonly string[], mandatory: readonly string[]): void {
+  const missing = mandatory.filter((item) => !list.includes(item));
+  if (missing.length > 0) {
+    throw new Error(
+      `Invalid value for ${name}: missing field(s) required by the qualification rule: ${missing.join(", ")}. Environment configuration cannot weaken this documented rule.`
+    );
+  }
+}
+
+// At least one of `options` must be present in `list`.
+function assertContainsAtLeastOne(name: string, list: readonly string[], options: readonly string[]): void {
+  if (!options.some((option) => list.includes(option))) {
+    throw new Error(
+      `Invalid value for ${name}: must include at least one of ${options.join(", ")}, as required by the qualification rule.`
+    );
+  }
+}
+
+function assertDisjoint(
+  firstName: string,
+  first: readonly string[],
+  secondName: string,
+  second: readonly string[]
+): void {
+  const overlap = first.filter((item) => second.includes(item));
+  if (overlap.length > 0) {
+    throw new Error(
+      `Invalid configuration: ${firstName} and ${secondName} overlap: ${overlap.join(", ")}. A question cannot be both required and optional.`
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// FAQ topics and answers
+// ---------------------------------------------------------------------------
+
+// Fixed allowlist matching PILOT_CONFIG.md's approved FAQ topic list exactly
+// (Section 12). Not expanded via environment variables — Bo must approve any
+// addition, which means changing this constant, not setting an env var. None
+// of these topics touch legal, tax, financial, lending, or other advice the
+// AI must never give — that boundary is preserved by keeping this list fixed.
+const APPROVED_FAQ_TOPICS = [
+  "general_steps_buying_a_home",
+  "meaning_of_mortgage_preapproval",
+  "general_purpose_of_inspection",
+  "general_purpose_of_appraisal",
+  "basic_explanation_of_earnest_money",
+  "how_to_contact_checkmate_group",
+  "service_areas",
+  "business_hours",
+  "how_to_request_a_consultation",
+] as const;
+
+type FaqTopic = (typeof APPROVED_FAQ_TOPICS)[number];
+
+function isApprovedFaqTopic(value: string): value is FaqTopic {
+  return (APPROVED_FAQ_TOPICS as readonly string[]).includes(value);
+}
+
+// The mandatory FAQ refusal. Fixed constant — deliberately NOT read from an
+// environment variable, so it can't be blanked out or silently rewritten by
+// deployment config. This exact wording is what every unapproved or unknown
+// question must route to.
+const UNAPPROVED_FAQ_RESPONSE =
+  "I don't want to give you inaccurate information. I can take your details and have a member of the team follow up.";
+
+// An FAQ answer is either explicitly approved with non-blank text, or it is
+// unavailable (`approved: false`, `text: null`). There is no third state
+// where placeholder text is stored as if it were a real answer — a topic is
+// either genuinely approved, or it has nothing, forcing callers to fall back.
+interface FaqAnswerState {
+  approved: boolean;
+  text: string | null;
+}
+
+// Per topic: FAQ_ANSWER_APPROVED_<TOPIC> (bool, strict true/false) must be
+// explicitly "true" for env-provided text to count as approved — setting
+// FAQ_ANSWER_<TOPIC> alone does NOT auto-approve it. Claiming approval with
+// blank/whitespace-only text fails startup.
+function buildApprovedFaqAnswers(): Record<FaqTopic, FaqAnswerState> {
+  const answers = {} as Record<FaqTopic, FaqAnswerState>;
+  for (const topic of APPROVED_FAQ_TOPICS) {
+    const envKey = topic.toUpperCase();
+    const approved = getEnvBool(`FAQ_ANSWER_APPROVED_${envKey}`, false);
+    const rawText = getEnvString(`FAQ_ANSWER_${envKey}`, "");
+
+    if (approved && rawText.trim() === "") {
+      throw new Error(
+        `Invalid FAQ configuration for topic "${topic}": FAQ_ANSWER_APPROVED_${envKey} is "true" but FAQ_ANSWER_${envKey} is blank. An approved answer must have non-blank text.`
+      );
+    }
+
+    answers[topic] = approved
+      ? { approved: true, text: rawText.trim() }
+      : { approved: false, text: null };
+  }
+  return answers;
+}
+
+// A deterministic fingerprint of the exact, normalized topic+answer set —
+// NOT a manually-bumped version string. Any wording change (or a topic
+// flipping approved/unapproved) changes this digest. Iterates
+// APPROVED_FAQ_TOPICS in its fixed declared order so the result is stable
+// across runs regardless of environment variable ordering. FAQ content is
+// not secret (it's meant to be spoken to callers), so the full normalized
+// text is safe to include as hash input.
+function computeFaqFingerprint(answers: Record<FaqTopic, FaqAnswerState>): string {
+  const canonical = JSON.stringify(APPROVED_FAQ_TOPICS.map((topic) => {
+    const entry = answers[topic];
+    const value = entry.approved && entry.text ? entry.text.trim() : "UNAPPROVED";
+    return [topic, value];
+  }));
+  return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+const ALLOWED_NOTIFICATION_CHANNELS = ["sms", "email"] as const;
+type NotificationChannel = (typeof ALLOWED_NOTIFICATION_CHANNELS)[number];
+
+// Only "sms" and/or "email" — rejects unsupported, duplicate, or empty channels.
+function getValidatedNotificationChannels(
+  name: string,
+  fallback: readonly NotificationChannel[]
+): NotificationChannel[] {
+  const value = process.env[name];
+  const items =
+    value === undefined || value === ""
+      ? [...fallback]
+      : value.split(",").map((item) => item.trim().toLowerCase());
+
+  if (items.length === 0) {
+    throw new Error(`Invalid value for ${name}: at least one notification channel is required.`);
+  }
+
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (item === "") {
+      throw new Error(`Invalid value for ${name}: blank channel entries are not allowed.`);
+    }
+    if (!(ALLOWED_NOTIFICATION_CHANNELS as readonly string[]).includes(item)) {
+      throw new Error(
+        `Invalid channel "${item}" for ${name}. Allowed values: ${ALLOWED_NOTIFICATION_CHANNELS.join(", ")}.`
+      );
+    }
+    if (seen.has(item)) {
+      throw new Error(`Invalid value for ${name}: duplicate channel "${item}".`);
+    }
+    seen.add(item);
+  }
+
+  return items as NotificationChannel[];
+}
+
+// Fixed vocabulary of caller categories the system ever produces (matches
+// CLAUDE.md's classification list) — the allowlist for which categories can
+// trigger a notification.
+const ALLOWED_CALLER_CATEGORIES = [
+  "buyer",
+  "seller",
+  "existing_client",
+  "vendor",
+  "wrong_number",
+  "spam",
+  "unclear",
+] as const;
+
+// Fixed vocabulary of urgency labels used to flag a notification as high-priority.
+const ALLOWED_URGENT_CATEGORIES = [
+  "existing_client_urgent",
+  "failed_transfer",
+  "callback_from_bo",
+] as const;
+
+// ---------------------------------------------------------------------------
+// Buyer / seller qualification
+// ---------------------------------------------------------------------------
+
+const ALLOWED_BUYER_QUESTIONS = [
+  "name",
+  "phone_number",
+  "already_working_with_agent",
+  "preapproval_status",
+  "area_or_price_range",
+  "reason_for_calling",
+  "timeline",
+  "financing_type",
+  "specific_property_interest",
+] as const;
+
+const ALLOWED_SELLER_QUESTIONS = [
+  "name",
+  "phone_number",
+  "property_address",
+  "reason_for_selling_or_timeline",
+  "already_listed_with_agent",
+] as const;
+
+// Typed representation of PILOT_CONFIG.md's documented "qualified lead"
+// definitions. Deliberately NOT "all required questions answered" — that
+// would be a different (more permissive) rule than the one Bo described.
+// The structural fields (disqualifying condition, which detail(s) must be
+// present) are fixed, matching the current documented wording; `approved`
+// is a separate, explicit env-driven flag so the readiness gate can block
+// on this specific business rule until Bo confirms it — independent of the
+// general BO_READINESS_SIGNOFF catch-all.
+const BUYER_QUALIFICATION_RULE = {
+  approved: getEnvBool("BUYER_QUALIFICATION_RULE_APPROVED", false),
+  disqualifyIfAlreadyWorkingWithAgent: true,
+  requiredForQualification: ["name", "phone_number"] as const,
+  requiresAtLeastOneOf: ["preapproval_status", "timeline"] as const,
+};
+
+const SELLER_QUALIFICATION_RULE = {
+  approved: getEnvBool("SELLER_QUALIFICATION_RULE_APPROVED", false),
+  disqualifyIfAlreadyListedWithAgent: true,
+  requiredForQualification: ["name", "phone_number", "property_address"] as const,
+};
+
+// Fields the qualification rule structurally depends on: the data needed to
+// evaluate the disqualifying condition, plus (for buyers) at least one
+// qualifying detail. An env override may add extra questions, but can never
+// omit these — omitting one would silently weaken the documented rule.
+// This set matches PILOT_CONFIG.md's documented required-questions list
+// exactly (name, phone number, representation status, area/price range,
+// reason for calling) — the "at least one of" detail is checked separately.
+const BUYER_MANDATORY_REQUIRED_QUESTIONS = [
+  "name",
+  "phone_number",
+  "already_working_with_agent",
+  "area_or_price_range",
+  "reason_for_calling",
+] as const;
+const BUYER_MANDATORY_AT_LEAST_ONE_OF = ["preapproval_status", "timeline"] as const;
+// Matches PILOT_CONFIG.md's documented seller required-questions list
+// exactly (name, phone number, property address, reason for selling/
+// timeline, representation status).
+const SELLER_MANDATORY_REQUIRED_QUESTIONS = [
+  "name",
+  "phone_number",
+  "property_address",
+  "reason_for_selling_or_timeline",
+  "already_listed_with_agent",
+] as const;
+
+// ---------------------------------------------------------------------------
+// Obviously-fake placeholder values (never real secrets/contact info)
+// ---------------------------------------------------------------------------
+
+// Reserved-for-fiction phone number (555 numbers are never issued in the
+// North American Numbering Plan) — safe to keep in source, never a real one.
+const PLACEHOLDER_TRANSFER_PHONE_NUMBER = "+15555550100";
+const PLACEHOLDER_RECIPIENT_PHONE = "+15555550100";
+// example.com is reserved for documentation/placeholder use (RFC 2606).
+const PLACEHOLDER_RECIPIENT_EMAIL = "bo@example.com";
+
+// ---------------------------------------------------------------------------
+// Phone / email destination validation
+// ---------------------------------------------------------------------------
+
+// Strict E.164: "+" then 2-15 digits, first digit non-zero. No spaces, no
+// punctuation, no extensions.
+const E164_PATTERN = /^\+[1-9]\d{1,14}$/;
+// Reasonable (not full-RFC) email shape check: no whitespace, one "@", a
+// dotted domain on the right.
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Required destination — always resolves to a real or fake value, never
+// blank. Error messages never include the full value — only the env var
+// name, the failure reason, and (where useful) the last 2 characters.
+function getValidatedPhoneNumber(name: string, fallback: string): string {
+  const value = getEnvString(name, fallback);
+  const trimmed = value.trim();
+  if (trimmed !== value) {
+    throw new Error(`Invalid value for ${name}: leading/trailing whitespace is not allowed (value ends in "${redactLast2(value)}").`);
+  }
+  if (!E164_PATTERN.test(trimmed)) {
+    throw new Error(
+      `Invalid phone number for ${name}: must be E.164 format, e.g. "+15555550100" (value ends in "${redactLast2(trimmed)}").`
+    );
+  }
+  return trimmed;
+}
+
+// Optional destination (e.g. backup transfer number) — blank means "not set"
+// and skips format validation; anything non-blank must still be valid E.164.
+function getValidatedOptionalPhoneNumber(name: string, fallback: string): string {
+  const value = getEnvString(name, fallback);
+  if (value === "") return value;
+  const trimmed = value.trim();
+  if (trimmed !== value) {
+    throw new Error(`Invalid value for ${name}: leading/trailing whitespace is not allowed (value ends in "${redactLast2(value)}").`);
+  }
+  if (!E164_PATTERN.test(trimmed)) {
+    throw new Error(
+      `Invalid phone number for ${name}: must be E.164 format, e.g. "+15555550100", or blank to leave unset (value ends in "${redactLast2(trimmed)}").`
+    );
+  }
+  return trimmed;
+}
+
+function getValidatedEmail(name: string, fallback: string): string {
+  const value = getEnvString(name, fallback);
+  const trimmed = value.trim();
+  if (trimmed !== value) {
+    throw new Error(`Invalid value for ${name}: leading/trailing whitespace is not allowed (value ends in "${redactLast2(value)}").`);
+  }
+  if (!EMAIL_PATTERN.test(trimmed)) {
+    throw new Error(`Invalid email address for ${name}: must look like a valid email address (value ends in "${redactLast2(trimmed)}").`);
+  }
+  return trimmed;
+}
+
+// ---------------------------------------------------------------------------
+// Cross-validated values (computed before assembly so contradictions between
+// fields can be checked, not just each field in isolation)
+// ---------------------------------------------------------------------------
+
+// Recording invariant: only "both off" or "both on" are valid — any mixed
+// state (recording without storage, or storage without recording) is a
+// contradiction. Both default off.
+const callsRecorded = getEnvBool("CALLS_RECORDED", false);
+const storeRecordings = getEnvBool("STORE_RECORDINGS", false);
+if (callsRecorded !== storeRecordings) {
+  throw new Error(
+    `Invalid recording configuration: CALLS_RECORDED (${callsRecorded}) and STORE_RECORDINGS (${storeRecordings}) must match — only "both false" or "both true" are valid.`
+  );
+}
+
+const notificationChannels = getValidatedNotificationChannels("NOTIFICATION_CHANNELS", [
+  "sms",
+  "email",
+]);
+const notificationRecipientPhone = getValidatedPhoneNumber(
+  "NOTIFICATION_RECIPIENT_PHONE",
+  PLACEHOLDER_RECIPIENT_PHONE
+);
+const notificationRecipientEmail = getValidatedEmail(
+  "NOTIFICATION_RECIPIENT_EMAIL",
+  PLACEHOLDER_RECIPIENT_EMAIL
+);
+
+const transferPhoneNumber = getValidatedPhoneNumber(
+  "TRANSFER_PHONE_NUMBER",
+  PLACEHOLDER_TRANSFER_PHONE_NUMBER
+);
+const backupTransferPhoneNumber = getValidatedOptionalPhoneNumber("BACKUP_TRANSFER_PHONE_NUMBER", "");
+const immediateTransferCategories = getExactCategorySet(
+  "TRANSFER_CATEGORIES",
+  ALLOWED_TRANSFER_CATEGORIES
+);
+const faqApprovedAnswers = buildApprovedFaqAnswers();
+const faqFingerprint = computeFaqFingerprint(faqApprovedAnswers);
+
+const operatingDays = getValidatedDays("OPERATING_DAYS", ["Mon", "Tue", "Wed", "Thu", "Fri"]);
+const operatingHoursInterval = getValidatedHoursInterval(
+  "OPERATING_HOURS_START",
+  "09:00",
+  "OPERATING_HOURS_END",
+  "18:00",
+  "OPERATING_HOURS_OVERNIGHT"
+);
+const transferDays = getValidatedDays("TRANSFER_DAYS", ["Mon", "Tue", "Wed", "Thu", "Fri"]);
+const transferHoursInterval = getValidatedHoursInterval(
+  "TRANSFER_HOURS_START",
+  "09:00",
+  "TRANSFER_HOURS_END",
+  "18:00",
+  "TRANSFER_HOURS_OVERNIGHT"
+);
+
+// Buyer required questions must cover everything the qualification rule
+// depends on: contact info, representation status, and at least one
+// qualifying detail. An env override can add extras but can't drop these.
+const buyerRequiredQuestions = getValidatedAllowedList(
+  "BUYER_REQUIRED_QUESTIONS",
+  [
+    "name",
+    "phone_number",
+    "already_working_with_agent",
+    "preapproval_status",
+    "area_or_price_range",
+    "reason_for_calling",
+  ],
+  ALLOWED_BUYER_QUESTIONS
+);
+assertContainsAll("BUYER_REQUIRED_QUESTIONS", buyerRequiredQuestions, BUYER_MANDATORY_REQUIRED_QUESTIONS);
+assertContainsAtLeastOne("BUYER_REQUIRED_QUESTIONS", buyerRequiredQuestions, BUYER_MANDATORY_AT_LEAST_ONE_OF);
+
+const buyerOptionalQuestions = getValidatedAllowedList(
+  "BUYER_OPTIONAL_QUESTIONS",
+  ["timeline", "financing_type", "specific_property_interest"],
+  ALLOWED_BUYER_QUESTIONS,
+  { allowEmpty: true }
+);
+assertDisjoint(
+  "BUYER_REQUIRED_QUESTIONS",
+  buyerRequiredQuestions,
+  "BUYER_OPTIONAL_QUESTIONS",
+  buyerOptionalQuestions
+);
+
+// Cross-field check: the buyer qualification rule disqualifies a buyer
+// already working with another agent, which requires actually asking the
+// question. BUYER_ASK_HAS_AGENT="false" while that dependency exists is a
+// direct contradiction, not a placeholder-approval issue — so it fails
+// startup unconditionally, in every APP_MODE.
+const askWhetherBuyerHasAgent = getEnvBool("BUYER_ASK_HAS_AGENT", true);
+if (BUYER_QUALIFICATION_RULE.disqualifyIfAlreadyWorkingWithAgent && !askWhetherBuyerHasAgent) {
+  throw new Error(
+    'Invalid configuration: BUYER_ASK_HAS_AGENT is "false", but the buyer qualification rule depends on knowing whether the buyer already has an agent. Set BUYER_ASK_HAS_AGENT="true", or this contradicts the documented qualification rule.'
+  );
+}
+
+const sellerRequiredQuestions = getValidatedAllowedList(
+  "SELLER_REQUIRED_QUESTIONS",
+  [
+    "name",
+    "phone_number",
+    "property_address",
+    "reason_for_selling_or_timeline",
+    "already_listed_with_agent",
+  ],
+  ALLOWED_SELLER_QUESTIONS
+);
+assertContainsAll("SELLER_REQUIRED_QUESTIONS", sellerRequiredQuestions, SELLER_MANDATORY_REQUIRED_QUESTIONS);
+
+const sellerAskPropertyConditionOrValue = getEnvBool("SELLER_ASK_CONDITION_OR_VALUE", false);
+
+// Cross-field checks: the AI can't schedule appointments without a calendar
+// system to schedule them into, and leads can't auto-enter a CRM that isn't
+// enabled. Both are structural contradictions, not placeholder-approval
+// issues, so they fail startup unconditionally, in every APP_MODE.
+const aiSchedulesAppointments = getEnvBool("AI_SCHEDULES_APPOINTMENTS", false);
+const calendarSystem = getEnvString("CALENDAR_SYSTEM", "");
+if (aiSchedulesAppointments && calendarSystem.trim() === "") {
+  throw new Error(
+    'Invalid configuration: AI_SCHEDULES_APPOINTMENTS is "true" but CALENDAR_SYSTEM is blank — a calendar system must be configured before the AI can schedule appointments. Set CALENDAR_SYSTEM, or set AI_SCHEDULES_APPOINTMENTS="false".'
+  );
+}
+
+const crmEnabled = getEnvBool("CRM_ENABLED", false);
+const leadsAutoEnterCrm = getEnvBool("LEADS_AUTO_ENTER_CRM", false);
+if (leadsAutoEnterCrm && !crmEnabled) {
+  throw new Error(
+    'Invalid configuration: LEADS_AUTO_ENTER_CRM is "true" but CRM_ENABLED is "false" — leads cannot auto-enter a CRM that isn\'t enabled. Set CRM_ENABLED="true", or set LEADS_AUTO_ENTER_CRM="false".'
+  );
+}
+
+// Hoisted so the business-hours FAQ consistency check below can use it
+// before config.callHandling.timeZone exists.
+const businessTimeZone = getEnvTimeZone("BUSINESS_TIME_ZONE", "America/New_York");
+
+// The business_hours FAQ answer must actually say the current runtime
+// hours, or a caller could be told something the schedule no longer
+// matches. Rather than fragile free-text parsing, this requires the
+// approved answer text to contain the canonical rendered hours string
+// verbatim — tone/wording around it stays fully editable, but the hours
+// themselves can't silently drift out of sync with callHandling.operatingHours.
+function formatOperatingHoursSummary(
+  days: readonly string[],
+  start: string,
+  end: string,
+  overnight: boolean,
+  timeZone: string
+): string {
+  const direction = overnight ? `${start}–${end} (overnight)` : `${start}–${end}`;
+  return `${days.join(", ")} ${direction} ${timeZone}`;
+}
+
+const businessHoursSummary = formatOperatingHoursSummary(
+  operatingDays,
+  operatingHoursInterval.start,
+  operatingHoursInterval.end,
+  operatingHoursInterval.overnight,
+  businessTimeZone
+);
+const businessHoursFaqAnswer = faqApprovedAnswers.business_hours;
+if (
+  businessHoursFaqAnswer.approved &&
+  businessHoursFaqAnswer.text &&
+  !businessHoursFaqAnswer.text.includes(businessHoursSummary)
+) {
+  throw new Error(
+    `Invalid FAQ configuration for topic "business_hours": FAQ_ANSWER_BUSINESS_HOURS does not contain the current runtime hours summary ("${businessHoursSummary}"). To keep the spoken answer from drifting out of sync with the runtime schedule, the answer text must include this exact string verbatim — update FAQ_ANSWER_BUSINESS_HOURS, or update the operating-hours configuration to match.`
+  );
 }
 
 export const config = {
@@ -45,135 +862,144 @@ export const config = {
       "Thank you for calling Checkmate Group, this is an automated assistant. How can I help you today?"
     ),
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    identifiesAsAutomatedAssistant: getEnvBool(
-      "IDENTIFIES_AS_AUTOMATED",
-      true
-    ),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — needs consent/legal review
-    callsRecorded: getEnvBool("CALLS_RECORDED", true),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
+    identifiesAsAutomatedAssistant: getEnvBool("IDENTIFIES_AS_AUTOMATED", true),
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — governs whether/when calls are
+    // answered. Required, no default — see ANSWER_MODES above. Deliberately
+    // independent of operatingHours/transferHours below — those govern
+    // transfer eligibility only, not whether the AI picks up.
+    answerMode,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — defaults to false (no recording)
+    // until explicitly approved; requires legal/consent review before flipping.
+    callsRecorded,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — shared IANA zone for operating & transfer hours below.
+    timeZone: businessTimeZone,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — labeling/reference hours only; does
+    // NOT control call answering (see answerCalls24x7 above).
     operatingHours: {
-      days: getEnvList("OPERATING_DAYS", ["Mon", "Tue", "Wed", "Thu", "Fri"]),
-      start: getEnvString("OPERATING_HOURS_START", "09:00"),
-      end: getEnvString("OPERATING_HOURS_END", "18:00"),
+      days: operatingDays,
+      start: operatingHoursInterval.start,
+      end: operatingHoursInterval.end,
+      overnight: operatingHoursInterval.overnight,
+      dayOwnershipRule: operatingHoursInterval.dayOwnershipRule,
     },
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — governs transfer eligibility only.
     transferHours: {
-      days: getEnvList("TRANSFER_DAYS", ["Mon", "Tue", "Wed", "Thu", "Fri"]),
-      start: getEnvString("TRANSFER_HOURS_START", "09:00"),
-      end: getEnvString("TRANSFER_HOURS_END", "18:00"),
+      days: transferDays,
+      start: transferHoursInterval.start,
+      end: transferHoursInterval.end,
+      overnight: transferHoursInterval.overnight,
+      dayOwnershipRule: transferHoursInterval.dayOwnershipRule,
     },
   },
 
   transfers: {
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    immediateTransferCategories: getEnvList("TRANSFER_CATEGORIES", [
-      "qualified_buyer",
-      "qualified_seller",
-      "existing_client_urgent",
-    ]),
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — must exactly match the 5 documented
+    // scenarios; an env override that adds, drops, or duplicates a category fails startup.
+    immediateTransferCategories,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
     // Fallback is an obviously-fake, reserved-for-fiction number.
     // Never replace this fallback with a real number — set TRANSFER_PHONE_NUMBER instead.
-    transferPhoneNumber: getEnvString("TRANSFER_PHONE_NUMBER", "+15555550100"),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    backupTransferPhoneNumber: getEnvString("BACKUP_TRANSFER_PHONE_NUMBER", ""),
+    transferPhoneNumber,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — blank means "not configured"; if set, must be valid E.164.
+    backupTransferPhoneNumber,
   },
 
   notifications: {
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — "sms", "email", or both only.
+    channels: notificationChannels,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    channels: getEnvList("NOTIFICATION_CHANNELS", ["sms", "email"]),
+    notifyOnCategories: getValidatedAllowedList(
+      "NOTIFY_ON_CATEGORIES",
+      ["buyer", "seller", "existing_client", "vendor"],
+      ALLOWED_CALLER_CATEGORIES
+    ),
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    notifyOnCategories: getEnvList("NOTIFY_ON_CATEGORIES", [
-      "buyer",
-      "seller",
-      "existing_client",
-      "vendor",
-    ]),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    urgentCategories: getEnvList("URGENT_CATEGORIES", [
-      "existing_client_urgent",
-      "failed_transfer",
-      "callback_from_bo",
-    ]),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — no real contact info hardcoded
-    recipientPhone: getEnvString("NOTIFICATION_RECIPIENT_PHONE", ""),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — no real contact info hardcoded
-    recipientEmail: getEnvString("NOTIFICATION_RECIPIENT_EMAIL", ""),
+    urgentCategories: getValidatedAllowedList(
+      "URGENT_CATEGORIES",
+      ["existing_client_urgent", "failed_transfer", "callback_from_bo"],
+      ALLOWED_URGENT_CATEGORIES
+    ),
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — fake placeholder; strict E.164; required non-blank if "sms" is active
+    recipientPhone: notificationRecipientPhone,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — fake placeholder; strict email format; required non-blank if "email" is active
+    recipientEmail: notificationRecipientEmail,
   },
 
   buyerQualification: {
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — must include name, phone_number,
+    // already_working_with_agent, and at least one of preapproval_status/
+    // timeline; enforced unconditionally, cannot be weakened via env config.
+    requiredQuestions: buyerRequiredQuestions,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    requiredQuestions: getEnvList("BUYER_REQUIRED_QUESTIONS", [
-      "name",
-      "phone_number",
-      "already_working_with_agent",
-      "preapproval_status",
-      "area_or_price_range",
-      "reason_for_calling",
-    ]),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    optionalQuestions: getEnvList("BUYER_OPTIONAL_QUESTIONS", [
-      "timeline",
-      "financing_type",
-      "specific_property_interest",
-    ]),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    askWhetherBuyerHasAgent: getEnvBool("BUYER_ASK_HAS_AGENT", true),
+    optionalQuestions: buyerOptionalQuestions,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — must be true; see the cross-field
+    // check above (BUYER_ASK_HAS_AGENT="false" fails startup).
+    askWhetherBuyerHasAgent,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — see BUYER_QUALIFICATION_RULE_APPROVED;
+    // this is NOT "all required questions answered" — qualification also
+    // requires the caller not already be working with another agent, plus
+    // at least one of requiresAtLeastOneOf.
+    qualifiedLeadRule: BUYER_QUALIFICATION_RULE,
   },
 
   sellerQualification: {
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — must include name, phone_number,
+    // property_address, and already_listed_with_agent; enforced
+    // unconditionally, cannot be weakened via env config.
+    requiredQuestions: sellerRequiredQuestions,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    requiredQuestions: getEnvList("SELLER_REQUIRED_QUESTIONS", [
-      "name",
-      "phone_number",
-      "property_address",
-      "reason_for_selling_or_timeline",
-      "already_listed_with_agent",
-    ]),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    askPropertyConditionOrValue: getEnvBool(
-      "SELLER_ASK_CONDITION_OR_VALUE",
-      false
-    ),
+    askPropertyConditionOrValue: sellerAskPropertyConditionOrValue,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — see SELLER_QUALIFICATION_RULE_APPROVED;
+    // this is NOT "all required questions answered" — qualification also
+    // requires the property not already be listed with another agent.
+    qualifiedLeadRule: SELLER_QUALIFICATION_RULE,
   },
 
   faq: {
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — exactly Section 12's list, no more, no less
-    approvedTopics: getEnvList("FAQ_APPROVED_TOPICS", [
-      "general_steps_buying_a_home",
-      "meaning_of_mortgage_preapproval",
-      "general_purpose_of_inspection",
-      "general_purpose_of_appraisal",
-      "basic_explanation_of_earnest_money",
-      "how_to_contact_checkmate_group",
-      "service_areas",
-      "business_hours",
-      "how_to_request_a_consultation",
-    ]),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — required verbatim fallback for unapproved questions
-    unapprovedQuestionResponse: getEnvString(
-      "FAQ_UNAPPROVED_RESPONSE",
-      "I don't want to give you inaccurate information. I can take your details and have a member of the team follow up."
-    ),
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — exactly Section 12's list, no more, no
+    // less. Fixed constant, not configurable via environment variables.
+    approvedTopics: APPROVED_FAQ_TOPICS,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — each topic is either approved with
+    // real text, or unavailable (never placeholder text masquerading as approved).
+    approvedAnswers: faqApprovedAnswers,
+    // Fixed constant, not configurable — see UNAPPROVED_FAQ_RESPONSE above.
+    // Required verbatim fallback for unapproved and unknown questions
+    // (including legal/tax/financial/lending advice, which is never approved).
+    unapprovedQuestionResponse: UNAPPROVED_FAQ_RESPONSE,
+    // Deterministic SHA-256 fingerprint of the exact topic+answer set (NOT a
+    // manually-bumped version string). Changes automatically if any answer's
+    // wording changes, or a topic's approval state flips. The readiness gate
+    // requires the deployment to declare this same fingerprint.
+    fingerprint: faqFingerprint,
+    // The exact hours string FAQ_ANSWER_BUSINESS_HOURS must contain verbatim
+    // — see the consistency check above. Exposed so anyone writing/reviewing
+    // that answer knows precisely what substring is required.
+    businessHoursSummary,
   },
 
   appointmentsAndCrm: {
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — see cross-field check above:
+    // requires non-blank CALENDAR_SYSTEM.
+    aiSchedulesAppointments,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    aiSchedulesAppointments: getEnvBool("AI_SCHEDULES_APPOINTMENTS", false),
+    calendarSystem,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    calendarSystem: getEnvString("CALENDAR_SYSTEM", ""),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    crmEnabled: getEnvBool("CRM_ENABLED", false),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    leadsAutoEnterCrm: getEnvBool("LEADS_AUTO_ENTER_CRM", false),
+    crmEnabled,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — see cross-field check above:
+    // requires CRM_ENABLED="true".
+    leadsAutoEnterCrm,
   },
 
   data: {
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — needs legal review before treated as final
-    retentionDays: getEnvNumber("DATA_RETENTION_DAYS", 90),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    storeRecordings: getEnvBool("STORE_RECORDINGS", true),
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — needs legal review before treated as
+    // final. Validated as a whole number of days between 1 and 3650 (10 years).
+    retentionDays: getValidatedRetentionDays("DATA_RETENTION_DAYS", 90, {
+      min: 1,
+      max: 3650,
+    }),
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — defaults to false; must match
+    // callsRecorded exactly (see recording invariant check above).
+    storeRecordings,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
     storeTranscripts: getEnvBool("STORE_TRANSCRIPTS", true),
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
@@ -182,3 +1008,363 @@ export const config = {
 } as const;
 
 export type PilotConfig = typeof config;
+
+// The only sanctioned way to read an FAQ answer. Accepts arbitrary runtime
+// input (e.g. a topic string coming off a webhook payload) and NEVER throws:
+// unknown, malformed, or non-string input all resolve to the same mandated
+// refusal response rather than raising an error or exposing unapproved text.
+export function getApprovedFaqAnswer(topic: string): string {
+  if (typeof topic !== "string") {
+    return UNAPPROVED_FAQ_RESPONSE;
+  }
+  const normalized = topic.trim();
+  if (!isApprovedFaqTopic(normalized)) {
+    return UNAPPROVED_FAQ_RESPONSE;
+  }
+  const entry = config.faq.approvedAnswers[normalized];
+  return entry.approved && entry.text ? entry.text : UNAPPROVED_FAQ_RESPONSE;
+}
+
+// ---------------------------------------------------------------------------
+// Recording/retention policy fingerprint — binds legal-review confirmation
+// to the actual policy
+// ---------------------------------------------------------------------------
+//
+// The same pattern used for the FAQ and readiness fingerprints: a
+// deterministic SHA-256 digest of exactly the settings a legal/consent
+// review is actually confirming (whether calls are recorded, whether that
+// recording is stored, whether transcripts/summaries are stored, and the
+// retention period). If any of these change after RECORDING_LEGAL_REVIEW_CONFIRMED
+// was set, this digest changes too, and the readiness gate requires
+// re-confirmation against the new value — a stale confirmation from before
+// the change can no longer silently satisfy the gate.
+function computeRecordingPolicyFingerprint(): string {
+  const parts: Array<[string, string]> = [
+    ["callsRecorded", String(config.callHandling.callsRecorded)],
+    ["storeRecordings", String(config.data.storeRecordings)],
+    ["storeTranscripts", String(config.data.storeTranscripts)],
+    ["storeSummaries", String(config.data.storeSummaries)],
+    ["retentionDays", String(config.data.retentionDays)],
+  ];
+  const canonical = JSON.stringify(parts);
+  return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+const recordingPolicyFingerprint = computeRecordingPolicyFingerprint();
+
+// Exposed for the approval workflow so operators can obtain the exact value
+// legal/consent review must approve without parsing an error message.
+export const computedRecordingPolicyFingerprint = recordingPolicyFingerprint;
+
+// ---------------------------------------------------------------------------
+// Readiness fingerprint — binds signoff to the actual configuration
+// ---------------------------------------------------------------------------
+//
+// A deterministic HMAC-SHA-256 digest of every safety-critical setting Bo is
+// actually approving: greeting, hours, transfer rules, notification rules,
+// qualification rules/questions, appointment/CRM settings, recording
+// choices, retention, and the FAQ fingerprint. Changing ANY of these changes
+// this digest, which
+// automatically invalidates a previously-approved signoff (the deployment's
+// stale approved-fingerprint env var will no longer match). Deliberately a
+// single local hash — no database, no external approval service.
+//
+// A keyed HMAC binds the fingerprint to the complete contact destinations
+// without making their low-entropy values recoverable by brute force from a
+// public digest. Staging/production require an explicit high-entropy key;
+// development/test use a fixed non-secret key solely for local reproducibility.
+const READINESS_FINGERPRINT_HEX_PATTERN = /^[0-9a-fA-F]{64}$/;
+
+// True only if `value` is well-formed base64 (correct alphabet, correct
+// padding, round-trips cleanly through decode+re-encode) AND decodes to at
+// least `minBytes` bytes. A merely long-enough ASCII string that isn't
+// actually valid base64 (e.g. a passphrase) must NOT pass this check.
+function isValidBase64WithMinBytes(value: string, minBytes: number): boolean {
+  if (value.length === 0 || value.length % 4 !== 0) return false;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(value)) return false;
+  const decoded = Buffer.from(value, "base64");
+  if (decoded.toString("base64") !== value) return false;
+  return decoded.length >= minBytes;
+}
+
+// Defense-in-depth ONLY: catches obviously-not-random values that would
+// otherwise pass the format check above — all one character (all zeros,
+// all f's, ...), the whole key being a short unit repeated (e.g.
+// "0123456789abcdef" x4), or a monotonic ascending/descending hex run.
+// This is NOT an entropy check and cannot be one — no code-level check can
+// verify a value is genuinely random. It only rules out a few extremely
+// common placeholder shapes; a merely low-quality but non-obvious key would
+// still pass. Real randomness requires generating the key with
+// `openssl rand -hex 32`.
+function looksObviouslyWeak(raw: string): boolean {
+  const value = raw.toLowerCase();
+
+  // The whole string is a short unit repeated — period 1 (all one
+  // character, e.g. all zeros/f's) is just the smallest case of this.
+  for (let period = 1; period <= Math.floor(value.length / 2); period++) {
+    if (value.length % period !== 0) continue;
+    const unit = value.slice(0, period);
+    if (unit.repeat(value.length / period) === value) return true;
+  }
+
+  // A monotonic ascending or descending run across every hex nibble (e.g.
+  // "0123456789abcdef0123456789abcdef...", wrapping mod 16).
+  if (/^[0-9a-f]+$/.test(value)) {
+    const nibbles = [...value].map((ch) => parseInt(ch, 16));
+    const ascending = nibbles.every((n, i) => i === 0 || n === (nibbles[i - 1] + 1) % 16);
+    const descending = nibbles.every((n, i) => i === 0 || n === (nibbles[i - 1] + 15) % 16);
+    if (ascending || descending) return true;
+  }
+
+  return false;
+}
+
+// Must be either exactly 64 hex characters (e.g. `openssl rand -hex 32`) or
+// base64 decoding to at least 32 bytes (e.g. `openssl rand -base64 32`).
+// Anything else is rejected even if it's 32+ characters long — length alone
+// doesn't guarantee the value is actual high-entropy key material rather
+// than, say, a memorable passphrase.
+function getValidatedReadinessFingerprintKey(): string {
+  const raw = process.env.READINESS_FINGERPRINT_HMAC_KEY;
+
+  if (raw === undefined || raw === "") {
+    if (!isReadinessGateRequired) {
+      return "development-only-readiness-fingerprint-key";
+    }
+    throw new Error(
+      "READINESS_FINGERPRINT_HMAC_KEY is required in staging/production. Must be either exactly 64 hexadecimal characters or base64 decoding to at least 32 bytes — generate one with `openssl rand -hex 32`."
+    );
+  }
+
+  if (READINESS_FINGERPRINT_HEX_PATTERN.test(raw) || isValidBase64WithMinBytes(raw, 32)) {
+    if (looksObviouslyWeak(raw)) {
+      throw new Error(
+        "Invalid value for READINESS_FINGERPRINT_HMAC_KEY: this value is well-formed but looks like an obviously non-random placeholder (all one character, a short repeated pattern, or a simple sequential run) rather than real key material. Generate a genuinely random key with `openssl rand -hex 32`."
+      );
+    }
+    return raw;
+  }
+
+  throw new Error(
+    "Invalid value for READINESS_FINGERPRINT_HMAC_KEY: must be either exactly 64 hexadecimal characters or valid base64 decoding to at least 32 bytes (e.g. generate with `openssl rand -hex 32`)."
+  );
+}
+
+const readinessFingerprintKey = getValidatedReadinessFingerprintKey();
+
+function computeReadinessFingerprint(): string {
+  const parts: Array<[string, string]> = [
+    ["businessName", config.callHandling.businessName],
+    ["greeting", config.callHandling.greeting],
+    ["identifiesAsAutomatedAssistant", String(config.callHandling.identifiesAsAutomatedAssistant)],
+    ["answerMode", config.callHandling.answerMode],
+    ["callsRecorded", String(config.callHandling.callsRecorded)],
+    ["timeZone", config.callHandling.timeZone],
+    ["operatingHours.days", config.callHandling.operatingHours.days.join(",")],
+    ["operatingHours.start", config.callHandling.operatingHours.start],
+    ["operatingHours.end", config.callHandling.operatingHours.end],
+    ["operatingHours.overnight", String(config.callHandling.operatingHours.overnight)],
+    ["transferHours.days", config.callHandling.transferHours.days.join(",")],
+    ["transferHours.start", config.callHandling.transferHours.start],
+    ["transferHours.end", config.callHandling.transferHours.end],
+    ["transferHours.overnight", String(config.callHandling.transferHours.overnight)],
+    ["immediateTransferCategories", config.transfers.immediateTransferCategories.join(",")],
+    ["transferPhoneNumber", config.transfers.transferPhoneNumber],
+    ["backupTransferPhoneNumber", config.transfers.backupTransferPhoneNumber],
+    ["notificationChannels", config.notifications.channels.join(",")],
+    ["notifyOnCategories", config.notifications.notifyOnCategories.join(",")],
+    ["urgentCategories", config.notifications.urgentCategories.join(",")],
+    ["notificationRecipientPhone", config.notifications.recipientPhone],
+    ["notificationRecipientEmail", config.notifications.recipientEmail],
+    ["buyerRequiredQuestions", config.buyerQualification.requiredQuestions.join(",")],
+    ["buyerOptionalQuestions", config.buyerQualification.optionalQuestions.join(",")],
+    ["buyerAskWhetherHasAgent", String(config.buyerQualification.askWhetherBuyerHasAgent)],
+    [
+      "buyerDisqualifyIfAlreadyWorkingWithAgent",
+      String(config.buyerQualification.qualifiedLeadRule.disqualifyIfAlreadyWorkingWithAgent),
+    ],
+    [
+      "buyerRequiredForQualification",
+      config.buyerQualification.qualifiedLeadRule.requiredForQualification.join(","),
+    ],
+    [
+      "buyerRequiresAtLeastOneOf",
+      config.buyerQualification.qualifiedLeadRule.requiresAtLeastOneOf.join(","),
+    ],
+    ["sellerRequiredQuestions", config.sellerQualification.requiredQuestions.join(",")],
+    ["sellerAskPropertyConditionOrValue", String(config.sellerQualification.askPropertyConditionOrValue)],
+    [
+      "sellerDisqualifyIfAlreadyListedWithAgent",
+      String(config.sellerQualification.qualifiedLeadRule.disqualifyIfAlreadyListedWithAgent),
+    ],
+    [
+      "sellerRequiredForQualification",
+      config.sellerQualification.qualifiedLeadRule.requiredForQualification.join(","),
+    ],
+    ["aiSchedulesAppointments", String(config.appointmentsAndCrm.aiSchedulesAppointments)],
+    ["calendarSystem", config.appointmentsAndCrm.calendarSystem],
+    ["crmEnabled", String(config.appointmentsAndCrm.crmEnabled)],
+    ["leadsAutoEnterCrm", String(config.appointmentsAndCrm.leadsAutoEnterCrm)],
+    ["recordingPolicyFingerprint", recordingPolicyFingerprint],
+    ["faqFingerprint", config.faq.fingerprint],
+  ];
+  const canonical = JSON.stringify(parts);
+  return createHmac("sha256", readinessFingerprintKey)
+    .update(canonical, "utf8")
+    .digest("hex");
+}
+
+const readinessFingerprint = computeReadinessFingerprint();
+
+// Exposed for the approval workflow so operators can obtain the exact value
+// Bo must approve without parsing an error message.
+export const computedReadinessFingerprint = readinessFingerprint;
+
+// ---------------------------------------------------------------------------
+// Staging / production readiness gate
+// ---------------------------------------------------------------------------
+//
+// Structural validation above (malformed values, contradictions) runs in
+// every APP_MODE. This gate additionally blocks `staging` and `production`
+// startup while values are still placeholders, fake, missing, or unapproved
+// — `development` and `test` are unaffected and may keep every placeholder.
+//
+// Logging a warning is not enough here: any failure throws and stops startup.
+
+function assertReadinessGate(): void {
+  if (!isReadinessGateRequired) return;
+
+  const problems: string[] = [];
+
+  // Binds Bo's signoff to the actual configuration: BOTH an explicit "yes"
+  // AND a matching fingerprint of the safety-critical settings are required.
+  // Any material change (greeting, hours, transfer/notification rules,
+  // qualification rules, recording choices, retention, FAQ content)
+  // recomputes the fingerprint and silently invalidates a stale signoff.
+  if (!getEnvBool("BO_READINESS_SIGNOFF", false)) {
+    problems.push(
+      `BO_READINESS_SIGNOFF must be set to "true" — Bo has not confirmed this configuration is ready for ${appMode}.`
+    );
+  }
+  const deployedReadinessFingerprint = getEnvString("READINESS_APPROVED_FINGERPRINT", "").trim().toLowerCase();
+  if (deployedReadinessFingerprint !== readinessFingerprint) {
+    problems.push(
+      `READINESS_APPROVED_FINGERPRINT does not match the current configuration fingerprint (expected "${readinessFingerprint}", got ${
+        deployedReadinessFingerprint === "" ? "nothing" : `"${deployedReadinessFingerprint}"`
+      }). Any change to greeting, hours, transfer/notification rules, qualification rules, recording choices, retention, or FAQ content invalidates a previous signoff — get Bo to re-approve the new fingerprint.`
+    );
+  }
+
+  // Trim/normalize defensively before every comparison below, even though
+  // upstream validation already guarantees these values are clean — so
+  // whitespace can never be the reason a placeholder slips past this gate.
+  const transferPhoneNumberNormalized = config.transfers.transferPhoneNumber.trim();
+  if (
+    transferPhoneNumberNormalized === "" ||
+    transferPhoneNumberNormalized === PLACEHOLDER_TRANSFER_PHONE_NUMBER
+  ) {
+    problems.push(
+      `TRANSFER_PHONE_NUMBER is missing or still the fake placeholder number (${PLACEHOLDER_TRANSFER_PHONE_NUMBER}).`
+    );
+  }
+
+  const recipientPhoneNormalized = config.notifications.recipientPhone.trim();
+  if (
+    config.notifications.channels.includes("sms") &&
+    recipientPhoneNormalized === PLACEHOLDER_RECIPIENT_PHONE
+  ) {
+    problems.push(
+      `NOTIFICATION_RECIPIENT_PHONE is still the fake placeholder number (${PLACEHOLDER_RECIPIENT_PHONE}).`
+    );
+  }
+
+  const recipientEmailNormalized = config.notifications.recipientEmail.trim().toLowerCase();
+  if (
+    config.notifications.channels.includes("email") &&
+    recipientEmailNormalized === PLACEHOLDER_RECIPIENT_EMAIL.toLowerCase()
+  ) {
+    problems.push(
+      `NOTIFICATION_RECIPIENT_EMAIL is still the fake placeholder address (${PLACEHOLDER_RECIPIENT_EMAIL}).`
+    );
+  }
+
+  const unapprovedTopics = APPROVED_FAQ_TOPICS.filter(
+    (topic) => !config.faq.approvedAnswers[topic].approved
+  );
+  if (unapprovedTopics.length > 0) {
+    problems.push(`The following FAQ topics have no Bo-approved answer yet: ${unapprovedTopics.join(", ")}.`);
+  }
+
+  // FAQ content-fingerprint integrity: the deployment must declare the same
+  // fingerprint as the current source/configured answer set AND have
+  // explicit Bo sign-off on it. Blank, unknown, or mismatched fingerprints
+  // all fail — deliberately simple (one digest), not an approval database.
+  const deployedFaqFingerprint = getEnvString("FAQ_APPROVED_FINGERPRINT", "").trim().toLowerCase();
+  const faqFingerprintApprovedByBo = getEnvBool("FAQ_FINGERPRINT_APPROVED_BY_BO", false);
+  if (!faqFingerprintApprovedByBo) {
+    problems.push(
+      `FAQ_FINGERPRINT_APPROVED_BY_BO must be set to "true" — Bo has not approved FAQ content fingerprint "${config.faq.fingerprint}".`
+    );
+  }
+  if (deployedFaqFingerprint !== config.faq.fingerprint) {
+    problems.push(
+      `FAQ_APPROVED_FINGERPRINT does not match the current FAQ content fingerprint (expected "${config.faq.fingerprint}", got ${
+        deployedFaqFingerprint === "" ? "nothing" : `"${deployedFaqFingerprint}"`
+      }). If any FAQ answer changed, get Bo's approval on the new fingerprint first.`
+    );
+  }
+
+  // Buyer/seller qualified-lead business rules require their own explicit
+  // sign-off, independent of the general BO_READINESS_SIGNOFF above.
+  if (!config.buyerQualification.qualifiedLeadRule.approved) {
+    problems.push(
+      'BUYER_QUALIFICATION_RULE_APPROVED must be set to "true" — Bo has not confirmed the buyer qualified-lead definition.'
+    );
+  }
+  if (!config.sellerQualification.qualifiedLeadRule.approved) {
+    problems.push(
+      'SELLER_QUALIFICATION_RULE_APPROVED must be set to "true" — Bo has not confirmed the seller qualified-lead definition.'
+    );
+  }
+
+  // The recording invariant above guarantees callsRecorded === storeRecordings,
+  // so this also covers storeRecordings. Transcript storage is checked
+  // independently: even without audio recording, storing transcripts means
+  // processing and retaining call content, which carries its own consent/
+  // retention obligations — so it requires the same legal-review sign-off.
+  //
+  // The sign-off is bound to a fingerprint of exactly what was reviewed
+  // (same pattern as the FAQ and readiness fingerprints): both the boolean
+  // AND a matching RECORDING_LEGAL_REVIEW_APPROVED_FINGERPRINT are required.
+  // Changing CALLS_RECORDED, STORE_RECORDINGS, STORE_TRANSCRIPTS,
+  // STORE_SUMMARIES, or DATA_RETENTION_DAYS after review changes this
+  // fingerprint, silently invalidating a stale confirmation.
+  if (config.callHandling.callsRecorded || config.data.storeTranscripts) {
+    if (!getEnvBool("RECORDING_LEGAL_REVIEW_CONFIRMED", false)) {
+      problems.push(
+        'RECORDING_LEGAL_REVIEW_CONFIRMED must be set to "true" — call recording and/or transcript storage is enabled, and legal/consent review must confirm the current recording/transcript/retention policy before this runs.'
+      );
+    }
+    const deployedRecordingPolicyFingerprint = getEnvString(
+      "RECORDING_LEGAL_REVIEW_APPROVED_FINGERPRINT",
+      ""
+    )
+      .trim()
+      .toLowerCase();
+    if (deployedRecordingPolicyFingerprint !== recordingPolicyFingerprint) {
+      problems.push(
+        `RECORDING_LEGAL_REVIEW_APPROVED_FINGERPRINT does not match the current recording/transcript/retention policy fingerprint (expected "${recordingPolicyFingerprint}", got ${
+          deployedRecordingPolicyFingerprint === "" ? "nothing" : `"${deployedRecordingPolicyFingerprint}"`
+        }). Changing CALLS_RECORDED, STORE_RECORDINGS, STORE_TRANSCRIPTS, STORE_SUMMARIES, or DATA_RETENTION_DAYS invalidates a previous legal review — get it re-confirmed against the new fingerprint.`
+      );
+    }
+  }
+
+  if (problems.length > 0) {
+    throw new Error(
+      `${appMode} readiness check failed — startup aborted. Resolve the following before running in ${appMode}:\n- ${problems.join("\n- ")}`
+    );
+  }
+}
+
+assertReadinessGate();
