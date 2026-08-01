@@ -1,0 +1,39 @@
+{
+  "name": "checkmate-ai-receptionist",
+  "version": "0.1.0",
+  "description": "AI phone-answering backend for Checkmate Group (real estate pilot). See README.md.",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "lint": "eslint .",
+    "format": "prettier --write ."
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TariksServices/checkmate-ai-receptionist.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/TariksServices/checkmate-ai-receptionist/issues"
+  },
+  "homepage": "https://github.com/TariksServices/checkmate-ai-receptionist#readme",
+  "dependencies": {
+    "dotenv": "^17.4.2",
+    "fastify": "^5.11.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.1.2",
+    "eslint": "^10.8.0",
+    "eslint-config-prettier": "^10.1.8",
+    "prettier": "^3.9.6",
+    "tsx": "^4.23.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.65.0"
+  }
+}
