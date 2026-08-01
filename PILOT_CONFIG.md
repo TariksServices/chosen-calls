@@ -326,30 +326,49 @@ getting Bo's sign-off), not setting an env var.
 
 ## Appointments and CRM
 
-- **AI schedules appointments:** No — out of scope for pilot. AI offers to
-  take a message / request a consultation instead. Enforced: setting
-  `AI_SCHEDULES_APPOINTMENTS="true"` while `CALENDAR_SYSTEM` is blank fails
-  startup unconditionally (every `APP_MODE`) — there's no calendar for the
-  AI to schedule into. ⚠️ PLACEHOLDER — CONFIRM WITH BO
-- **Calendar system:** None configured for pilot. Required (non-blank) if
-  `AI_SCHEDULES_APPOINTMENTS="true"` — see above.
+**Both appointment scheduling and CRM integration are disabled at the
+config level until their implementations exist.** No calendar client and no
+CRM client exist anywhere in this codebase yet — so rather than merely
+validating that a provider name was supplied (which would let startup
+succeed while the feature silently does nothing), `config.ts` rejects
+`AI_SCHEDULES_APPOINTMENTS="true"` and `CRM_ENABLED="true"` outright, in
+every `APP_MODE`, with an explicit "reserved for a future phase, no
+implementation exists yet" error. This is not merely a documented
+limitation — it is an enforced startup failure. It stays this way until
+Phase 6+ actually builds the corresponding client and the code is updated
+to allow it.
+
+- **AI schedules appointments:** No — out of scope for pilot, and currently
+  impossible to turn on. Setting `AI_SCHEDULES_APPOINTMENTS="true"` fails
+  startup unconditionally (every `APP_MODE`) with a "reserved for a future
+  phase" error, regardless of whether `CALENDAR_SYSTEM` is set — there is no
+  calendar client anywhere in this codebase for the AI to schedule into.
   ⚠️ PLACEHOLDER — CONFIRM WITH BO
+- **Calendar system:** None configured for pilot. Informational only for
+  now — a value can be pre-configured ahead of Phase 6, but nothing
+  currently consumes it, since `AI_SCHEDULES_APPOINTMENTS` can never be
+  `"true"` yet (see above). ⚠️ PLACEHOLDER — CONFIRM WITH BO
 - **CRM in use:** Unknown / none configured for pilot — leads are stored in
-  Supabase only. Enforced: setting `CRM_ENABLED="true"` while `CRM_PROVIDER`
-  is blank fails startup unconditionally (every `APP_MODE`) — there's no
-  destination configured to send CRM data to. ⚠️ PLACEHOLDER — CONFIRM WITH BO
-- **CRM provider/destination:** None configured for pilot. Required
-  (non-blank) if `CRM_ENABLED="true"` — see above. Validated as non-blank
-  text only, not checked against a real, known provider list (see "Known
-  limitations" below). ⚠️ PLACEHOLDER — CONFIRM WITH BO
-- **Leads auto-enter CRM:** No CRM integration in pilot scope. Enforced:
-  setting `LEADS_AUTO_ENTER_CRM="true"` while `CRM_ENABLED="false"` fails
-  startup unconditionally — leads can't auto-enter a CRM that isn't enabled,
-  which (per above) itself requires a configured `CRM_PROVIDER`.
+  Supabase only, and CRM integration is currently impossible to turn on.
+  Setting `CRM_ENABLED="true"` fails startup unconditionally (every
+  `APP_MODE`) with a "reserved for a future phase" error, regardless of
+  whether `CRM_PROVIDER` is set — there is no CRM client anywhere in this
+  codebase to send data to. ⚠️ PLACEHOLDER — CONFIRM WITH BO
+- **CRM provider/destination:** None configured for pilot. Informational
+  only for now — same reasoning as calendar system above; nothing currently
+  consumes this value, since `CRM_ENABLED` can never be `"true"` yet.
   ⚠️ PLACEHOLDER — CONFIRM WITH BO
+- **Leads auto-enter CRM:** No CRM integration in pilot scope, and
+  currently impossible to turn on. Setting `LEADS_AUTO_ENTER_CRM="true"`
+  fails startup unconditionally — leads can't auto-enter a CRM that isn't
+  enabled, and `CRM_ENABLED` is itself currently rejected as reserved for a
+  future phase (see above). ⚠️ PLACEHOLDER — CONFIRM WITH BO
 
 All five of these settings are folded into the readiness fingerprint below
-— changing any one invalidates a previously-approved signoff.
+— changing any one invalidates a previously-approved signoff. In practice,
+`aiSchedulesAppointments`, `crmEnabled`, and `leadsAutoEnterCrm` are always
+`false` today, since any `"true"` value fails startup before the fingerprint
+is ever computed.
 
 ## Volume and cost
 
@@ -536,12 +555,14 @@ than silently assumed to be handled:
   checked. Stray or contradictory hour-like text elsewhere in the same
   answer (e.g. a leftover mention of old hours) would not be caught as long
   as the canonical string is also present somewhere.
-- **Calendar and CRM identifiers are validated as non-blank text only.**
-  `CALENDAR_SYSTEM` and `CRM_PROVIDER` are only checked for being non-blank
-  when required (see Appointments and CRM above) — neither is validated
-  against a real, known list of supported providers/systems. A typo'd or
-  nonexistent provider name (e.g. `CALENDAR_SYSTEM=Gooogle Calendar`) passes
-  startup validation.
+- **Calendar and CRM identifiers are informational-only free text.**
+  `CALENDAR_SYSTEM` and `CRM_PROVIDER` are read and exposed so a value can
+  be pre-configured ahead of Phase 6, but — since
+  `AI_SCHEDULES_APPOINTMENTS`/`CRM_ENABLED` are currently rejected outright
+  (see Appointments and CRM above) — neither value is required, consumed,
+  or validated against a real, known list of supported providers/systems. A
+  typo'd or nonexistent provider name (e.g. `CALENDAR_SYSTEM=Gooogle
+  Calendar`) passes startup validation without effect.
 - **No containment check between transfer hours and operating/answerable
   hours.** Nothing currently enforces that `TRANSFER_HOURS_*` falls within
   `OPERATING_HOURS_*` (or vice versa) — the two are validated independently
@@ -549,6 +570,62 @@ than silently assumed to be handled:
   `"always"` (the AI answers regardless of hours either way), but will need
   real enforcement once `business_hours_only` is actually implemented and
   calls stop being answered outside `operatingHours`.
+
+### Accepted limitations (not config bugs — future application code or operational practice, not more validation)
+
+These are accepted rather than treated as open issues, because closing them
+requires either application code that doesn't exist yet in this repo, or an
+operational practice outside code entirely — not another config-layer check:
+
+- **Appointment scheduling and CRM insertion have no real integration behind
+  them yet — enforced, not just documented.** No actual calendar client or
+  CRM client exists anywhere in this codebase. Rather than merely
+  validating `AI_SCHEDULES_APPOINTMENTS`/`CRM_ENABLED` for a configured
+  provider name (which would let startup succeed while the feature
+  silently did nothing), `config.ts` rejects both flags outright whenever
+  set to `"true"`, in every `APP_MODE` — see Appointments and CRM above.
+  These become real, usable integrations only once a future phase
+  (Phase 6+) actually builds that client code and this rejection is
+  replaced with a real one.
+- **Configured data retention periods are validated, not enforced.**
+  `DATA_RETENTION_DAYS` is checked for a sane whole-number range, but
+  nothing in this repo actually deletes call data once that period
+  elapses — there is no deletion worker or scheduled job yet. This needs to
+  be built alongside the database layer (Supabase), not as a config check.
+- **Operating/transfer hours aren't consumed by any call-handling logic
+  yet.** `operatingHours` and `transferHours` are validated (format,
+  direction, day-ownership, and — see above — independently of each
+  other), but nothing in this codebase currently reads them to gate a real
+  call-answering or transfer-eligibility decision, since that call-handling
+  logic doesn't exist yet. (The containment gap noted above only starts to
+  matter once that logic is built.)
+- **Format validation is not semantic validation.** Calendar/CRM provider
+  names (`CALENDAR_SYSTEM`, `CRM_PROVIDER`) and the business-hours FAQ text
+  are validated for presence and, where applicable, an exact required
+  substring — not for whether the value is actually correct in the real
+  world (a real, spelled-correctly provider name; wording that reads
+  naturally around the required hours string). Config-layer validation can
+  catch blanks, malformed shapes, and drift; it cannot verify real-world
+  correctness.
+- **Environment-variable-based approval detects configuration drift, not
+  who approved it.** The approval flags and fingerprints
+  (`BO_READINESS_SIGNOFF`, `READINESS_APPROVED_FINGERPRINT`,
+  `FAQ_FINGERPRINT_APPROVED_BY_BO`, `RECORDING_LEGAL_REVIEW_CONFIRMED`, and
+  the rest) prove a specific configuration snapshot hasn't silently changed
+  since some fingerprint was recorded — they are not cryptographic proof
+  that Bo or legal counsel personally reviewed and approved that exact
+  value. Anyone with access to set environment variables can flip these
+  flags and compute/paste a matching fingerprint themselves. Mitigate this
+  operationally, by restricting who has deployment/environment access —
+  not by adding more code, since no config-layer check can verify human
+  intent.
+- **Transfer and notification destinations are validated for format only.**
+  `TRANSFER_PHONE_NUMBER`, `NOTIFICATION_RECIPIENT_PHONE`, and
+  `NOTIFICATION_RECIPIENT_EMAIL` are checked for correct E.164/email shape,
+  not that the number or address is the *correct* one, or that it's
+  actually reachable. Before going live, manually confirm the real transfer
+  number and notification recipients are correct and reachable — that's a
+  one-time manual check, not something to encode in validation.
 
 ---
 

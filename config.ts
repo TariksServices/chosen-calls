@@ -809,32 +809,47 @@ assertContainsAll("SELLER_REQUIRED_QUESTIONS", sellerRequiredQuestions, SELLER_M
 
 const sellerAskPropertyConditionOrValue = getEnvBool("SELLER_ASK_CONDITION_OR_VALUE", false);
 
-// Cross-field checks: the AI can't schedule appointments without a calendar
-// system to schedule them into; the CRM can't be enabled without a
-// configured provider/destination to send lead data to; and leads can't
-// auto-enter a CRM that isn't enabled. All three are structural
-// contradictions, not placeholder-approval issues, so they fail startup
-// unconditionally, in every APP_MODE.
+// Appointment scheduling and CRM integration are the same shape of problem
+// ANSWER_MODE's RESERVED_FUTURE_ANSWER_MODES solves: a well-formed,
+// documented feature flag with zero implementation behind it. No calendar
+// client and no CRM client exist anywhere in this codebase — merely
+// requiring a configured CALENDAR_SYSTEM/CRM_PROVIDER (the previous check
+// here) would let startup succeed while the flag silently does nothing.
+// So both flags are rejected outright whenever set to "true", in every
+// APP_MODE, until Phase 6+ actually builds the corresponding integration
+// and this check is replaced with a real one.
 const aiSchedulesAppointments = getEnvBool("AI_SCHEDULES_APPOINTMENTS", false);
-const calendarSystem = getEnvString("CALENDAR_SYSTEM", "");
-if (aiSchedulesAppointments && calendarSystem.trim() === "") {
+if (aiSchedulesAppointments) {
   throw new Error(
-    'Invalid configuration: AI_SCHEDULES_APPOINTMENTS is "true" but CALENDAR_SYSTEM is blank — a calendar system must be configured before the AI can schedule appointments. Set CALENDAR_SYSTEM, or set AI_SCHEDULES_APPOINTMENTS="false".'
+    'Invalid configuration: AI_SCHEDULES_APPOINTMENTS is "true", but appointment scheduling is reserved for a future phase — no calendar client exists anywhere in this codebase yet. Set AI_SCHEDULES_APPOINTMENTS="false" until Phase 6+ actually builds the integration.'
   );
 }
+// Informational only for now — read and exposed so a calendar system name
+// can be pre-configured ahead of Phase 6, but it has no effect: the flag
+// above can never be "true" yet, so nothing currently consumes this value.
+const calendarSystem = getEnvString("CALENDAR_SYSTEM", "");
 
 const crmEnabled = getEnvBool("CRM_ENABLED", false);
-const crmProvider = getEnvString("CRM_PROVIDER", "");
-if (crmEnabled && crmProvider.trim() === "") {
+if (crmEnabled) {
   throw new Error(
-    'Invalid configuration: CRM_ENABLED is "true" but CRM_PROVIDER is blank — a CRM provider/destination must be configured before the CRM can be enabled. Set CRM_PROVIDER, or set CRM_ENABLED="false".'
+    'Invalid configuration: CRM_ENABLED is "true", but CRM integration is reserved for a future phase — no CRM client exists anywhere in this codebase yet. Set CRM_ENABLED="false" until Phase 6+ actually builds the integration.'
   );
 }
+// Informational only for now — same reasoning as calendarSystem above.
+const crmProvider = getEnvString("CRM_PROVIDER", "");
 
+// By extension, leads can never legitimately auto-enter a CRM that itself
+// can never be enabled yet. If CRM_ENABLED="true" — with or without
+// LEADS_AUTO_ENTER_CRM also set — the CRM_ENABLED check above already threw
+// before execution reaches here. This check only ever fires for the one
+// remaining case, CRM_ENABLED="false" (its only possible value at this
+// point) together with LEADS_AUTO_ENTER_CRM="true", where it throws its own
+// message specific to LEADS_AUTO_ENTER_CRM instead of leaving that
+// combination unexplained.
 const leadsAutoEnterCrm = getEnvBool("LEADS_AUTO_ENTER_CRM", false);
 if (leadsAutoEnterCrm && !crmEnabled) {
   throw new Error(
-    'Invalid configuration: LEADS_AUTO_ENTER_CRM is "true" but CRM_ENABLED is "false" — leads cannot auto-enter a CRM that isn\'t enabled. Set CRM_ENABLED="true" (which itself requires a non-blank CRM_PROVIDER), or set LEADS_AUTO_ENTER_CRM="false".'
+    'Invalid configuration: LEADS_AUTO_ENTER_CRM is "true" but CRM_ENABLED is "false" — leads cannot auto-enter a CRM that isn\'t enabled, and CRM integration itself is currently rejected as reserved for a future phase (see above). Set LEADS_AUTO_ENTER_CRM="false".'
   );
 }
 
@@ -1003,20 +1018,25 @@ export const config = {
   },
 
   appointmentsAndCrm: {
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — see cross-field check above:
-    // requires non-blank CALENDAR_SYSTEM.
+    // ⚠️ RESERVED FOR A FUTURE PHASE — see cross-field check above:
+    // AI_SCHEDULES_APPOINTMENTS="true" fails startup unconditionally, in
+    // every APP_MODE, until Phase 6+ builds a real calendar client. Always
+    // false until then.
     aiSchedulesAppointments,
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
+    // Informational only for now — see cross-field check above. Nothing
+    // currently consumes this value, since aiSchedulesAppointments can
+    // never be true yet.
     calendarSystem,
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — see cross-field check above:
-    // requires non-blank CRM_PROVIDER.
+    // ⚠️ RESERVED FOR A FUTURE PHASE — see cross-field check above:
+    // CRM_ENABLED="true" fails startup unconditionally, in every APP_MODE,
+    // until Phase 6+ builds a real CRM client. Always false until then.
     crmEnabled,
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — required (non-blank) if
-    // CRM_ENABLED="true"; see cross-field check above. Validated as
-    // non-blank text only, not against a real provider list.
+    // Informational only for now — see cross-field check above. Nothing
+    // currently consumes this value, since crmEnabled can never be true yet.
     crmProvider,
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — see cross-field check above:
-    // requires CRM_ENABLED="true" (which itself requires CRM_PROVIDER).
+    // ⚠️ RESERVED FOR A FUTURE PHASE — see cross-field check above: requires
+    // CRM_ENABLED="true", which is itself currently rejected. Always false
+    // until CRM integration is actually built.
     leadsAutoEnterCrm,
   },
 
