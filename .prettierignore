@@ -1,0 +1,7 @@
+dist
+node_modules
+*.md
+
+# Hand-crafted and hardened through many rounds of manual review — never
+# auto-reformat this file.
+src/config/config.ts

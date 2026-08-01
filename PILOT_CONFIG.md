@@ -632,8 +632,8 @@ operational practice outside code entirely — not another config-layer check:
 ## How this maps to code
 
 All of the above values that affect runtime behavior are read through
-[config.ts](config.ts), which loads them from environment variables with
-these placeholder defaults as fallbacks. [.env.example](.env.example)
+[config.ts](src/config/config.ts), which loads them from environment
+variables with these placeholder defaults as fallbacks. [.env.example](.env.example)
 lists every one of those environment variables — cross-checked directly
 against every `process.env` access in `config.ts` — with a comment
 explaining its purpose, valid values, and (for `READINESS_FINGERPRINT_HMAC_KEY`)
