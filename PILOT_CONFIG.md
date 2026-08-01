@@ -20,19 +20,25 @@ environment variable / fallback in `config.ts`.
 
 - **Which calls the AI answers:** Governed by `ANSWER_MODE`
   (`config.callHandling.answerMode`) — an explicit, required enum with no
-  undefined/implicit state. Missing, unset, or any value other than the
-  three below fails startup (including a bare boolean like `"true"`).
-  Deliberately independent of `operatingHours`/`transferHours` below —
-  call answering is never derived from office hours or transfer hours.
-  - **`always` (current pilot default):** answer every incoming call,
-    24/7, regardless of hours.
-  - **`business_hours_only`** *(reserved for future use — not yet consumed
-    by any call-handling logic)*: answer only during `operatingHours`
-    below; outside those hours, calls would go to voicemail or a
-    message-only flow instead.
-  - **`missed_calls_only`** *(reserved for future use)*: the AI never
-    answers live; it only engages with calls a human or other system has
-    already missed (e.g. a callback/voicemail-drop flow).
+  undefined/implicit state. Missing, unset, or any value other than `always`
+  fails startup (including a bare boolean like `"true"`). Deliberately
+  independent of `operatingHours`/`transferHours` below — call answering is
+  never derived from office hours or transfer hours.
+  - **`always` (current pilot default, and the only currently accepted
+    value):** answer every incoming call, 24/7, regardless of hours.
+  - **`business_hours_only`** *(reserved for a future phase — NOT currently
+    accepted)*: intended to answer only during `operatingHours` below,
+    routing calls outside those hours to voicemail or a message-only flow
+    instead. No call-handling logic implementing this exists anywhere in
+    the codebase yet, so `ANSWER_MODE=business_hours_only` fails startup
+    with a specific "reserved for a future phase" error (not a generic
+    invalid-value error) until that logic is built and this value is
+    re-added to the accepted set.
+  - **`missed_calls_only`** *(reserved for a future phase — NOT currently
+    accepted)*: intended to mean the AI never answers live; it would only
+    engage with calls a human or other system has already missed (e.g. a
+    callback/voicemail-drop flow). Same "reserved for a future phase"
+    failure behavior as above — not implemented yet.
 
   ⚠️ PLACEHOLDER — CONFIRM WITH BO
 - **Business name:** "Checkmate Group" ⚠️ PLACEHOLDER — CONFIRM WITH BO
@@ -48,7 +54,7 @@ environment variable / fallback in `config.ts`.
   Data section below and CLAUDE.md's MCP/decision rules).**
 - **AI operating hours:** Mon–Fri, 09:00–18:00. **Reference/labeling hours
   only — these do not control whether the AI answers calls** (see
-  `answerCalls24x7` above); today the only thing hours actually gate is
+  `ANSWER_MODE` above); today the only thing hours actually gate is
   transfer eligibility, below. Days are validated against the fixed set
   `Mon, Tue, Wed, Thu, Fri, Sat, Sun` (empty lists, unknown values, and
   duplicate days all fail startup); start/end times are validated as
@@ -329,13 +335,20 @@ getting Bo's sign-off), not setting an env var.
   `AI_SCHEDULES_APPOINTMENTS="true"` — see above.
   ⚠️ PLACEHOLDER — CONFIRM WITH BO
 - **CRM in use:** Unknown / none configured for pilot — leads are stored in
-  Supabase only. ⚠️ PLACEHOLDER — CONFIRM WITH BO
+  Supabase only. Enforced: setting `CRM_ENABLED="true"` while `CRM_PROVIDER`
+  is blank fails startup unconditionally (every `APP_MODE`) — there's no
+  destination configured to send CRM data to. ⚠️ PLACEHOLDER — CONFIRM WITH BO
+- **CRM provider/destination:** None configured for pilot. Required
+  (non-blank) if `CRM_ENABLED="true"` — see above. Validated as non-blank
+  text only, not checked against a real, known provider list (see "Known
+  limitations" below). ⚠️ PLACEHOLDER — CONFIRM WITH BO
 - **Leads auto-enter CRM:** No CRM integration in pilot scope. Enforced:
   setting `LEADS_AUTO_ENTER_CRM="true"` while `CRM_ENABLED="false"` fails
-  startup unconditionally — leads can't auto-enter a CRM that isn't enabled.
+  startup unconditionally — leads can't auto-enter a CRM that isn't enabled,
+  which (per above) itself requires a configured `CRM_PROVIDER`.
   ⚠️ PLACEHOLDER — CONFIRM WITH BO
 
-All four of these settings are folded into the readiness fingerprint below
+All five of these settings are folded into the readiness fingerprint below
 — changing any one invalidates a previously-approved signoff.
 
 ## Volume and cost
@@ -409,8 +422,8 @@ earlier round has been fully removed, not just deprecated in place.
   catch-all attestation that Bo has reviewed and approved this
   configuration (greeting wording, business hours, and anything else that
   can't be checked mechanically).
-- `READINESS_APPROVED_FINGERPRINT` doesn't match `config.readiness`'s
-  computed fingerprint (see "Readiness fingerprint" below) — this is what
+- `READINESS_APPROVED_FINGERPRINT` doesn't match `computedReadinessFingerprint`
+  (see "Readiness fingerprint" below) — this is what
   actually binds the signoff above to a specific configuration, rather than
   being a permanent blanket "yes" that survives any later change.
 - `READINESS_FINGERPRINT_HMAC_KEY` is missing, or isn't either exactly 64
@@ -441,15 +454,16 @@ earlier round has been fully removed, not just deprecated in place.
   the buyer qualified-lead definition.
 - `SELLER_QUALIFICATION_RULE_APPROVED` isn't `"true"` — Bo hasn't confirmed
   the seller qualified-lead definition.
-- Call recording, recording storage, **or transcript storage** is enabled
-  but `RECORDING_LEGAL_REVIEW_CONFIRMED` is not set to `"true"`, **or**
-  `RECORDING_LEGAL_REVIEW_APPROVED_FINGERPRINT` doesn't match
-  `computedRecordingPolicyFingerprint` (see Data section above) — storing
-  transcripts alone (even with no audio recording at all) still means
-  processing and retaining call content, which carries its own consent/
-  retention obligations. Since `STORE_TRANSCRIPTS` defaults to `true`,
-  staging/production will not start without both of these confirmed unless
-  transcript storage is explicitly turned off.
+- Call recording, recording storage, transcript storage, **or summary
+  storage** is enabled but `RECORDING_LEGAL_REVIEW_CONFIRMED` is not set to
+  `"true"`, **or** `RECORDING_LEGAL_REVIEW_APPROVED_FINGERPRINT` doesn't
+  match `computedRecordingPolicyFingerprint` (see Data section above) —
+  storing transcripts or summaries alone (even with no audio recording at
+  all) still means processing and retaining call-derived content, which
+  carries its own consent/retention obligations. Since `STORE_TRANSCRIPTS`
+  and `STORE_SUMMARIES` both default to `true`, staging/production will not
+  start without both of these confirmed unless transcript storage AND
+  summary storage are both explicitly turned off.
 
 All placeholder/fake-value comparisons above are done on trimmed
 (whitespace-normalized) values, so accidental leading/trailing whitespace
@@ -509,6 +523,32 @@ value's length. The known fake placeholder constants (`+15555550100`,
 `bo@example.com`) are the one exception: they're intentionally public
 (documented here and in source), so gate messages that reference "still
 the fake placeholder" print them in full — that's not real contact info.
+
+## Known limitations (deferred, not fixed)
+
+These are known gaps in the current validation, documented honestly rather
+than silently assumed to be handled:
+
+- **Business-hours FAQ check verifies substring presence, not full
+  consistency.** The `business_hours` FAQ answer is only required to
+  contain the canonical hours string (`config.faq.businessHoursSummary`)
+  verbatim somewhere in its text — the rest of the answer isn't parsed or
+  checked. Stray or contradictory hour-like text elsewhere in the same
+  answer (e.g. a leftover mention of old hours) would not be caught as long
+  as the canonical string is also present somewhere.
+- **Calendar and CRM identifiers are validated as non-blank text only.**
+  `CALENDAR_SYSTEM` and `CRM_PROVIDER` are only checked for being non-blank
+  when required (see Appointments and CRM above) — neither is validated
+  against a real, known list of supported providers/systems. A typo'd or
+  nonexistent provider name (e.g. `CALENDAR_SYSTEM=Gooogle Calendar`) passes
+  startup validation.
+- **No containment check between transfer hours and operating/answerable
+  hours.** Nothing currently enforces that `TRANSFER_HOURS_*` falls within
+  `OPERATING_HOURS_*` (or vice versa) — the two are validated independently
+  of each other. This is moot today, since `ANSWER_MODE` only accepts
+  `"always"` (the AI answers regardless of hours either way), but will need
+  real enforcement once `business_hours_only` is actually implemented and
+  calls stop being answered outside `operatingHours`.
 
 ---
 

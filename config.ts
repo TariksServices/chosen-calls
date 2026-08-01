@@ -89,20 +89,31 @@ const isReadinessGateRequired = appMode === "staging" || appMode === "production
 // Replaces a plain ANSWER_CALLS_24X7 boolean: a boolean can only ever mean
 // "on" or "off", but call-answering behavior has more than two meaningful
 // states, and a boolean invites an implicit, undocumented default. There is
-// no undefined/implicit state here — ANSWER_MODE is required (no fallback)
-// and must be exactly one of the three values below, in every APP_MODE.
+// no undefined/implicit state here — ANSWER_MODE is required (no fallback).
+//
+// Only values with real call-handling logic behind them are accepted:
 //
 // - "always": answer every incoming call, 24/7, regardless of hours. This
-//   is the current pilot default (see PILOT_CONFIG.md).
-// - "business_hours_only": answer only during callHandling.operatingHours;
-//   outside those hours the call should go to voicemail/a message-only
-//   flow instead. Not consumed by any call-handling logic yet — reserved
-//   for future use once that logic exists.
-// - "missed_calls_only": the AI does not answer live at all; it only
-//   engages with calls a human/other system already missed (e.g. a
-//   callback/voicemail-drop flow). Also reserved for future use.
-const ANSWER_MODES = ["always", "business_hours_only", "missed_calls_only"] as const;
+//   is the current pilot default (see PILOT_CONFIG.md), and currently the
+//   ONLY accepted value.
+//
+// "business_hours_only" and "missed_calls_only" are recognized NAMES for a
+// future phase (see RESERVED_FUTURE_ANSWER_MODES below) — answer only during
+// callHandling.operatingHours, and never answer live at all (only engaging
+// calls already missed), respectively — but neither has any call-handling
+// logic implemented anywhere in this codebase yet. Selecting either one
+// fails startup with a specific "reserved for a future phase" error rather
+// than being silently accepted or indistinguishable from a plain typo. Once
+// the corresponding logic is built, move the value from
+// RESERVED_FUTURE_ANSWER_MODES into ANSWER_MODES.
+const ANSWER_MODES = ["always"] as const;
 type AnswerMode = (typeof ANSWER_MODES)[number];
+
+// Recognized but not yet implemented — see comment above. Kept as a
+// separate list (rather than just letting them fall into "invalid value")
+// so the error message can tell an operator "this is planned but not built
+// yet" apart from "this isn't a real value at all".
+const RESERVED_FUTURE_ANSWER_MODES = ["business_hours_only", "missed_calls_only"] as const;
 
 function getValidatedAnswerMode(name: string): AnswerMode {
   const raw = process.env[name];
@@ -112,6 +123,11 @@ function getValidatedAnswerMode(name: string): AnswerMode {
     );
   }
   const normalized = raw.trim().toLowerCase();
+  if ((RESERVED_FUTURE_ANSWER_MODES as readonly string[]).includes(normalized)) {
+    throw new Error(
+      `Invalid value for ${name}: "${raw}" is reserved for a future phase and has no call-handling logic implemented yet. Currently accepted: ${ANSWER_MODES.join(", ")}.`
+    );
+  }
   if (!(ANSWER_MODES as readonly string[]).includes(normalized)) {
     throw new Error(
       `Invalid value for ${name}: "${raw}". Must be exactly one of: ${ANSWER_MODES.join(", ")}.`
@@ -794,9 +810,11 @@ assertContainsAll("SELLER_REQUIRED_QUESTIONS", sellerRequiredQuestions, SELLER_M
 const sellerAskPropertyConditionOrValue = getEnvBool("SELLER_ASK_CONDITION_OR_VALUE", false);
 
 // Cross-field checks: the AI can't schedule appointments without a calendar
-// system to schedule them into, and leads can't auto-enter a CRM that isn't
-// enabled. Both are structural contradictions, not placeholder-approval
-// issues, so they fail startup unconditionally, in every APP_MODE.
+// system to schedule them into; the CRM can't be enabled without a
+// configured provider/destination to send lead data to; and leads can't
+// auto-enter a CRM that isn't enabled. All three are structural
+// contradictions, not placeholder-approval issues, so they fail startup
+// unconditionally, in every APP_MODE.
 const aiSchedulesAppointments = getEnvBool("AI_SCHEDULES_APPOINTMENTS", false);
 const calendarSystem = getEnvString("CALENDAR_SYSTEM", "");
 if (aiSchedulesAppointments && calendarSystem.trim() === "") {
@@ -806,10 +824,17 @@ if (aiSchedulesAppointments && calendarSystem.trim() === "") {
 }
 
 const crmEnabled = getEnvBool("CRM_ENABLED", false);
+const crmProvider = getEnvString("CRM_PROVIDER", "");
+if (crmEnabled && crmProvider.trim() === "") {
+  throw new Error(
+    'Invalid configuration: CRM_ENABLED is "true" but CRM_PROVIDER is blank — a CRM provider/destination must be configured before the CRM can be enabled. Set CRM_PROVIDER, or set CRM_ENABLED="false".'
+  );
+}
+
 const leadsAutoEnterCrm = getEnvBool("LEADS_AUTO_ENTER_CRM", false);
 if (leadsAutoEnterCrm && !crmEnabled) {
   throw new Error(
-    'Invalid configuration: LEADS_AUTO_ENTER_CRM is "true" but CRM_ENABLED is "false" — leads cannot auto-enter a CRM that isn\'t enabled. Set CRM_ENABLED="true", or set LEADS_AUTO_ENTER_CRM="false".'
+    'Invalid configuration: LEADS_AUTO_ENTER_CRM is "true" but CRM_ENABLED is "false" — leads cannot auto-enter a CRM that isn\'t enabled. Set CRM_ENABLED="true" (which itself requires a non-blank CRM_PROVIDER), or set LEADS_AUTO_ENTER_CRM="false".'
   );
 }
 
@@ -874,7 +899,7 @@ export const config = {
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO — shared IANA zone for operating & transfer hours below.
     timeZone: businessTimeZone,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO — labeling/reference hours only; does
-    // NOT control call answering (see answerCalls24x7 above).
+    // NOT control call answering (see answerMode above).
     operatingHours: {
       days: operatingDays,
       start: operatingHoursInterval.start,
@@ -983,10 +1008,15 @@ export const config = {
     aiSchedulesAppointments,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
     calendarSystem,
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    crmEnabled,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO — see cross-field check above:
-    // requires CRM_ENABLED="true".
+    // requires non-blank CRM_PROVIDER.
+    crmEnabled,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — required (non-blank) if
+    // CRM_ENABLED="true"; see cross-field check above. Validated as
+    // non-blank text only, not against a real provider list.
+    crmProvider,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — see cross-field check above:
+    // requires CRM_ENABLED="true" (which itself requires CRM_PROVIDER).
     leadsAutoEnterCrm,
   },
 
@@ -1204,6 +1234,7 @@ function computeReadinessFingerprint(): string {
     ["aiSchedulesAppointments", String(config.appointmentsAndCrm.aiSchedulesAppointments)],
     ["calendarSystem", config.appointmentsAndCrm.calendarSystem],
     ["crmEnabled", String(config.appointmentsAndCrm.crmEnabled)],
+    ["crmProvider", config.appointmentsAndCrm.crmProvider],
     ["leadsAutoEnterCrm", String(config.appointmentsAndCrm.leadsAutoEnterCrm)],
     ["recordingPolicyFingerprint", recordingPolicyFingerprint],
     ["faqFingerprint", config.faq.fingerprint],
@@ -1328,10 +1359,12 @@ function assertReadinessGate(): void {
   }
 
   // The recording invariant above guarantees callsRecorded === storeRecordings,
-  // so this also covers storeRecordings. Transcript storage is checked
-  // independently: even without audio recording, storing transcripts means
-  // processing and retaining call content, which carries its own consent/
-  // retention obligations — so it requires the same legal-review sign-off.
+  // so this also covers storeRecordings. Transcript storage and summary
+  // storage are each checked independently: even without audio recording,
+  // storing transcripts or storing summaries both mean processing and
+  // retaining call-derived content, which carries its own consent/retention
+  // obligations — so either one alone requires the same legal-review
+  // sign-off.
   //
   // The sign-off is bound to a fingerprint of exactly what was reviewed
   // (same pattern as the FAQ and readiness fingerprints): both the boolean
@@ -1339,10 +1372,14 @@ function assertReadinessGate(): void {
   // Changing CALLS_RECORDED, STORE_RECORDINGS, STORE_TRANSCRIPTS,
   // STORE_SUMMARIES, or DATA_RETENTION_DAYS after review changes this
   // fingerprint, silently invalidating a stale confirmation.
-  if (config.callHandling.callsRecorded || config.data.storeTranscripts) {
+  if (
+    config.callHandling.callsRecorded ||
+    config.data.storeTranscripts ||
+    config.data.storeSummaries
+  ) {
     if (!getEnvBool("RECORDING_LEGAL_REVIEW_CONFIRMED", false)) {
       problems.push(
-        'RECORDING_LEGAL_REVIEW_CONFIRMED must be set to "true" — call recording and/or transcript storage is enabled, and legal/consent review must confirm the current recording/transcript/retention policy before this runs.'
+        'RECORDING_LEGAL_REVIEW_CONFIRMED must be set to "true" — call recording, transcript storage, and/or summary storage is enabled, and legal/consent review must confirm the current recording/transcript/summary/retention policy before this runs.'
       );
     }
     const deployedRecordingPolicyFingerprint = getEnvString(
