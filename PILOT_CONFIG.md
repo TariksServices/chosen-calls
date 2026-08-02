@@ -418,11 +418,31 @@ default — no fabricated numbers are provided here. All still open:
 
 ## Operating mode (`APP_MODE`)
 
-There is exactly **one** mechanism that decides the operating mode:
-`APP_MODE`, which must be set explicitly to one of `development`, `test`,
-`staging`, or `production`. There is no `NODE_ENV` or `PRODUCTION_MODE`
-fallback logic anywhere in `config.ts` — that dual mechanism from an
-earlier round has been fully removed, not just deprecated in place.
+There is exactly **one** mechanism that decides `config.ts`'s operating
+mode: `APP_MODE`, which must be set explicitly to one of `development`,
+`test`, `staging`, or `production`. There is no `NODE_ENV` or
+`PRODUCTION_MODE` fallback logic anywhere in `config.ts` itself — that dual
+mechanism from an earlier round has been fully removed there, not just
+deprecated in place.
+
+`src/index.ts` (the server entrypoint, separate from `config.ts`) does read
+`NODE_ENV` — but only for a narrower, different decision: whether the
+current environment can be confidently classified as local, before it will
+load a `.env` file or expose detailed error text over `/health`. Its
+`classifyEnvironment()` function treats `APP_MODE`/`NODE_ENV` as local
+**only** when both are explicitly set to a recognized local value
+(`development` or `test`). There is deliberately no "both unset" case that
+counts as local — an environment with neither variable set is classified
+as "ambiguous," which is then handled exactly like a confidently "deployed"
+environment (no `.env` loading, no detailed `/health` error text). This
+NODE_ENV check never influences what `config.ts` decides `APP_MODE`
+means — it only gates whether `src/index.ts` trusts the environment enough
+to read a local `.env` file at all.
+
+**Practical consequence:** because of this, `APP_MODE` and `NODE_ENV` must
+both be set directly in the real shell/platform environment for local
+development to work — setting them only inside a `.env` file is not
+enough, since classification runs before that file is ever read.
 
 - **Missing or unknown `APP_MODE` fails startup unconditionally** — there
   is no "safe" default it falls back to. `APP_MODE=production` (or any
