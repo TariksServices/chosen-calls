@@ -47,13 +47,10 @@ function classifyEnvironment(): EnvironmentClassification {
   const nodeEnvIsLocal = !nodeEnvAbsent && LOCAL_NODE_ENVS.includes(nodeEnv);
   const nodeEnvIsDeployed = !nodeEnvAbsent && DEPLOYED_NODE_ENVS.includes(nodeEnv);
 
-  // Both entirely unset: a fresh checkout with nothing configured in the
-  // real environment yet — the one case where "absent" on both sides means
-  // "local," not "unknown."
-  if (appModeAbsent && nodeEnvAbsent) {
-    return { kind: "local" };
-  }
-  // Both explicitly set, and both recognized as local.
+  // Both explicitly set, and both recognized as local. Note there is no
+  // "both absent → local" case: an environment with neither marker set is
+  // NOT confidently local — it falls through to "ambiguous" below, which is
+  // handled identically to "deployed" (see loadLocalEnvFileIfApplicable).
   if (appModeIsLocal && nodeEnvIsLocal) {
     return { kind: "local" };
   }
@@ -66,9 +63,9 @@ function classifyEnvironment(): EnvironmentClassification {
     return { kind: "deployed" };
   }
 
-  // Everything else: an unfamiliar value on one or both variables, or a
-  // genuine local-vs-deployed mismatch between them (e.g. APP_MODE=
-  // development with NODE_ENV=production). Refuse to guess.
+  // Everything else: both variables absent, an unfamiliar value on one or
+  // both, or a genuine local-vs-deployed mismatch between them (e.g.
+  // APP_MODE=development with NODE_ENV=production). Refuse to guess.
   return {
     kind: "ambiguous",
     reason:
@@ -86,27 +83,27 @@ function classifyEnvironment(): EnvironmentClassification {
 function loadLocalEnvFileIfApplicable(): boolean {
   const classification = classifyEnvironment();
 
-  if (classification.kind === "ambiguous") {
+  if (classification.kind === "local") {
+    // A no-op if no .env file exists.
+    dotenv.config();
+    return true;
+  }
+
+  // "deployed" and "ambiguous" are handled identically from here down: no
+  // .env loading either way, and — the one thing that can still make either
+  // of them fail loudly — a stray .env file actually present is treated as
+  // a deployment mistake, not silently ignored, since it could mask a real
+  // problem (leftover build artifact, accidentally-shipped secrets, etc.).
+  if (existsSync(ENV_FILE_PATH)) {
+    const why =
+      classification.kind === "ambiguous"
+        ? classification.reason.replace(/\.$/, "")
+        : `this looks like a deployed environment (NODE_ENV=${describeEnvValue(process.env.NODE_ENV)}, APP_MODE=${describeEnvValue(process.env.APP_MODE)})`;
     throw new Error(
-      `Refusing to start: ${classification.reason} The safe default when an environment can't be confidently identified is to assume production and refuse to guess — set APP_MODE (and, if used, NODE_ENV) explicitly.`
+      `Refusing to start: a .env file exists at "${ENV_FILE_PATH}" but ${why}. Staging/production must get real environment variables from the hosting platform, never a committed .env file — remove it, or set APP_MODE/NODE_ENV explicitly to a recognized local value if this is actually local development.`
     );
   }
-
-  if (classification.kind === "deployed") {
-    if (existsSync(ENV_FILE_PATH)) {
-      // A .env file should never exist on a staging/production host.
-      // Rather than silently ignore it (which could mask a real deployment
-      // mistake), fail loudly so it gets noticed and removed.
-      throw new Error(
-        `Refusing to start: a .env file exists at "${ENV_FILE_PATH}" but this looks like a deployed environment (NODE_ENV=${describeEnvValue(process.env.NODE_ENV)}, APP_MODE=${describeEnvValue(process.env.APP_MODE)}). Staging/production must get real environment variables from the hosting platform, never a committed .env file — remove it, or correct NODE_ENV/APP_MODE if this is actually local development.`
-      );
-    }
-    return false;
-  }
-
-  // classification.kind === "local". A no-op if no .env file exists.
-  dotenv.config();
-  return true;
+  return false;
 }
 
 // Unset entirely falls back to DEFAULT_PORT — that's a normal, deliberate
