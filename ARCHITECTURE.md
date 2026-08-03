@@ -2,623 +2,531 @@
 
 Research-only document, written before any ElevenLabs integration code
 exists. Findings below come from ElevenLabs' current documentation
-(fetched directly this session — see sources under each section and the
-full list at the bottom), not training data, since the user specifically
-asked not to rely on training data for a platform whose API changes
-frequently. Where the documentation was genuinely silent or ambiguous, that
-is stated explicitly rather than filled in with a guess.
+(fetched directly across every revision — see sources under each section
+and the full list at the bottom), not training data, since API details on
+this platform change frequently. Where the documentation was genuinely
+silent or ambiguous, that is stated explicitly rather than filled in with a
+guess.
 
 **No integration code has been written.** This is analysis plus a proposed
 architecture, ending with a request for confirmation before implementation
 starts — as asked.
 
-## Bottom line: is this workable with the current ElevenLabs API?
+**This revision is a full rewrite, not another patch.** Prior revisions
+built an increasingly elaborate backend-controlled live-transfer design,
+then an audit surfaced a foundational flaw in it (below). Rather than patch
+around that flaw again, the decision was made to drop live in-call
+transfers from the pilot entirely. That decision changes enough of this
+document's substance — no `request_transfer`, no mid-call tool calls at
+all, a different phone-integration recommendation — that patching the old
+structure risked leaving stale fragments behind (exactly the kind of
+self-contradiction an earlier audit caught). This version is written clean
+against the new decision.
 
-**Yes — with one open question that genuinely could change that answer,
-and it's not a design choice, it's a fact about the platform this document
-cannot determine without a real account.**
+---
 
-Everything else researched has a real, workable answer:
-- Agent config can live in our repo, version-controlled (§1).
-- The phone number path is Twilio + native integration, unchanged (§2).
-- The mechanical blocker on transfer execution (getting a trustworthy Call
-  SID) is resolved — the Twilio personalization webhook provides it
-  synchronously at call setup (§4).
-- Recording verification can happen per-call, not just periodically — with
-  one real, confirmed limitation: it can shape the conversation, not
-  reject the call outright (§5). Workable, just weaker than "refuse the
-  connection."
-- Notification idempotency has a correct, standard design (transactional
-  outbox) once the flawed "same transaction as the external call" idea was
-  dropped (§4/Recommended architecture).
+## Bottom line
 
-**The one unresolved question that could actually make this unworkable as
-designed:** whether ElevenLabs cryptographically signs mid-call
-webhook/server tool requests at all (§3). Researched four times now
-(across this session and the last), always landing on the same
-documented answer — HMAC signing exists for post-call webhooks, not
-confirmed for mid-call tool calls — but "not documented" isn't the same as
-"confirmed absent." If it turns out there is no way to verify these
-requests genuinely came from ElevenLabs, that doesn't just weaken one
-endpoint — it undermines trusting *any* mid-call tool call, including
-`record_answer`, `lookup_caller`, and `request_transfer` itself, which
-this whole revision's redesign (§4) depends on. That would need a real
-follow-up decision — not a design problem to solve with more architecture,
-but a platform-capability question with a yes/no answer we don't have yet.
+**Two direct questions, answered plainly:**
 
-Separately, and not a platform limitation at all: **two of the five fixed
-transfer categories (`callback_from_bo`, `bo_requested_transfer`) have no
-independent evidence source until a new Bo-populated registry exists**
-(§4). That's a gap in our own system's design, fully within our control to
-close, and shouldn't be confused with the ElevenLabs-side question above.
+- **Does this design eliminate the `request_transfer` tool entirely? Yes.**
+  There is no live transfer of any kind in this design. The agent never
+  invokes a tool that redirects a call, and our backend never calls
+  Twilio's API to redirect one. Every caller, regardless of classification,
+  gets the same call-ending action: take their information, tell them a
+  callback is coming, end the call normally.
+- **Does this close the mid-call-authentication finding completely, not
+  just reduce its severity? Yes, for what that finding actually covers.**
+  The finding was that ElevenLabs does not document any signed-request
+  scheme for mid-call webhook/server tool calls — only a static header. This
+  design has **zero mid-call webhook/server tool calls** — no
+  `record_answer`, no `lookup_caller`, no `request_transfer`, nothing. The
+  agent just has a natural conversation; all structured data comes from the
+  post-call transcript afterward. An authentication gap in a channel that no
+  longer exists isn't a smaller risk — it's not a risk at all. **One
+  related but distinct thing is NOT closed by this**, worth being precise
+  about: the Twilio **personalization** webhook (used for per-call recording
+  verification, §5) is a different mechanism with its own separate,
+  still-unconfirmed authentication story. It was never part of the
+  mid-call-tool-call finding, and dropping mid-call tools doesn't resolve
+  it — it's just a much lower-stakes gap now, since it can only shape
+  conversation config, not authorize a side effect.
+
+**What this design actually is:** every call gets answered, the agent has
+a normal conversation guided by its prompt (collecting name, callback
+number, reason for calling, and the same qualification questions
+`config.ts` already defines), then ends the call. ElevenLabs' own
+**Data Collection** and **Success Evaluation** features — an LLM-driven
+extraction step ElevenLabs runs against the finalized transcript, delivered
+inside the same HMAC-signed post-call webhook already documented in this
+file — produce the structured fields our backend needs: which of the 7
+caller categories this was, which (if any) of the 5 callback-reason labels
+applies, and the answers to each qualification question. Our backend
+validates all of that against `config.ts`'s existing fixed allowlists
+(never trusting free text blindly — same posture as everywhere else in this
+codebase), decides urgency, and queues a notification to Bo through the
+transactional outbox already designed. Phone provisioning is Twilio's
+**native integration** — the simpler, ElevenLabs-automatic path — not the
+Register Call alternative evaluated and rejected below.
+
+**What's newly discovered this revision, not previously known:** ElevenLabs'
+Data Collection and Success Evaluation features — now central to this whole
+design — are **dashboard-configured only**; nothing in their documentation
+describes them as covered by the CLI's JSON export (§1). That's a real gap
+against this document's "everything version-controlled in our repo" goal,
+flagged honestly below, not glossed over.
+
+**What this revision leaves for you to decide, unasked but surfaced
+honestly:** several `config.ts` settings that existed to support live
+transfer (`TRANSFER_PHONE_NUMBER`, `BACKUP_TRANSFER_PHONE_NUMBER`,
+`TRANSFER_CONFIDENCE_THRESHOLD`, `TRANSFER_HOURS_*`/`TRANSFER_DAYS`, and
+`failed_transfer` inside `ALLOWED_URGENT_CATEGORIES`) no longer have a
+runtime purpose under this design. **None of these were touched this
+round** — only `ARCHITECTURE.md` and `PILOT_CONFIG.md` were in scope — but
+see "Consequences for `config.ts` — not made this round" below before the
+next code change in this area.
 
 ---
 
 ## 1. Agent creation/configuration — dashboard vs. API vs. version control
 
+Unchanged from prior research, with one new gap found this revision.
+
 Agents can be created/managed through four surfaces: the dashboard, the
 plain REST API, the **ElevenLabs CLI**, or a hosted MCP server (for
 conversational management — not relevant here, see `MCP_DECISION.md`).
 
-The part that matters for us: **the CLI is explicitly the tool for keeping
-agent config in version control.** It stores a full agent configuration as
-JSON files in the repo — `agents.json`, `tools.json`, and individual files
-under `agent_configs/`, `tool_configs/`, `test_configs/` — covering:
+**The CLI is the tool for keeping agent config in version control.** It
+stores a full agent configuration as JSON files in the repo —
+`agents.json`, `tools.json`, and individual files under `agent_configs/`,
+`tool_configs/`, `test_configs/` — covering system prompt, LLM settings,
+voice configuration, ASR settings, conversation parameters, tool
+definitions, and widget/platform settings. `elevenlabs agents push`/`pull`
+give a genuine two-way sync with the dashboard.
 
-- System prompt, LLM settings (model, temperature)
-- Voice configuration (TTS model, voice ID, audio format)
-- ASR/speech-recognition settings
-- Conversation parameters (turn-taking, duration, text/voice mode)
-- Tool definitions (both webhook and client tools)
-- Widget/platform settings
+**New gap found this revision, directly relevant now that Data Collection
+and Success Evaluation are central to the design (§4, §5a):** every source
+consulted describes configuring these two features through the dashboard's
+**Analysis tab** (Data collection section: "Add item," each with an
+identifier, a data type, and a free-text extraction description; Success
+Evaluation: up to 30 criteria, each a custom prompt). **Nothing in the
+documentation states these are included in the CLI's JSON export.** If
+that holds up under a live check, the fields this architecture now depends
+on most heavily — `caller_category`, the callback-reason label, and every
+qualification answer — would live in the one place this document otherwise
+argues against: configured by hand in a dashboard, not versioned in this
+repo. Worth confirming directly against a real account before
+implementation; flagged here as a real, not hypothetical, gap.
 
-`elevenlabs agents push` uploads local config to the platform (with a
-`--dry-run` preview); `elevenlabs agents pull` imports the live config back
-into the repo. This is a genuine two-way sync, not one-way export.
+**Also unchanged:** ElevenLabs' own built-in agent versioning (dashboard
+Settings → enable versioning) is a separate mechanism from our git history
+— useful for draft/live staging inside ElevenLabs itself, not a substitute
+for the CLI-in-our-repo pattern above.
 
-Separately, ElevenLabs has its own **built-in agent versioning** (enabled
-per-agent in the dashboard: Settings → enable versioning), which creates a
-"Main" branch and lets you manage draft/live versions and traffic
-splitting *inside* ElevenLabs itself. This is a different mechanism from
-our own git history — it's ElevenLabs' own rollback/staging system, not a
-replacement for keeping the canonical config in our repo.
+**Researched this round: can Data Collection / Success Evaluation config be
+exported and hashed into the readiness fingerprint, so a dashboard-side
+change to classifier logic or FAQ content invalidates Bo's approval, the
+same way every other safety-critical setting already works?** The proposal
+was to answer this cleanly yes/no and act on it. The actual research
+result is genuinely mixed, not a clean answer either way — worth stating
+precisely rather than rounding to whichever side is more convenient:
 
-**Conclusion:** yes, system prompt, tools, and voice settings can all live
-in our repo as JSON via the CLI, and be pushed/pulled deliberately rather
-than hand-edited only in the dashboard. Recommended: treat the CLI's JSON
-files as the source of truth, committed to this repo, with `push` as part
-of a deploy step — mirroring how `config.ts` is already the source of truth
-for our own business rules.
+- The plain `GET /v1/convai/agents/:agent_id` schema, read directly, shows
+  no dedicated fields for data-collection items or evaluation criteria —
+  only the system prompt and the conversation/ASR/TTS/tool configuration
+  already documented above.
+- **But** ElevenLabs' own changelog describes a specific, real mechanism:
+  agent `platform_settings` gaining an optional `analysis_items` field
+  ("attach evaluation and data-collection items by reference"), plus a
+  `data_collection_scopes` setting — with an explicit distinction between
+  a "null" value (agent still uses legacy inline fields) and an "empty"
+  value (migrated agent, no items attached). This directly implies these
+  definitions **do** live somewhere reachable via the API — either inline
+  in `platform_settings` on the same agent object, or behind a reference
+  that would need a further lookup — but no dedicated endpoint for
+  resolving that reference (e.g. "get data collection item by ID") was
+  found in the time available to research this.
+- This is the same shape of problem this document hit before with
+  `platform_settings.privacy` (initially missed, later confirmed present,
+  in a different revision) — an OpenAPI schema too large to fetch in full,
+  where "not found in what I could read" is not the same as "confirmed
+  absent."
 
-**Not fully confirmed:** whether every dashboard-only nicety (e.g. some
-newer beta features) is reachable via the CLI, or lags behind. Worth a
-quick live check once we have an actual account, not blocking.
+**Decision: do not build the fingerprint mechanism on an unconfirmed field
+path.** Per this document's standing rule — don't design as if an
+unconfirmed answer is a confirmed one — the honest position is to treat
+this as **not yet resolved**, not as a green light. **Documented here as an
+accepted operational gap, per instruction, rather than an unverified
+"yes":** until `platform_settings.analysis_items` (or wherever these
+definitions actually live) is confirmed against a real account, changes to
+Data Collection rules, Success Evaluation criteria, or the system prompt
+made directly in the ElevenLabs dashboard **will not be caught by the
+readiness fingerprint**, and must be caught by manual review instead —
+the same posture §5b already takes for recording settings, extended here
+to classifier/extraction configuration. The one concrete, specific next
+research step (not a vague "investigate further"): confirm whether
+`GET /v1/convai/agents/:agent_id`'s `platform_settings.analysis_items`
+resolves to full definitions or only IDs, against a real agent, before
+deciding whether this closes cleanly or needs a second endpoint.
 
-Sources: [ElevenLabs CLI](https://elevenlabs.io/docs/eleven-agents/operate/cli), [Agent versioning](https://elevenlabs.io/docs/eleven-agents/operate/versioning), [Quickstart](https://elevenlabs.io/docs/eleven-agents/quickstart)
-
----
-
-## 2. Phone number provisioning
-
-**There is no "native ElevenLabs-owned number" option.** ElevenLabs does
-not sell or provision telephony numbers itself. Every path requires an
-underlying telephony provider — Twilio, SIP trunking, or other supported
-providers (200+, per their integrations page) — and ElevenLabs' role is to
-*attach* to a number you already own there.
-
-For Twilio specifically, ElevenLabs offers a **native integration**: you
-buy the number in Twilio, then add it in the ElevenLabs dashboard (Phone
-Numbers → add number, with the Twilio Account SID + Auth Token), and
-ElevenLabs automatically configures the Twilio voice webhooks — no manual
-TwiML. This supports both inbound and outbound calls for standard
-purchased numbers (verified caller IDs support outbound only). A June 2026
-update added an optional `agent_id` field to the Twilio/Exotel/SIP number
-**import** request, so a number can be assigned to an agent at setup time
-via the API too, not only the dashboard.
-
-**For a single-business pilot, Twilio + ElevenLabs' native Twilio
-integration is simplest** — not because it's one of several equally-valid
-options, but because it's effectively the only well-supported, low-effort
-path: no manual SIP trunk configuration, no separate telephony vendor
-relationship beyond Twilio itself (which CLAUDE.md already lists as an
-undecided-but-likely SMS provider — using it for the phone number too means
-one telephony vendor relationship instead of two).
-
-**Qualifier from the previous revision, now resolved.** §4 previously
-speculated we might need to front Twilio's own inbound webhook ourselves to
-capture the Call SID, which would have meaningfully complicated this
-"simplest path" conclusion. Direct research (see §4) found ElevenLabs'
-**Twilio personalization webhook** — a synchronous, call-setup-time webhook
-*we* configure, that hands us the Call SID before the conversation starts —
-so the fully-automatic native integration described above still holds. We
-add one webhook endpoint of our own (the personalization callback), not a
-parallel Twilio-webhook-handling system. That endpoint's own authentication
-is unconfirmed, same gap as §3 — see §4 for detail.
-
-Sources: [Twilio native integration](https://elevenlabs.io/docs/eleven-agents/phone-numbers/twilio-integration/native-integration), [Connect Twilio to ElevenLabs](https://elevenlabs.io/agents/integrations/twilio), [SIP trunking](https://elevenlabs.io/docs/eleven-agents/phone-numbers/sip-trunking)
+Sources: [ElevenLabs CLI](https://elevenlabs.io/docs/eleven-agents/operate/cli), [Agent versioning](https://elevenlabs.io/docs/eleven-agents/operate/versioning), [Quickstart](https://elevenlabs.io/docs/eleven-agents/quickstart), [Get agent (API reference)](https://elevenlabs.io/docs/api-reference/agents/get)
 
 ---
 
-## 3. Tools / function-calling mid-call — webhook contract
+## 2. Phone number provisioning — Twilio native integration
 
-ElevenLabs agents call **webhook tools** (a JSON-schema-described action
-backed by our own HTTP endpoint) to take actions mid-conversation. Per
-their docs and confirmed via search:
+**No ElevenLabs-native phone number exists — reconfirmed directly, not
+assumed.** ElevenLabs does not sell or provision telephony numbers itself,
+under any name. Every path requires an external telephony provider —
+Twilio, SIP trunking, or one of 200+ other carriers — and ElevenLabs'
+role is to attach to a number you already own there. This was re-checked
+fresh this revision (not just carried over from earlier research) because
+it was directly asked about, and the answer is unchanged.
 
-- The agent dynamically generates the tool's query/body/path parameters
-  from the live conversation and the parameter descriptions we provide in
-  the tool's schema.
-- The request to our webhook includes at minimum `tool_call_id`,
-  `tool_name`, `parameters`, and `conversation_id`.
-- Supported HTTP methods: GET, POST, PUT, PATCH. Content-Type: JSON
-  (default) or URL-encoded.
-- Authenticating **our own** outbound calls (if a tool needs to call a
-  *third-party* API) is well documented: OAuth2 (client credentials or
-  JWT), Basic Auth, Bearer tokens, or a custom header.
+**Two Twilio integration modes exist; this revision recommends native
+integration, reversing the prior revision's Register Call proposal.**
 
-**Real gap in the documentation — re-researched this revision, conclusion
-unchanged but now firmer.** Three separate searches (this revision and the
-prior one) for HMAC/signature verification on ElevenLabs' side all surface
-the *same* mechanism — `ElevenLabs-Signature: t=timestamp,v0=signature`,
-documented under their general "Webhooks" API resource and specifically for
-post-call webhooks (§5a) — and never anything scoped to mid-call
-webhook/server tool calls. What the tool docs actually support for
-incoming tool-call authentication is a **custom header with a name and
-value we choose ourselves** — a static shared secret, not a
-signed/timestamped proof of origin, with no replay protection.
+**Native integration**: you buy the number in Twilio, add it to ElevenLabs
+via the dashboard (Account SID + Auth Token), and ElevenLabs automatically
+configures Twilio's voice webhook to point *at ElevenLabs directly* — "no
+manual TwiML setup required... in contrast to alternative approaches where
+you would manually configure your Twilio number to point to a webhook URL
+of your own server" (that contrast is Register Call, by name, in
+ElevenLabs' own materials). Confirmed this revision: because Twilio never
+sends a webhook to our backend under this mode, **there is no
+`X-Twilio-Signature` verification burden on us at all** — that entire
+concern (an earlier audit finding) doesn't apply here.
 
-**This is not being treated as good enough to build on.** Per instruction:
-a static shared bearer header is not acceptable authentication for
-anything that triggers a real side effect — and after this redesign (§4),
-the mid-call transfer-request endpoint does exactly that: on a successful
-call, it directly executes a live call redirect via Twilio. **The
-transfer-request endpoint (and any other webhook tool endpoint with a real
-side effect) is documented here as blocked on implementation** until one
-of the following is actually confirmed, not assumed:
-- ElevenLabs does sign mid-call tool-call requests the same way it signs
-  post-call webhooks (undocumented as of this research — would need
-  direct confirmation via a real test call and header inspection), or
-- some other mechanism providing genuine timestamp + signature
-  verification (not a bare static secret) is available for this specific
-  call path.
+**Register Call** (evaluated last revision, rejected this revision): our
+own backend fronts Twilio's inbound webhook directly, in exchange for true
+pre-connection call rejection on a recording-policy mismatch. That
+trade-off was worth it when this architecture had a real live-transfer
+mechanism riding on it. **It no longer is.** With live transfers dropped,
+Register Call's only unique benefit (true connection refusal instead of a
+conversation-content abort, §5) has to be weighed against real added cost
+— our own inbound Twilio webhook, our own TwiML generation, mandatory
+`X-Twilio-Signature` verification, and losing the ElevenLabs phone-numbers
+dashboard's visibility into this number — for a pilot whose overall risk
+surface just shrank substantially. **Recommendation: native integration.**
+This is a real trade-off, not a limitation, and reverses last revision's
+recommendation now that the calculus changed — stated for your awareness,
+not re-litigated, since native integration is what you've already decided.
 
-If neither turns out to be true, the endpoint cannot ship as designed —
-that would need its own follow-up decision (e.g. accepting a narrower risk
-with compensating controls, revisiting whether the transfer flow can be
-restructured to avoid trusting an unauthenticatable inbound call
-entirely), not a quiet fallback to the shared-secret header this revision
-was asked to rule out.
+**One thing surfaced by this research, worth knowing, not a blocker:**
+native integration means handing ElevenLabs your actual Twilio Account SID
++ Auth Token, stored on their side. Register Call would have kept those
+credentials solely in our own backend. Not a problem, just a real
+credential-sharing trade-off implied by the choice already made.
 
-Exact timeout duration and the precise expected response shape back to the
-agent were not available in what the documentation exposed to fetching —
-another item to confirm empirically (e.g. by standing up a trivial test
-webhook and inspecting real requests) before finalizing our route
-contracts, rather than guess at numbers.
-
-Sources: [Webhook tools](https://elevenlabs.io/docs/eleven-agents/customization/tools/webhook-tools), [Server tools](https://elevenlabs.io/docs/agents-platform/customization/tools/server-tools), [Tools overview](https://elevenlabs.io/docs/agents-platform/customization/tools)
+Sources: [Twilio native integration](https://elevenlabs.io/docs/eleven-agents/phone-numbers/twilio-integration/native-integration), [Connect Twilio to ElevenLabs](https://elevenlabs.io/agents/integrations/twilio), [SIP trunking](https://elevenlabs.io/docs/eleven-agents/phone-numbers/sip-trunking), [Register Twilio calls](https://elevenlabs.io/docs/eleven-agents/phone-numbers/twilio-integration/register-call)
 
 ---
 
-## 4. Transfer execution — reversed from the previous revision: backend-controlled, not the native tool
+## 3. No mid-call tool calls — eliminated from this design, and why
 
-ElevenLabs ships **seven native system tools**: End call, Language
-detection, Agent transfer (agent-to-agent), **Transfer to number**, Skip
-turn, Play keypad touch tone (DTMF), and Voicemail detection.
+**Prior revisions designed three mid-call webhook tools:** `record_answer`
+(incrementally persisting qualification answers), `lookup_caller`
+(existing-client match), and `request_transfer` (the live-transfer
+request). **All three are removed from this design.** Not narrowed, not
+reworked — removed.
 
-**This section previously recommended using the native "Transfer to
-number" tool, with our backend only gating eligibility via a mid-call
-`authorize_transfer` call the agent was *instructed* (by prompt) to make
-first. That open item has now been researched directly, and the answer
-requires reversing the recommendation.**
+**Why:** every mid-call webhook/server tool call shares one channel, and
+that channel has a confirmed, unresolved authentication gap. Across five
+research passes over two revisions, no documented mechanism was found for
+ElevenLabs to cryptographically sign a mid-call tool-call request — only a
+static custom header we choose ourselves, with no replay protection.
+Combining that header with IP allowlisting (ElevenLabs' static egress IPs
+do cover this path) narrows the risk but doesn't meet "strong,
+non-replayable authentication." That was tolerable back when the
+categories relying on it were narrowed to two out of five (a prior
+revision's mitigation); it's a better resolution to **not depend on the
+channel at all**, now that dropping live transfers removes the reason any
+mid-call tool call needed to exist in the first place.
 
-### What was investigated
+**What replaces it:** nothing needs to happen mid-call except the
+conversation itself. The agent's job during the call is unchanged from any
+normal voice agent — ask the qualification questions in `config.ts`
+(buyer/seller required and optional questions), get a callback number,
+explain a callback is coming, end the call. None of that requires a tool
+call; it's ordinary conversation, guided by the system prompt, exactly the
+same way FAQ answers were already designed to be referenced by the prompt
+rather than fetched via a live tool call. Structured extraction happens
+**after** the call ends, from the finalized transcript (§4, §5a) — a
+channel that already has confirmed, solid HMAC signing (§5a), unlike this
+one.
 
-Whether ElevenLabs supports conditionally enabling/disabling a specific
-tool per-call or per-turn, in response to live backend state (not just at
-conversation start). Findings, from the system-tools page, the
-`transfer_to_number` tool page specifically, personalization/overrides
-docs, and a direct search for approval/confirmation mechanisms:
+**What this means for the earlier §3 webhook-tools research:** it's kept
+below in outline for the historical record and because it's still
+technically accurate documentation of how ElevenLabs' webhook tools work
+in general — just no longer something this architecture uses or depends
+on. If a future phase reintroduces any mid-call tool (e.g. a live FAQ
+lookup against content too large to embed in the prompt), this section's
+findings would need to be re-consulted, and the same authentication gap
+would need to be resolved before that tool could touch anything with a
+real side effect.
 
-- **Per-conversation tool overrides** (`prompt.tool_ids` via
-  `ConversationConfigOverride`) apply once, when the conversation starts —
-  confirmed in the prior revision, reconfirmed here. Nothing changes this
-  mid-call.
-- **`transfer_to_number`'s own "condition" field** is a natural-language
-  description (e.g. "User explicitly requests to speak to a human") that
-  guides the LLM's *judgment* — it is not a server-side check. The
-  documentation is explicit that the LLM "will use these conditions... to
-  decide when and to which destination to transfer" — decide, not "have it
-  verified."
-- **Tool approval workflows do exist on the platform** ("Always Ask" /
-  "Fine-Grained Tool Approval" / "No Approval" modes) — but they are
-  documented specifically for **MCP server tools**, not for system tools or
-  regular webhook/server tools. Using this would mean standing up a custom
-  MCP server specifically to get an approval gate — directly against the
-  already-approved decision in `MCP_DECISION.md` to build no custom MCP
-  server absent a concrete need. Noted here for completeness, not
-  recommended.
+*(Historical: mid-call webhook tools accept GET/POST/PUT/PATCH, JSON or
+URL-encoded bodies, and the request to our webhook would include at
+minimum `tool_call_id`, `tool_name`, `parameters`, `conversation_id` — no
+Twilio Call SID, confirmed in an earlier revision. None of this is wired
+up in the current design.)*
 
-**Conclusion: no mechanism was found for conditionally gating a specific
-tool's availability per-call or per-turn based on live backend state.**
-Per the instruction that set up this investigation: since no such
-capability exists, **transfer execution is redesigned to happen through
-our own backend-controlled endpoint, not the native "Transfer to number"
-tool.**
-
-### Redesigned flow
-
-The agent still only ever *requests* a transfer via a webhook tool call —
-now redesigned in full below (inputs, evidence model, and confidence
-handling all revised this round; the prior draft's `caller_category`/
-`confidence`/`qualification_evidence` inputs sent alongside the request
-and trusted at face value are superseded). What our backend does with that
-request: performs live re-validation (against **stored evidence it already
-has**, not anything the agent asserts in the moment — see below),
-transfer-hours eligibility from real server time, and, **if and only if
-authorized, executes the transfer itself** by calling Twilio's REST API
-directly to redirect the in-progress call to the transfer number. The
-response back to the agent is purely informational (e.g. "transfer in
-progress" / "not eligible right now, continue the conversation") — the
-agent has no tool it can invoke that performs a transfer on its own, so
-there is nothing for it to skip or misorder. This closes the
-"prompt-enforced, not code-enforced" gap the prior design honestly flagged
-and left open, rather than mitigating it.
-
-### Transfer category vocabulary — covering all five documented scenarios, not two
-
-**The prior design only actually worked for two of the five fixed
-immediate-transfer categories.** `caller_category` (from the broader
-7-value classification taxonomy) plus `qualification_evidence` naturally
-maps onto `qualified_buyer`/`qualified_seller` — but `existing_client_urgent`,
-`callback_from_bo`, and `bo_requested_transfer` aren't about buyer/seller
-qualification at all, and had no real representation in that design.
-Redesigned:
-
-`request_transfer`'s primary input is now **`transfer_category`** — the
-agent must assert exactly one of the five values from
-`ALLOWED_TRANSFER_CATEGORIES` directly (not the broader caller-category
-taxonomy), and our backend validates *differently* depending on which:
-
-- **`qualified_buyer`** / **`qualified_seller`** — validated against
-  `BUYER_QUALIFICATION_RULE`/`SELLER_QUALIFICATION_RULE`, from stored
-  answer events (see next section) — same substance as the prior design,
-  now fed from a trustworthy source instead of an agent-authored summary.
-- **`existing_client_urgent`** — needs two independent pieces of evidence:
-  (a) that the caller is an existing client, (b) that the matter is
-  urgent. Proposed: a new `lookup_caller` tool, called by the agent early
-  in the conversation, that our backend executes against **our own stored
-  client data** (looked up by caller phone number, itself known from the
-  Twilio personalization webhook in §4 above — not something the agent has
-  to ask for or assert) and returns a match/no-match. The match result is
-  itself a stored, backend-generated event, not an agent claim. Urgency
-  can be represented the same way required-question answers are (see next
-  section). **Honest gap: this depends on a client-matching store existing
-  at all.** CLAUDE.md's open questions (Section 20) don't yet say whether
-  Bo uses a CRM or how existing clients would be identified — this is a
-  business decision this document cannot make, only note as a prerequisite.
-- **`callback_from_bo`** / **`bo_requested_transfer`** — these are
-  fundamentally different from the other three: they describe a **prior
-  arrangement Bo made outside this call**, not something the caller can
-  produce in-call evidence for. There is nothing in this conversation for
-  our backend to independently verify against, no matter how rigorously we
-  validate stored answer events, unless a record of that prior arrangement
-  already exists somewhere our backend can check. **This is not an
-  ElevenLabs platform gap — it's a missing piece of our own system**: a
-  registry Bo populates in advance (e.g. "expect a callback from +1
-  555-0100 within 24 hours, category `callback_from_bo`") that
-  `request_transfer` can look up by caller phone number, the same way
-  `lookup_caller` would. **Until that registry exists, these two
-  categories cannot be verified against independent evidence at all** —
-  they would have to either be excluded from *immediate* transfer (routed
-  to a human review path instead) or accepted on the agent's assertion
-  alone, which is precisely the kind of trust-the-model-summary problem
-  this whole revision was asked to eliminate for the other categories.
-  Flagging this plainly rather than quietly deciding it: **this needs
-  Bo's input and a small new piece of infrastructure, not a backend
-  redesign.**
-
-### Verifying stored, schema-validated answer events — not an agent-authored summary
-
-**The prior design's `qualification_evidence` was an object the agent
-constructed and sent along with the transfer request — effectively asking
-the backend to trust the model's own summary of what it thinks it heard.**
-Redesigned: our backend never trusts anything the agent asserts about past
-conversation content at the moment of a transfer request. Instead:
-
-1. **A new `record_answer` webhook tool**, called by the agent
-   incrementally *as* each qualification question is actually answered
-   during the call — not batched at the end. Its schema requires
-   `question` (validated against `ALLOWED_BUYER_QUESTIONS`/
-   `ALLOWED_SELLER_QUESTIONS` — malformed/unknown question names rejected
-   at the API boundary, not silently accepted) and `answer` (the caller's
-   response, as text). Each call is persisted immediately as an
-   append-only, timestamped row keyed by `conversation_id` — a durable,
-   independently-inspectable record of what was actually collected, built
-   up *before* any transfer is ever requested.
-2. When `request_transfer` fires, our backend does **not** read anything
-   from the request payload as evidence. It queries **its own stored
-   `record_answer` rows for that `conversation_id`** and re-derives
-   qualification status directly against `BUYER_QUALIFICATION_RULE`/
-   `SELLER_QUALIFICATION_RULE` — the same re-derivation the prior design
-   already specified, now pointed at a trustworthy source instead of an
-   LLM-authored object.
-3. This also gives the post-call record (§5a) something concrete to
-   reconcile against: the full post-call transcript should be consistent
-   with the incrementally-recorded `record_answer` rows for the same
-   `conversation_id` — a mismatch between "what was recorded during the
-   call" and "what the full transcript actually shows" is itself worth
-   detecting and alerting on, not just trusting either source blindly.
-
-**What this doesn't solve on its own:** a `record_answer` call is still
-something the *agent* chooses to make, driven by its system prompt — the
-model could still fail to record an answer it heard, or record one that
-doesn't quite match what the caller said. What this redesign removes is
-the specific failure mode of *trusting a post-hoc summary asserted at the
-moment of highest stakes (the transfer decision)* — errors now have to
-happen at the point of recording, immediately checkable against the
-transcript afterward, rather than being invisibly bundled into a
-transfer-time claim.
-
-### Confidence scale and threshold — defined, and readiness-fingerprint-governed
-
-**The prior design referenced "confidence" without ever defining its
-scale or what counts as too low.** Defined here, as a config-level
-decision (not implemented in `config.ts` this round — this is a design
-proposal for the next implementation phase, matching the pattern already
-established for every other safety-critical setting):
-
-- **Scale: `0.0`–`1.0`**, continuous. Chosen because it's the conventional
-  range for this kind of score, trivially validated (`Number.isFinite(x)
-  && x >= 0 && x <= 1`), and matches whatever confidence signal the
-  `lookup_caller`/classification mechanism actually produces without
-  needing a translation layer.
-- **Threshold**: a new setting — proposed name `TRANSFER_CONFIDENCE_THRESHOLD`
-  — below which a `transfer_category` assertion (whichever of the five it
-  is) is treated as `unclear` and the transfer is denied regardless of
-  what else checks out. Exact default value is a business decision for Bo,
-  not something to invent here — but the *mechanism* is fully specified:
-  validated in `config.ts` as a float in `[0, 1]`, no fallback default that
-  lets it silently apply if unset (matching this file's existing "no
-  implicit safe default" convention).
-- **Governed exactly like other safety-critical settings**: folded into
-  the readiness-fingerprint computation the same way `TRANSFER_HOURS_*`,
-  qualification rules, and recording settings already are, so changing
-  this threshold after Bo's sign-off invalidates the prior approval and
-  requires re-approval — a lowered threshold (more transfers go through on
-  shakier confidence) is exactly the kind of change that should never be
-  able to drift in silently.
-
-**This closes one gap while depending on another that isn't closed yet:**
-`request_transfer` is itself a webhook tool call, and per §3, mid-call
-webhook tool authentication is documented here as **blocked** pending
-confirmation of real signed-request verification — a static shared header
-is explicitly not acceptable for an endpoint that now directly triggers a
-live call redirect. This entire redesign is contingent on §3's blocker
-being resolved; it isn't a separate, independent risk.
-
-**What this requires, mechanically — researched directly this revision,
-not assumed.** The question was whether ElevenLabs provides any way to
-resolve a live `conversation_id`/tool call back to an authenticated,
-trustworthy call reference (the Twilio Call SID) our backend can act on.
-**Answer: yes — via the Twilio personalization webhook, a mechanism
-distinct from the mid-call tool-call webhook in §3.**
-
-When a Twilio call comes in for an agent using the native integration,
-ElevenLabs calls a webhook URL we configure — **synchronously, during call
-setup, before the conversation starts** ("the system uses Twilio's
-connection/dialing period to fetch webhook data in parallel," so the
-caller hears a normal ringing/connecting sound while this happens). The
-request includes `caller_id`, `agent_id`, `called_number`, and **`call_sid`**
-— the exact Twilio Call SID for this specific in-progress call. Our
-response must include `dynamic_variables` and may include a
-`conversation_config_override` (prompt, first message, language, voice,
-etc.).
-
-This resolves the mechanical blocker: **our backend does not need to front
-Twilio's own inbound webhook.** We register this personalization webhook
-URL with ElevenLabs' Twilio integration, and when it fires, we persist a
-`conversation_id` ↔ `call_sid` mapping in our own database before the
-conversation ever starts. Later, when `request_transfer` fires mid-call
-(carrying `conversation_id`, confirmed in §3), we look up the stored
-`call_sid` and call Twilio's REST API (`POST /Calls/{CallSid}`) to redirect
-the live call ourselves — no dependency on the mid-call tool payload
-carrying telephony metadata directly.
-
-**What is NOT confirmed:** this webhook's own authentication. The
-documentation says only to "use HTTPS endpoints" and "implement
-authentication using request headers, with secrets managed through
-ElevenLabs' settings" — no HMAC or timestamp-based signature scheme is
-documented for it, same gap as the mid-call tool-call webhook in §3, and
-a **separate, third authentication surface** from the two already
-discussed (post-call webhooks: HMAC-signed, solid; mid-call tool calls:
-static header only, blocked). This webhook's authentication needs the same
-scrutiny §3 already applies before depending on it for something as
-consequential as establishing the `conversation_id` ↔ `call_sid` mapping
-the whole transfer redesign now depends on.
-
-**Recording the outcome**: no distinctly-named "transfer completed" webhook
-was found in the documentation available. If we execute the transfer
-ourselves via Twilio, we are in a *better* position here than the native-tool
-design was — we know definitively, from our own Twilio API call's result,
-whether the transfer was initiated, rather than inferring it from
-`termination_reason`/transcript analysis after the fact (see §5a). That
-said, whether the *outcome* of the Twilio-side transfer (answered vs.
-busy vs. no-answer) is best observed via Twilio's own call-status
-webhooks or still needs correlation with ElevenLabs' post-call payload is
-not yet resolved.
-
-Sources: [System tools](https://elevenlabs.io/docs/eleven-agents/customization/tools/system-tools), [Transfer to number](https://elevenlabs.io/docs/eleven-agents/customization/tools/system-tools/transfer-to-number), [Personalization / Overrides](https://elevenlabs.io/docs/eleven-agents/customization/personalization/overrides)
+Sources: [Webhook tools](https://elevenlabs.io/docs/eleven-agents/customization/tools/webhook-tools), [Server tools](https://elevenlabs.io/docs/agents-platform/customization/tools/server-tools), [IP allowlisting](https://elevenlabs.io/docs/eleven-api/resources/ip-allowlisting), [Webhook Verification reference (hookdeck)](https://github.com/hookdeck/webhook-skills/blob/main/skills/elevenlabs-webhooks/references/verification.md)
 
 ---
 
-## 5. Recording control — pre-call gate first, post-call webhook second
+## 4. Caller outcome and Bo notification — the same fallback for all five categories
 
-**Revised.** The original draft of this document treated the post-call
-webhook (below) as the way we'd confirm recording state — i.e., accept the
-call, then find out afterward whether recording matched our policy. That
-is backwards for something CLAUDE.md already flags as needing legal/consent
-review before ever being switched on: by the time a mismatch is detected
-post-call, the call has already happened, possibly recorded when it
-shouldn't have been. **Recording control must be a precondition for
-accepting calls, not a fact we learn afterward.**
+**Every call ends the same way, regardless of classification.** No caller
+type gets a live transfer. The agent collects the caller's information,
+tells them a callback is coming, and ends the call normally. What differs
+between categories is only **which urgency level and wording** the
+resulting notification to Bo gets — decided entirely from the post-call
+webhook, never mid-call.
 
-ElevenLabs exposes agent-level **Privacy** settings (dashboard: agent →
-Advanced tab → Data Retention section) covering:
-- **Audio Saving** — whether call audio recordings are stored at all.
-- **Retention period** — how long transcripts/recordings are kept (default
-  2 years).
-- **Zero Retention Mode** — no PII logged or stored, at all, post-call
-  (per-agent, or workspace-wide on Enterprise).
+**Where classification comes from.** ElevenLabs' **Data Collection**
+feature lets an agent define structured fields (identifier, data type —
+String / Boolean / Integer / Number, and a free-text description of how to
+extract it from the transcript); ElevenLabs runs an LLM over the finalized
+transcript at call-end and returns the results (`data_collection_results`)
+inside the same post-call webhook already documented in §5a, alongside
+`evaluation_criteria_results` from Success Evaluation (up to 30
+success/failure/unknown criteria with a rationale). Proposed configuration:
 
-There is a `GET /v1/convai/agents/:agent_id` endpoint that returns the
-agent's `conversation_config` — the same object the CLI versions as JSON
-(§1) — which should include these privacy fields, since they're part of
-the agent's configuration. **I could not confirm the exact field
-names/schema for the privacy block in the GET response** from what was
-available to fetch; this needs a real API call against a real agent to
-verify before implementation, not an assumed field path.
+- A `caller_category` field (String), described to the model as: output
+  exactly one of `buyer`, `seller`, `existing_client`, `vendor`,
+  `wrong_number`, `spam`, `unclear` — nothing else. This is the same
+  7-value set `config.ts` already validates `NOTIFY_ON_CATEGORIES` against
+  (`ALLOWED_CALLER_CATEGORIES`).
+- A `callback_reason` field (String), similarly constrained to the 5 values
+  currently named `qualified_buyer`, `qualified_seller`,
+  `existing_client_urgent`, `callback_from_bo`, `bo_requested_transfer` in
+  `config.ts`'s `ALLOWED_TRANSFER_CATEGORIES` — **repurposed as a
+  notification-wording label, not a transfer trigger.** The vocabulary is
+  still useful; its name and its one-time meaning ("which of these
+  triggers a live transfer") no longer matches what it's used for now
+  (see "Consequences for `config.ts`" below).
+- One Data Collection field per buyer/seller qualification question
+  already defined in `config.ts` (`BUYER_REQUIRED_QUESTIONS`,
+  `BUYER_OPTIONAL_QUESTIONS`, `SELLER_REQUIRED_QUESTIONS`, plus the
+  `already_working_with_agent`/`already_listed_with_agent` and
+  condition-or-value questions) — roughly 9 buyer-side and 6 seller-side
+  fields, plus the two classification fields above. That's comfortably
+  inside ElevenLabs' documented 25-40-items-per-agent budget for Data
+  Collection, but worth confirming the exact count once these are actually
+  configured, not assumed precise here.
 
-**Revised again this round: startup-only verification has a drift gap.**
-Checking once at startup (or once per deploy) leaves a window — someone
-with dashboard access changes the agent's Audio Saving/retention setting
-five minutes after our backend last checked, and every call in between
-runs on unverified assumptions until the next restart. The instruction
-behind this revision was explicit: either verify on every inbound call
-admission, or determine whether ElevenLabs config can be locked/protected
-from being changed independently of our deploy process. Both were
-investigated directly rather than picking one by default.
+**Our backend never trusts the extracted string blindly** — same posture
+as every other allowlist in this codebase. `caller_category` and
+`callback_reason` are each independently validated against their fixed
+`config.ts` allowlists; anything outside the expected value (including a
+missing or malformed extraction) is treated as `unclear`/lowest-trust, the
+same fail-closed default this file uses everywhere else, never a silent
+best-guess.
 
-**Locking/protecting agent config independently of deploys: not found.**
-ElevenLabs' access-control surface is about *who can call the API*
-(API key scope restriction, IP allowlisting, credit quotas, service-account
-keys that don't expire when an individual's access changes) — not about
-making a specific agent's configuration immutable or requiring it to only
-change through our own deploy pipeline. Nothing resembling a "config lock"
-or change-protection feature was found. This means the burden falls on the
-other option: **verify on every call**, not just at startup.
+**Urgency and notification.** Once classification and answers are
+extracted and validated, our backend applies `config.ts`'s existing
+`NOTIFY_ON_CATEGORIES` / `URGENT_CATEGORIES` logic (unchanged mechanism,
+different input source — post-call extraction instead of a mid-call
+assertion) and inserts a row into the `notification_outbox` (transactional
+outbox pattern, unchanged from prior revisions — see Recommended
+architecture) in the same transaction as the call-record/lead insert. A
+separate worker sends the actual SMS/email.
 
-**What "verify on every call" actually requires — researched directly this
-revision.** The question was whether ElevenLabs offers any way to verify
-recording/privacy state synchronously at call admission, not just via
-periodic polling. Per §4's finding, our backend now has a real,
-synchronous hook at call-setup time: the **Twilio personalization
-webhook**, fired before the conversation starts, which we could use to
-call `GET /v1/convai/agents/:agent_id` and check recording config right
-then — genuinely per-call, not periodic.
+**What this design does not attempt to solve, stated plainly:** the
+extraction is still an LLM reading a transcript. A caller category, a
+qualification answer, or an urgency signal can still be wrong because the
+model misjudged the conversation — this is an inherent limit of any
+voice-AI qualification system, not something this redesign (or any
+architecture) closes. What this redesign *does* remove is the specific
+risk this whole rewrite was triggered by: an authenticated, real-time,
+irreversible action (a live call redirect) being gated by an unverifiable
+mid-call assertion. There is no longer an irreversible real-time action to
+gate at all — the worst outcome of a misclassification now is a wrongly
+worded or wrongly prioritized notification to Bo, not a hijacked phone
+call.
 
-**But this only gets us a checkpoint, not a veto — and that distinction
-matters.** The personalization webhook's documented response fields are
-`dynamic_variables` (required), `conversation_config_override` (prompt,
-first message, language, voice), `branch_id`, `environment`. **There is no
-documented field or mechanism for rejecting the call outright.** The
-caller has already been connected (they hear ringing/connecting sound
-while this webhook runs) — this webhook can shape what happens next, but
-does not appear able to prevent the call from being answered.
+**Confidence, revisited:** the pilot no longer needs a hard gate that
+blocks a live action (the previous `TRANSFER_CONFIDENCE_THRESHOLD`
+purpose). If a confidence-style signal is still wanted — e.g. to flag
+low-confidence extractions for Bo's attention in the notification text, or
+to route genuinely ambiguous calls differently — Success Evaluation's
+per-criterion `unknown` result already gives a natural, ElevenLabs-native
+signal for that, without needing a separate numeric threshold setting.
+Not designed further here since it's optional, not load-bearing, for this
+revision.
 
-So per-call verification is achievable, but "refuse to accept calls" needs
-a fallback short of true call rejection:
-- **If recording config matches**: proceed with the normal
-  `conversation_config_override` (or none).
-- **If it doesn't match, or can't be verified**: the best available lever,
-  absent a real reject mechanism, is overriding the conversation config to
-  something that ends the call immediately and safely (e.g. `first_message`
-  set to a brief apology, prompt instructing an immediate use of the "End
-  call" system tool) — the call is technically answered, but never
-  proceeds into a substantive conversation. This is a real degradation from
-  the "refuse to accept calls" framing used elsewhere in this document
-  (`src/index.ts`'s fail-closed pattern can refuse a TCP connection
-  outright; this cannot) — **stated plainly, not glossed over: this is the
-  one place in this architecture where "fail closed" means "immediately
-  abort via conversation content," not "never connect at all."**
+Sources: [Data collection](https://elevenlabs.io/docs/agents-platform/customization/agent-analysis/data-collection), [Success Evaluation](https://elevenlabs.io/docs/eleven-agents/customization/agent-analysis/success-evaluation)
 
-This is a real, confirmed platform limitation, not an assumption filled in
-to make the design work — flagged here as exactly that.
+---
 
-Three outcomes, revised to reflect the above:
+## 5. Recording control — native integration's accepted trade-off
+
+**Unchanged mechanism, explicitly accepted posture given the native
+integration decision (§2).** ElevenLabs exposes agent-level Privacy
+settings, nested at **`platform_settings.privacy`** on the agent object
+(`record_voice`, `retention_days`, `delete_audio`, `zero_retention_mode`,
+plus `delete_transcript_and_pii`, `apply_to_existing_conversations` —
+field path confirmed via ElevenLabs' changelog and the `PrivacyConfig`
+model in an earlier revision).
+
+**Per-call verification, not just startup, remains the right target** —
+no config-lock/immutability mechanism exists on ElevenLabs' platform (only
+API-key-scope and IP-based access controls), so the drift gap between
+deploys is real and per-call checking is the only way to close it.
+
+**Under native integration, the Twilio personalization webhook is the
+per-call hook — with the same limitation as before: a checkpoint, not a
+veto.** It fires synchronously during Twilio's dialing/ringing period,
+before the conversation starts, carrying `caller_id`, `agent_id`,
+`called_number`, `call_sid`. Our response can set `dynamic_variables`
+(required) and `conversation_config_override` (optional) — but there is no
+documented field or mechanism to reject the call outright. The caller is
+already connected by the time this webhook runs. So:
 - **Match** → proceed normally.
-- **Mismatch** → immediately abort the call via `conversation_config_override`
-  (not a true admission refusal — see above). This extends the same
-  fail-closed *intent* already established in `src/index.ts`
-  (`classifyEnvironment()`: when the safety-relevant state can't be
-  confirmed safe, treat it as unsafe, never the reverse) to a new
-  safety-relevant state: recording configuration — but the *mechanism*
-  available here is weaker than that pattern's clean connection refusal.
-- **Can't verify** (API error, unrecognized field, agent not found) → same
-  abort-via-config-override response. An unverifiable state is not a safe
-  default any more than a mismatched one is.
+- **Mismatch or unverifiable** → override the conversation config to end
+  the call immediately and safely (e.g. an apologetic `first_message`,
+  prompt-instructed immediate "End call"). The call is technically
+  answered but never becomes a substantive conversation.
 
-The post-call webhook (below) **remains in the design, but demoted to a
-secondary confirmation** — a way to catch drift the periodic/per-call check
-somehow missed, not the primary control. If the two ever disagree, that
-disagreement is itself worth alerting on.
+This is a real, confirmed, and now **accepted** limitation for the pilot —
+weaker than `src/index.ts`'s clean connection-refusal pattern, but the
+alternative (Register Call, §2) was judged not worth its added complexity
+once live transfer was dropped. Stated plainly, not glossed over: this
+remains the one place in this architecture where "fail closed" means
+"immediately abort via conversation content," not "never connect at all."
 
-Sources: [Privacy](https://elevenlabs.io/docs/eleven-agents/customization/privacy), [Get agent](https://elevenlabs.io/docs/api-reference/agents/get), [API Keys](https://elevenlabs.io/docs/overview/administration/workspaces/api-keys), [Agent authentication](https://elevenlabs.io/docs/eleven-agents/customization/authentication)
+**What the personalization webhook no longer needs to do:** persist any
+`call_sid`/`conversation_id` mapping. That mapping existed solely to let a
+live transfer redirect the right call — with no live transfer, there is
+nothing to correlate a mid-call action against, and this webhook's role
+narrows to exactly one job: the recording-policy check above (optionally
+also seeding a `dynamic_variables` value like the caller's phone number,
+if that's useful to the prompt — not required).
+
+**Still unconfirmed, unchanged from before:** this webhook's own
+authentication (headers only documented, no HMAC/timestamp scheme found) —
+a real gap, but now a much lower-stakes one, since the only thing it can
+affect is conversation configuration on a call that was going to happen
+regardless, not an irreversible external action.
+
+Sources: [Privacy](https://elevenlabs.io/docs/eleven-agents/customization/privacy), [Get agent](https://elevenlabs.io/docs/api-reference/agents/get), [Twilio personalization](https://elevenlabs.io/docs/eleven-agents/customization/personalization/twilio-personalization), [API Keys](https://elevenlabs.io/docs/overview/administration/workspaces/api-keys)
 
 ---
 
-## 5a. Post-call webhook payload and authentication
+## 5a. Post-call webhook payload and authentication — now the backbone of the design
 
-ElevenLabs sends up to three distinct webhook types after a call:
+ElevenLabs sends up to three distinct webhook types after a call. This
+section's role changed substantially this revision: it used to be a
+secondary confirmation behind mid-call tool calls; it is now **the sole
+source of every structured fact this architecture uses.**
 
-**`post_call_transcription`** (the main one) — top-level `type`, `data`,
-`event_timestamp`. `data` includes:
+**`post_call_transcription`** (the one this design depends on) — top-level
+`type`, `data`, `event_timestamp`. `data` includes:
 - Identifiers: `agent_id`, `agent_name`, `conversation_id`, `user_id`, `version_id`
 - Full transcript: every turn, speaker role, message text, timing, performance metrics
-- Metadata: call duration, cost (in cents), deletion settings, feedback scores, **termination reason**
-- Analysis: evaluation results, data-collection outcomes, call success status, a transcript summary
+- Metadata: call duration, cost, deletion settings, feedback scores, termination reason
+- **Analysis** (the part this design reads): `data_collection_results`
+  (§4's `caller_category`, `callback_reason`, and every qualification
+  answer), `evaluation_criteria_results`, call success status, a
+  transcript summary
 - `conversation_initiation_client_data`: prompt overrides, voice settings, dynamic variables, branch info
-- Audio-availability flags (`has_audio`, `has_user_audio`, `has_response_audio`)
+- Audio-availability flags
 
-**`post_call_audio`** — minimal: `agent_id`, `conversation_id`,
-`full_audio` (base64-encoded MP3 of the whole call).
+**`post_call_audio`** — `agent_id`, `conversation_id`, `full_audio` (base64 MP3).
 
 **`call_initiation_failure`** — `agent_id`, `conversation_id`,
-`failure_reason` (busy/no-answer/unknown), plus Twilio/SIP-specific
-metadata.
+`failure_reason`, Twilio/SIP metadata.
 
-**Authentication — this one is properly documented and solid**: HMAC-SHA256
-via an `ElevenLabs-Signature` header, formatted as
-`t={unix_timestamp},v0={hex_signature}`, signing `{timestamp}.{rawBody}`.
-Both the JS and Python SDKs expose a `constructEvent`/`construct_event`
-helper that verifies the signature *and* validates the timestamp (replay
-protection) in one call, given the raw body, the signature header, and our
-stored webhook secret. ElevenLabs also publishes static egress IPs for
-optional IP allowlisting as defense-in-depth alongside the signature check.
-Our endpoint should return HTTP 200 on success.
+**Authentication — solid, unchanged, and now load-bearing for everything,
+not just a secondary check.** HMAC-SHA256 via an `ElevenLabs-Signature`
+header (`t={unix_timestamp},v0={hex_signature}`, signing
+`{timestamp}.{rawBody}`). Both JS and Python SDKs expose a
+`constructEvent`/`construct_event` helper verifying the signature and
+timestamp (replay protection) together. Static egress IPs are available
+for optional IP allowlisting as defense-in-depth. Our endpoint should
+return HTTP 200 on success.
 
-This is meaningfully stronger than what's documented for mid-call webhook
-tools (§3) — worth remembering when writing the two receiving routes, since
-they should not be treated as equally trustworthy by default.
+**Idempotency**: unchanged from prior revisions — event-key insert
+(`(webhook_type, conversation_id)`, unique constraint) in the same
+transaction as the call-record/lead writes, since webhook delivery should
+be treated as at-least-once even though ElevenLabs' exact retry guarantee
+isn't documented.
+
+**What's new to design here, not previously needed:** validating
+`data_collection_results` defensively. Every field it returns is
+LLM-produced text/number/boolean, not a schema-enforced enum (Data
+Collection has no enum type — confirmed in §4). Our backend must treat
+`caller_category` and `callback_reason` exactly like any other untrusted
+external input: validate against the fixed `config.ts` allowlist, reject
+or downgrade-to-`unclear` anything else, and never assume the extraction
+step itself is infallible just because ElevenLabs ran it.
 
 Source: [Post-call webhooks](https://elevenlabs.io/docs/eleven-agents/workflows/post-call-webhooks)
 
 ---
 
+## 5b. Manual pre-launch verification — recording enforcement is an operational control, not a code one
+
+**Explicitly not attempted in code, per instruction, and stated here
+plainly rather than left implicit.** §5 already established, across
+multiple research passes, that ElevenLabs gives us no way to reject a call
+outright before it's answered — only a per-call *checkpoint* (the
+personalization webhook), never a *veto*. That is a confirmed, real
+platform limitation, not a gap this codebase failed to close. No further
+code-level attempt to force pre-audio-capture enforcement is planned; doing
+so would mean designing against a capability the platform doesn't have.
+
+**What this means concretely: our code's role is limited to detecting
+drift after the fact, not preventing a mismatch before the first call.**
+The per-call check (§5) tells us, on every call after the first, whether
+`platform_settings.privacy` still matches `config.callHandling.callsRecorded`/
+`config.data.retentionDays` — and aborts the conversation if it doesn't.
+It **cannot** guarantee the very first call, or any call before our backend
+has ever run, was covered by a correct setting. That gap can only be closed
+operationally, by a human, before launch — not by more code.
+
+**Required before any real call is accepted, as a manual step, not an
+automated one:**
+
+1. **Bo or an operator must directly open the ElevenLabs dashboard** (agent
+   → Advanced → Data Retention / Privacy) and confirm `Audio Saving`,
+   retention period, and Zero Retention Mode match what `config.ts`
+   declares (`CALLS_RECORDED`, `STORE_RECORDINGS`, `DATA_RETENTION_DAYS`)
+   — **before** the pilot phone number is live and able to receive real
+   calls.
+2. **This confirmation should be recorded as a deliberate, dated
+   sign-off** — e.g. as part of the same `RECORDING_LEGAL_REVIEW_CONFIRMED`
+   /`RECORDING_LEGAL_REVIEW_APPROVED_FINGERPRINT` approval `config.ts`
+   already requires for staging/production, so it's a documented,
+   attributable action rather than an assumed-done step.
+3. **After launch, any further change to these settings must go through
+   the same manual re-verification** — the per-call drift check (§5) will
+   *notice* a change and abort affected calls, but noticing after the fact
+   is a detection control, not a prevention control. Whoever has ElevenLabs
+   dashboard access needs to understand that changing these settings
+   independently of this process is exactly the drift scenario §5 defends
+   against, not a harmless dashboard tweak.
+
+**Why this is the right place to stop, not a gap left unaddressed:** the
+actual platform limitation — no true call rejection exists — was
+researched directly, multiple times, across this document's revisions,
+and confirmed absent. There is no clever code-side workaround for a
+capability the platform doesn't expose. The honest position is to name the
+operational control that has to exist instead, not to keep re-attempting a
+code fix against a closed door.
+
+---
+
 ## 6. Interruption handling and "sound less robotic" controls
 
-Configured under the agent's **Conversation flow** / **Advanced** settings:
-
-- **Interruptions** (on/off) — whether the caller can interrupt the agent
-  mid-speech. Docs explicitly recommend disabling this for anything where
-  "message completion is critical (e.g., terms and conditions, safety
-  information)" — worth remembering for any required disclosure language
-  once that's written.
-- **Turn timeout** (`turn_timeout`, 1–30s) — how long the agent waits
-  during caller silence before responding. Shorter (5–10s) for casual
-  exchanges, longer (10–30s) when the caller might need time to think
-  (e.g. mid-qualification questions).
-- **Turn eagerness** (`turn_eagerness`: eager / normal / patient) — how
-  quickly the agent jumps in generally.
-- **Soft timeout** — if the LLM is slow to respond, the agent speaks a
-  filler ("Hmm...", "Let me think...") after a configurable delay
-  (0.5–8.0s, default 3.0s), either a fixed phrase or an LLM-generated
-  contextual one. This is explicitly the "avoid dead air / sound less
-  robotic" lever.
-- Underlying all of this: a real-time turn-taking model (built on their
-  Scribe v2 Realtime ASR) that reads conversational cues (fillers like "um",
-  emotional tone, speech pattern) rather than relying on a hard silence
-  threshold — this is what actually produces natural-feeling turn-taking,
-  and the settings above tune it rather than replace it.
+Unchanged. Configured under the agent's Conversation flow / Advanced
+settings: **Interruptions** (on/off — docs recommend disabling for
+must-complete disclosures), **Turn timeout** (1-30s), **Turn eagerness**
+(eager/normal/patient), and a **soft timeout** filler-phrase mechanism
+(0.5-8.0s, default 3.0s) for dead air. Underlying all of it: a real-time
+turn-taking model reading conversational cues rather than a hard silence
+threshold.
 
 Source: [Conversation flow](https://elevenlabs.io/docs/eleven-agents/customization/conversation-flow)
 
@@ -626,25 +534,10 @@ Source: [Conversation flow](https://elevenlabs.io/docs/eleven-agents/customizati
 
 ## 7. SMS/email provider — don't assume equivalence
 
-No SMS or email provider is chosen yet (Twilio is only a placeholder in
-`.env.example`, explicitly flagged there as *not* a confirmed decision;
-no email provider is even named). Per your instruction: once we're closer
-to actually picking one, this document (or a follow-up) needs a dedicated
-check of that specific provider's:
-- **Webhook authentication** — signature scheme, replay protection, and
-  whether it matches the rigor we're assuming for ElevenLabs' post-call
-  webhooks (§5a), since our `RECORDING_LEGAL_REVIEW_*`/approval-fingerprint
-  patterns already assume genuine, verifiable webhook sources.
-- **Delivery-status reporting** — whether failed sends are reported via
-  webhook, polling, or not at all, since `URGENT_CATEGORIES` already
-  includes `failed_transfer` and notification failures are the kind of
-  thing this pilot needs to know about, not silently swallow.
-- **Telephony capabilities**, if the same provider is also being considered
-  for the phone number (§2) — SMS-only providers and full-telephony
-  providers are not interchangeable.
-
-Not researched further here since no provider is chosen yet — flagging so
-this isn't accidentally skipped later.
+Unchanged, still not decided. Once a provider is chosen, needs its own
+dedicated check of webhook authentication, delivery-status reporting, and
+(if also being considered for the phone number) telephony capabilities —
+not assumed equivalent across providers.
 
 ---
 
@@ -655,193 +548,144 @@ this isn't accidentally skipped later.
 | Concern | Lives in ElevenLabs config | Lives in our backend |
 |---|---|---|
 | System prompt, voice, LLM settings | ✅ (via CLI, version-controlled) | — |
-| FAQ answer text/approval | Referenced by prompt | ✅ `config.ts` remains the source of truth; prompt should quote/reference approved answers, not duplicate-and-drift them |
-| Recording/retention configuration | Agent Privacy settings (Audio Saving, retention) | ✅ verified against `config.callHandling.callsRecorded`/`config.data.retentionDays` — ideally on every call admission, or at minimum short-interval periodic re-checks, not just at startup (§5, no config-lock mechanism was found) |
-| Transfer category assertion | Agent asserts one of the 5 `ALLOWED_TRANSFER_CATEGORIES` via `request_transfer` (§4) | ✅ re-validated against the fixed 5-value allowlist; anything else rejected outright, never passed through |
-| Qualification/urgency/identity evidence | Collected incrementally via `record_answer`/`lookup_caller` during the call (§4) | ✅ **stored, schema-validated events**, not an agent-authored summary — re-derived from our own DB rows at transfer-request time against `BUYER_QUALIFICATION_RULE`/`SELLER_QUALIFICATION_RULE`, and finalized again from the full post-call transcript |
-| `callback_from_bo` / `bo_requested_transfer` evidence | — | ⚠️ **unbuilt**: needs a Bo-populated prior-arrangement registry (§4) — until it exists, these two categories have no independent evidence source at all |
-| Confidence scale/threshold | — | ✅ **defined this revision**: `0.0`–`1.0`, new `TRANSFER_CONFIDENCE_THRESHOLD` setting, folded into the readiness fingerprint like other safety-critical settings (§4) — proposed, not yet added to `config.ts` |
-| Transfer execution | — (no live per-call tool-gating capability found — see §4) | ✅ **reversed this revision**: our backend executes the transfer directly via Twilio's API after live authorization, rather than the agent invoking an ElevenLabs-side tool — contingent on §3's authentication blocker being resolved first |
-| Transfer/notification hours enforcement | — | ✅ `config.ts` already validates these; recomputed from real server time at the moment of each transfer request, not fed in once at conversation start |
-| Notifications (SMS/email to Bo) | — | ✅ transactional outbox: intent persisted transactionally, a separate worker sends and records delivery status, retried with a stable provider idempotency key (see below) — not "same DB transaction as the send," which isn't achievable |
-| Recording/transcript/summary storage | ElevenLabs generates it | ✅ our backend receives it via post-call webhook, stores per `config.data` retention settings; the pre-call/periodic gate above is the primary recording control, this is the secondary confirmation |
-| Retention enforcement | — | ✅ still unbuilt — a deletion worker against `DATA_RETENTION_DAYS`, separate from this integration |
-| Idempotency for pure DB side effects | — | ✅ event key + DB write in one transaction (lead/call-record inserts) — correct here, since no external call is involved |
-| Idempotency for notification sends | — | ✅ transactional outbox pattern (see below) — an external API call cannot be atomic with a DB transaction, so this is a different mechanism from the row above, not the same one |
+| FAQ answer text/approval | Referenced by prompt | ✅ `config.ts` remains the source of truth |
+| Recording/retention configuration | `platform_settings.privacy` | ✅ verified per-call via the Twilio personalization webhook; abort-via-conversation-config on mismatch, not a true connection refusal (§5, accepted trade-off) |
+| Caller classification / callback reason / qualification answers | ✅ **Data Collection + Success Evaluation**, run by ElevenLabs against the finalized transcript (§4) — ⚠️ dashboard-configured only, not confirmed CLI-versioned (§1) | ✅ independently validated against `config.ts`'s fixed allowlists; anything unexpected treated as `unclear`, never trusted blindly |
+| Live call transfer | **Removed from this design entirely** | **Removed from this design entirely** — every category ends in the same take-a-message fallback (§4) |
+| Notifications (SMS/email to Bo) | — | ✅ transactional outbox: intent persisted transactionally (post-call webhook processing), a separate worker sends and records delivery status, retried with a stable provider idempotency key |
+| Recording/transcript/summary storage | ElevenLabs generates it | ✅ received via post-call webhook, stored per `config.data` retention settings |
+| Retention enforcement | — | ✅ still unbuilt — a deletion worker, separate from this integration |
+| Idempotency (post-call processing) | — | ✅ event key + DB write in one transaction — the only idempotency surface this design needs now, since no mid-call side effects exist |
+| Dropped/failed webhook recovery | `GET /v1/convai/conversations` (list) + `GET /v1/convai/conversations/:id` (details) | ✅ **required, not optional**: reconciliation worker polls for `done` conversations with no local record and recovers them through the same processing path as the webhook handler |
+| Recording enforcement before the first real call | Dashboard Privacy settings, manually checked | ⚠️ **operational control, not a code one** (§5b) — no code-level pre-connection rejection exists; a human must verify and sign off before launch |
+| Data Collection/Success Evaluation/prompt drift detection | Possibly `platform_settings.analysis_items` — unconfirmed | ⚠️ **not yet in the readiness fingerprint** — field path unconfirmed against a real account (§1); dashboard changes to classifier logic currently require manual review, not automated detection |
 
-### Idempotency for webhook-driven side effects
+### Idempotency — simplified
 
-Both the post-call webhook and any side-effecting mid-call tool call are
-deliveries over a network, subject to retry — ElevenLabs' own
-retry/redelivery guarantee isn't explicitly confirmed in what was available
-to research here, but treating webhook delivery as at-least-once (the
-standard assumption for this class of system — Stripe, GitHub, Twilio all
-work this way) is cheap to build for regardless of the exact guarantee, and
-expensive to have skipped if a duplicate ever arrives.
+Prior revisions needed two idempotency patterns: one for pure DB writes,
+one (a transactional outbox) for mid-call and post-call notification sends
+together. **With no mid-call tool calls at all, only the post-call webhook
+triggers any side effect now.** The outbox pattern is unchanged in shape,
+just simpler in scope:
 
-**The previous revision's design was wrong for one specific class of side
-effect.** It proposed putting the idempotency-key insert and "the side
-effect" in the same database transaction, as a single pattern covering
-both DB writes (lead insert) and notification sends (SMS/email). That's
-fine for the former and incorrect for the latter: **an external API call
-to an SMS/email provider cannot participate in a database transaction.**
-There is no way to roll back a Twilio API call if the surrounding
-transaction later fails, and holding a DB transaction open while waiting on
-a network call to a third party is its own reliability problem. These need
-two different patterns, not one.
+1. In the **same transaction** as the call-record/lead insert (itself
+   guarded by the `(webhook_type, conversation_id)` idempotency key), insert
+   a `notification_outbox` row: `pending`, a stable idempotency key
+   (`(conversation_id, notification_type)`), recipient, payload.
+2. A **separate worker** polls the outbox, calls the SMS/email provider's
+   API with that stable key (if the provider supports one — confirm once
+   §7 is decided), and updates the row's status afterward in its own
+   transaction — the external call can't be part of the DB transaction, so
+   this stays a two-step pattern exactly as before.
+3. Failures retry with backoff, reusing the same idempotency key.
 
-**Pure database side effects** (e.g. inserting the call record and lead):
-the original design is fine here — event-key insert
-(`(webhook_type, conversation_id)`, unique constraint) and the DB write in
-the same transaction, so a retried delivery either hits the constraint
-violation (already processed, skip) or the whole transaction hasn't
-happened yet (proceeds normally). No external call is involved, so
-transactional atomicity is achievable and correct.
+### Reconciliation worker — the backstop for dropped webhooks, a required component
 
-**Notification sends (external API calls): transactional outbox pattern
-instead.**
-1. In the **same transaction** as the other call-processing side effects
-   (lead insert, etc.), insert a row into a `notification_outbox` table:
-   status `pending`, a **stable idempotency key** (derived from something
-   like `(conversation_id, notification_type)`, not randomly generated per
-   attempt), recipient, payload, `attempts: 0`. This is persisting *intent
-   to notify* — not sending anything yet. Since this is a pure DB write, it
-   participates in the transaction correctly, unlike the send itself.
-2. A **separate worker** (polling the outbox for `pending` rows, or
-   triggered by a DB notification/queue) picks up each row and calls the
-   actual SMS/email provider's API, passing the stable idempotency key to
-   the provider **if the provider supports idempotency keys** (needs
-   confirming for whichever provider is chosen — see §7; this is exactly
-   the kind of provider-specific capability that section already says not
-   to assume).
-3. The worker updates the outbox row's status (`sent`/`failed`),
-   provider message ID, and timestamp **after** the external call returns —
-   in its own transaction, separate from step 1, since the external call
-   already happened by this point and there's nothing left to roll back.
-4. On failure (timeout, 5xx, ambiguous result), the worker retries later
-   with backoff, **reusing the same stable idempotency key each time** —
-   so if the first attempt actually succeeded but we couldn't confirm it
-   (e.g. we timed out waiting for the provider's response), a
-   idempotency-key-aware provider won't double-send on retry.
+**This design now depends entirely on one webhook delivery per call** —
+there is no mid-call fallback data source anymore (§3), so a lost or
+failed `post_call_transcription` delivery means a real call silently
+produces no lead record and no notification to Bo. Under the prior,
+mid-call-tool-heavy design this was a smaller risk (partial data would
+already exist from `record_answer` calls); under this design, it is a
+single point of failure. **This makes a reconciliation worker a required
+component, not an optional hardening step.**
 
-This decouples "did we decide to notify" (transactional, reliable, decided
-once) from "did we actually send it" (best-effort, retryable, monitorable)
-— the standard shape for this exact problem, not something novel. It also
-means a notification failure is visible and retriable state in our own
-database (`notification_outbox` rows stuck in `pending`/`failed`), not a
-silently-dropped side effect of a webhook handler that happened to throw.
+**Confirmed directly this round: ElevenLabs' API supports exactly the
+lookup this needs.** `GET /v1/convai/conversations` (list conversations)
+accepts `agent_id`, a `status` filter (`initiated`, `in-progress`,
+`processing`, `done`, `failed`), and a time window
+(`call_start_after_unix`/`call_start_before_unix`), with cursor-based
+pagination (`cursor`, `page_size` up to 100, `next_cursor`, `has_more`).
+`GET /v1/convai/conversations/:conversation_id` (get conversation details)
+returns the **same** `analysis.data_collection_results`,
+`analysis.evaluation_criteria_results`, and full transcript that the
+post-call webhook itself delivers — confirmed as equivalent data, not a
+lesser summary.
+
+**Design:**
+1. On a fixed interval (e.g. every 5-15 minutes — not researched further,
+   a operational tuning choice), call `GET /v1/convai/conversations` for
+   our `agent_id`, filtered to `status=done`, with `call_start_after_unix`
+   set to some safe lookback window (e.g. the last successful reconciliation
+   run, minus a margin) rather than "since the beginning of time."
+2. For each returned `conversation_id`, check whether our own DB already
+   has a call-record row for it (the same `(webhook_type, conversation_id)`
+   idempotency key used for the webhook path, §5a).
+3. For any `done` conversation with **no** corresponding row, call
+   `GET /v1/convai/conversations/:conversation_id` directly, and run it
+   through the **exact same processing path** the webhook handler uses —
+   validate `data_collection_results`/`evaluation_criteria_results` against
+   `config.ts`'s allowlists, insert the call record/lead, queue a
+   notification if warranted. This is recovery, not a parallel pipeline —
+   reusing the webhook path's logic (not duplicating it) is what keeps this
+   from becoming a second place the same bug can diverge from the first.
+4. **One documented uncertainty, not glossed over:** the "get conversation
+   details" documentation doesn't guarantee *when* `analysis` populates
+   after a call reaches `done` — the field is nullable, and no latency
+   number is documented. The worker should tolerate a `done` conversation
+   with a still-null `analysis` by deferring it to the next run rather than
+   treating a null result as "nothing to recover."
+
+**What this closes:** any single dropped/failed webhook delivery, and any
+window where our backend itself was down when a call completed. **What it
+doesn't need to solve:** authenticating this data — unlike the inbound
+webhook, the reconciliation worker is *us* calling *ElevenLabs*, using our
+own API key, so this is a normal outbound authenticated API call, not a
+new instance of the inbound-verification problem this document spent so
+much effort on elsewhere.
+
+Sources: [List conversations](https://elevenlabs.io/docs/api-reference/conversations/list), [Get conversation details](https://elevenlabs.io/docs/api-reference/conversations/get)
 
 ### Call flow
 
 ```
-CALL SETUP (Twilio personalization webhook — synchronous, confirmed this revision):
-  Twilio ──(dialing/ringing in progress)──▶ ElevenLabs ──▶ Our backend
-  Request: caller_id, agent_id, called_number, call_sid
-  Our backend persists conversation_id ↔ call_sid mapping.
-  [Recording check can happen HERE too — but response can only shape
-   conversation_config_override, NOT reject the call outright (confirmed
-   this revision — see §5). Mismatch → override config to abort via
-   agent behavior, not a true connection refusal.]
-  Response: dynamic_variables (required), conversation_config_override (optional)
-  [This webhook's OWN auth is unconfirmed — same open question as §3]
-        │
-        ▼
-Caller ──dials──▶ Twilio number ──(native integration)──▶ ElevenLabs Agent
-                                                                       │
-                                          mid-call: agent invokes     │
-                                          record_answer as each       │
-                                          qualification question is   │
-                                          answered (schema-validated,  │
-                                          persisted immediately —      │
-                                          NOT batched at the end)      │
-                                          lookup_caller (existing-     │
-                                          client match, backend-       │
-                                          generated, not agent claim)  │
-                                          + other webhook tools ◀──────┤
-                                                    │                 │
-                                                    ▼                 │
-                                          Our backend (Fastify)       │
-                                          — validates, applies rules, │
-                                            persists idempotency key  │
-                                            + DB write in 1 txn,      │
-                                            responds to tool call     │
-                                            [AUTH BLOCKED — §3: no    │
-                                             signed-request scheme    │
-                                             confirmed for mid-call   │
-                                             tool calls; a static     │
-                                             shared header is NOT     │
-                                             acceptable here]         │
-                                                    │                 │
-                                          agent requests transfer? ──┤
-                                          calls request_transfer(     │
-                                            transfer_category,        │
-                                            confidence)               │
-                                          — ONE of the 5 fixed        │
-                                          categories, not a free-form │
-                                          claim                        │
-                                                    │                 │
-                                          Our backend, LIVE:           │
-                                          - confidence >= threshold?   │
-                                            (else: unclear, deny)      │
-                                          - re-derive from STORED      │
-                                            record_answer/lookup_caller│
-                                            rows for this conversation_id
-                                            — never from anything in  │
-                                            the request itself         │
-                                          - callback_from_bo /         │
-                                            bo_requested_transfer:      │
-                                            check Bo's prior-arrangement│
-                                            registry (UNBUILT — no      │
-                                            evidence source exists yet) │
-                                          - recompute transfer-hours    │
-                                            from real server time       │
-                                                    │                 │
-                                          allowed? ────────────────── ┤
-                                          OUR BACKEND calls Twilio's  │
-                                          API directly (using the      │
-                                          call_sid captured at setup)  │
-                                          to redirect the live call —  │
-                                          no ElevenLabs-side transfer  │
-                                          tool involved                │
-                                                                      ▼
-                                                              Bo's phone (transfer)
-
-  call ends
-        │
-        ▼
-ElevenLabs ──(post_call_transcription webhook, HMAC-signed)──▶ Our backend
-                                                                      │
-                                                    persist idempotency key
-                                                    (webhook_type, conversation_id)
-                                                    + DB writes, in 1 transaction ▼
-                                                          ┌───────────┼───────────┐
-                                                          ▼           ▼           ▼
-                                                     Classify    Qualify      Store in
-                                                     caller      lead         Supabase
-                                                     (final     (final       (secondary
-                                                      record)    record)      recording
-                                                          │           │       confirmation)
-                                                          └─────┬─────┘           │
-                                                                ▼                 │
-                                                    Qualified/urgent?              │
-                                                    Insert notification_outbox     │
-                                                    row (status: pending) —        │
-                                                    SAME transaction as above.     │
-                                                    No external call here.         │
-                                                                │                 │
-                                                                ▼                 ▼
-                                                    ┌─────────────────────┐  Retention
-                                                    │ Separate worker,    │  worker (unbuilt)
-                                                    │ polls outbox,       │
-                                                    │ THEN calls provider │
-                                                    │ with stable         │
-                                                    │ idempotency key,    │
-                                                    │ updates row status  │
-                                                    │ after (own txn)     │
-                                                    └─────────────────────┘
-                                                                │
-                                                                ▼
-                                                    SMS/email provider (TBD — §7)
+Caller ──dials──▶ Twilio number ──(native integration, automatic)──▶ ElevenLabs Agent
+                                          │
+                    [Twilio personalization webhook fires first,
+                     synchronous, during dialing/ringing:
+                     caller_id, agent_id, called_number, call_sid.
+                     Our backend checks platform_settings.privacy.
+                     Match → proceed. Mismatch/unverifiable →
+                     conversation_config_override ends the call
+                     immediately (§5) — NOT a true connection refusal.
+                     No call_sid persisted — nothing to correlate
+                     against anymore.]
+                                          │
+                                          ▼
+                              Conversation begins — ordinary dialogue,
+                              NO mid-call tool calls of any kind.
+                              Agent asks qualification questions per
+                              its prompt, collects callback number,
+                              tells caller a callback is coming,
+                              ends the call.
+                                          │
+                                          ▼
+                                     Call ends
+                                          │
+                                          ▼
+        ElevenLabs ──(post_call_transcription webhook, HMAC-signed)──▶ Our backend
+                                          │
+                     Idempotency key (webhook_type, conversation_id)
+                     + DB writes, in 1 transaction
+                                          │
+                     data_collection_results / evaluation_criteria_results:
+                     caller_category, callback_reason, qualification
+                     answers — each validated against config.ts's fixed
+                     allowlists; anything unexpected → unclear
+                                          │
+                     Apply NOTIFY_ON_CATEGORIES / URGENT_CATEGORIES logic
+                     (unchanged mechanism, new input source)
+                                          │
+                     Qualified/urgent? → Insert notification_outbox row
+                     (pending), SAME transaction. No external call here.
+                                          │
+                                          ▼
+                              Separate worker, polls outbox,
+                              calls provider with stable idempotency
+                              key, updates row status after (own txn)
+                                          │
+                                          ▼
+                              SMS/email provider (TBD — §7) → Bo
 ```
 
 ```mermaid
@@ -854,39 +698,23 @@ sequenceDiagram
     participant Worker as Outbox Worker
     participant Notif as SMS/Email (TBD)
 
-    Note over Twilio,BE: Call setup — Twilio personalization webhook,<br/>synchronous, confirmed this revision. Auth unconfirmed.
+    Note over Twilio,BE: Native integration (§2) — Twilio talks to ElevenLabs<br/>directly; our backend never receives a raw Twilio webhook.
     Caller->>Twilio: Dials pilot number
     Twilio->>EL: Dialing/ringing begins
-    EL->>BE: caller_id, agent_id, called_number, call_sid
-    BE->>DB: Persist conversation_id ↔ call_sid mapping
-    Note over BE: Recording check possible here, but response can only<br/>shape conversation_config_override, NOT reject the call (§5)
-    BE-->>EL: dynamic_variables (required), config_override (optional)
+    EL->>BE: Personalization webhook: caller_id, agent_id, called_number, call_sid
+    BE->>EL: GET /v1/convai/agents/:agent_id — check platform_settings.privacy
+    alt Recording config mismatch or unverifiable
+        BE-->>EL: conversation_config_override ends call immediately (§5, not a true refusal)
+    else Match
+        BE-->>EL: dynamic_variables (required)
+    end
     EL->>Caller: Conversation begins
-    loop Live conversation
-        Note over EL,BE: AUTH BLOCKED (§3) until signed-request<br/>verification confirmed — not a static header
-        EL->>BE: record_answer(question, answer) — as each question is answered
-        BE->>DB: Idempotency key + append-only row, 1 transaction
-        EL->>BE: lookup_caller(phone) — existing-client match
-        BE->>DB: Query client records; store match result as backend-generated event
-        BE-->>EL: Tool responses
-    end
-    EL->>BE: request_transfer(transfer_category, confidence)
-    Note over BE: transfer_category is ONE of the 5 fixed values — not free-form
-    BE->>BE: confidence >= TRANSFER_CONFIDENCE_THRESHOLD? else unclear, deny
-    BE->>DB: Query stored record_answer/lookup_caller rows for this conversation_id
-    Note over BE: qualified_buyer/seller: re-derive from stored rows.<br/>existing_client_urgent: stored client match + urgency.<br/>callback_from_bo/bo_requested_transfer: check prior-arrangement<br/>registry — UNBUILT, no evidence source exists yet.
-    BE->>BE: Recompute transfer-hours eligibility from real server time
-    alt allowed
-        BE->>Twilio: Redirect call using stored call_sid
-        Twilio->>Bo: Rings transfer number
-    else not allowed
-        BE-->>EL: reason (agent relays to caller)
-    end
+    Note over Caller,EL: Ordinary conversation — NO mid-call tool calls.<br/>Agent collects info per its prompt, ends the call normally.
     Caller->>EL: Call ends
     EL->>BE: post_call_transcription webhook (HMAC-signed)
     BE->>DB: Idempotency key + call record + lead, 1 transaction
-    Note over BE: Reconcile against record_answer rows for same<br/>conversation_id — mismatch is itself worth alerting on
-    opt Qualified or urgent
+    Note over BE: Validate data_collection_results/evaluation_criteria_results<br/>against config.ts's fixed allowlists — unexpected values → unclear
+    opt Qualified or urgent per NOTIFY_ON_CATEGORIES/URGENT_CATEGORIES
         BE->>DB: Insert notification_outbox row (pending), same transaction
     end
     Worker->>DB: Poll for pending outbox rows
@@ -895,73 +723,94 @@ sequenceDiagram
     Worker->>DB: Update outbox row status (separate transaction)
 ```
 
-### Open items this architecture depends on, not yet verified
+---
 
-Two of the three previous blockers are now **resolved**. One remains, and
-this revision's design work surfaced new ones — not ElevenLabs-platform
-gaps, but gaps in our own side of the system.
+## Consequences for `config.ts` — not made this round
 
-**Resolved this revision:**
-- ~~Whether ElevenLabs' tool-call payload includes the Twilio Call SID~~ —
-  resolved: it's delivered via the Twilio personalization webhook at call
-  setup, not the mid-call tool-call payload. See §4.
-- ~~Whether true per-call recording verification is achievable~~ —
-  resolved, partially: yes, a synchronous per-call hook exists (the same
-  personalization webhook), but it cannot reject a call outright, only
-  shape conversation config. See §5.
+Dropping live transfer has direct implications for settings that exist in
+`config.ts` today. **None of these are changed in this revision** — only
+`ARCHITECTURE.md` and `PILOT_CONFIG.md` were asked for — but they need a
+deliberate decision before (or shortly after) implementation starts,
+rather than being left to quietly rot:
+
+- **`TRANSFER_PHONE_NUMBER` / `BACKUP_TRANSFER_PHONE_NUMBER`** — no longer
+  used for anything. There is no live-transfer target to redirect a call
+  to. Keeping them does no harm by itself, but they'd be dead configuration
+  — validated, fingerprinted, and completely unused.
+- **`TRANSFER_CONFIDENCE_THRESHOLD`** — implemented last round specifically
+  to gate a live-transfer decision. With no live transfer to gate, it has
+  no runtime purpose as designed. §4 above suggests Success Evaluation's
+  `unknown` result as a natural replacement signal if a confidence-style
+  concept is still wanted, but that's a different mechanism, not this
+  setting repurposed.
+- **`TRANSFER_HOURS_*` / `TRANSFER_DAYS`** — "transfer-eligible hours" no
+  longer means anything without a transfer. `OPERATING_HOURS_*` (answering
+  calls at all) is unaffected and still meaningful.
+- **`ALLOWED_TRANSFER_CATEGORIES` / `TRANSFER_CATEGORIES`** — the
+  5-value vocabulary itself is still useful, repurposed as
+  `callback_reason` (§4) — but its current name and comments in `config.ts`
+  describe it as governing "immediate transfer," which is no longer true.
+  Worth renaming/re-documenting, not necessarily removing.
+- **`ALLOWED_URGENT_CATEGORIES`'s `failed_transfer` value** — genuinely
+  meaningless now; there is no transfer attempt that can fail. This one
+  reads more like it should be dropped than repurposed, since nothing in
+  the new design produces a "transfer failed" event at all.
+
+Flagging all of this clearly rather than silently leaving stale
+configuration behind, per this project's own established practice of not
+letting docs and code drift apart quietly.
+
+---
+
+## Open items this architecture depends on, not yet verified
+
+**Closed by this revision's design change, not by more research:**
+- Mid-call tool-call authentication (previously the single biggest
+  blocker) — moot, because no mid-call tool calls exist in this design.
+- Twilio Call SID / `conversation_id` correlation — moot, because nothing
+  needs to correlate a mid-call action back to a live call anymore.
+- Register Call's documented lack of transfer support — moot, both because
+  native integration was chosen and because there's no transfer mechanism
+  of any kind left to be affected by it.
+- The 5-category transfer-evidence gap (`callback_from_bo`/
+  `bo_requested_transfer` having no independent evidence source) — moot,
+  because no category gets a live transfer that would need that evidence.
+
+**Designed this round, now required components, not open questions:**
+- The reconciliation worker (Recommended architecture) — confirmed
+  feasible via `GET /v1/convai/conversations` (list) and
+  `GET /v1/convai/conversations/:id` (details), both returning equivalent
+  data to the post-call webhook.
+- Manual pre-launch verification for recording settings (§5b) — not a
+  research question, an operational requirement now explicitly documented.
 
 **Still open:**
 
-1. **[Blocker] Whether ElevenLabs signs mid-call webhook/server tool
-   requests with a real timestamp+signature scheme**, or only supports a
-   static shared header (§3). Re-researched three times this session with
-   the same result: only the general "Webhooks" resource (post-call,
-   batch STT) is documented as HMAC-signed; nothing found scoped to
-   mid-call tool calls. Per instruction, a static header is not acceptable
-   for `request_transfer` given it now directly triggers a live call
-   redirect — **this endpoint is documented as blocked on implementation**
-   until this is confirmed one way or the other. This is the single
-   biggest remaining unknown in this entire architecture.
-2. **[New] The Twilio personalization webhook's own authentication** is
-   equally unconfirmed (§4) — a third distinct auth surface, alongside
-   post-call webhooks (solid) and mid-call tool calls (blocked, item 1).
-   Needs the same scrutiny before depending on it to establish the
-   `conversation_id` ↔ `call_sid` mapping the transfer redesign now
-   depends on.
-3. Exact field names/schema for the privacy/recording block in the
-   `GET /v1/convai/agents/:agent_id` response — needed to implement the
-   recording-verification check itself (§5).
-4. Whether a transfer's Twilio-side outcome (answered/busy/no-answer) needs
-   reconciling against ElevenLabs' post-call payload, or is fully known
-   from our own Twilio API call's result alone (§4).
-5. Exact response-timeout duration and expected response shape for webhook
-   tools generally, still unconfirmed (§3).
-6. Whichever SMS/email provider gets chosen still needs its own dedicated
-   check, including provider-side idempotency key support (§7).
-
-**New — gaps in our own system, not ElevenLabs':**
-
-7. **[Needs Bo's input, not more research] No evidence source exists for
-   `callback_from_bo` or `bo_requested_transfer`** (§4). These describe a
-   prior arrangement Bo made outside the call — there is nothing in the
-   conversation to verify against. Needs a registry Bo populates in
-   advance (phone number → expected category → expiry), which doesn't
-   exist yet. Until it does, these two categories can't be authorized
-   against independent evidence at all.
-8. **[Needs Bo's input, not more research] `TRANSFER_CONFIDENCE_THRESHOLD`'s
-   actual value** (§4) — the scale (`0.0`–`1.0`) and governance (readiness-
-   fingerprint-approved) are specified; the number itself is a business
-   judgment call, not a technical question.
-9. Whether a client-matching data source exists for `existing_client_urgent`
-   evidence at all (§4) — depends on CLAUDE.md's still-open CRM question
-   (Section 20), not something this document can resolve.
-
-Item 1 remains the most consequential: it blocks `request_transfer`
-outright, and by extension blocks the entire backend-controlled transfer
-design (§4). Items 7–9 are not blockers in the same sense — they don't
-prevent building the mechanism, they define which of the five transfer
-categories that mechanism can actually authorize until Bo/business
-decisions fill the gaps.
+1. **Whether Data Collection / Success Evaluation configuration is
+   readable via the API at all, and if so, whether fully or only by
+   reference** (§1) — narrower than previously stated, not a blank
+   unknown: the changelog confirms a `platform_settings.analysis_items`
+   field exists for this purpose, but whether it resolves to full
+   definitions or only IDs needing a further lookup wasn't confirmed.
+   **Decided this round: treat as unresolved, not as available** — the
+   readiness fingerprint does not currently cover this configuration, and
+   dashboard changes to it require manual review until this is confirmed
+   (§1, §5b's "what lives where" table).
+2. **The Twilio personalization webhook's own authentication** (§5) —
+   unconfirmed, unchanged from prior revisions, now lower-stakes since it
+   can only affect conversation config, not an irreversible action.
+3. **Exact item count for Data Collection fields against the
+   25-40-per-agent budget** (§4) — a rough estimate was given (~15-17
+   fields); worth confirming precisely once these are actually configured.
+4. **Extraction latency and reliability of Data Collection/Success
+   Evaluation** — not documented in what was available to research; worth
+   confirming empirically how quickly (and how consistently) these results
+   land in the post-call webhook once implementation starts, since Bo's
+   "immediate" notification now depends entirely on this step.
+5. Whichever SMS/email provider gets chosen still needs its own dedicated
+   check (§7), including provider-side idempotency key support.
+6. **The `config.ts` consequences listed above** — a decision, not a
+   research question, needed before or shortly after implementation.
 
 ---
 
@@ -971,36 +820,30 @@ This is analysis and a proposed architecture only — no code, no agent, no
 ElevenLabs account access has been touched. Before starting implementation,
 please confirm:
 
-- **The "what lives where" split above**, especially the reversal:
-  transfer execution now happens in our backend via Twilio's API directly,
-  not via ElevenLabs' native "Transfer to number" tool — because no
-  live per-call tool-gating mechanism was found (§4).
-- Twilio (not another telephony/SIP provider) for the phone number — still
-  the simplest supported path; the Twilio personalization webhook resolves
-  the Call-SID mechanics without needing to front Twilio's own webhook (§2).
-- **The transfer-category redesign** (§4): `request_transfer` now asserts
-  one of the 5 fixed categories directly, validated against **stored**
-  `record_answer`/`lookup_caller` events rather than an agent-authored
-  summary — and the explicit acknowledgment that `callback_from_bo`/
-  `bo_requested_transfer` have no evidence source until a new
-  Bo-populated registry exists.
-- **The confidence scale and threshold design** (§4): `0.0`–`1.0`,
-  readiness-fingerprint-governed — with the actual threshold value left
-  to Bo, not decided here.
-- **The recording-verification redesign** (§5): a real per-call hook
-  exists, but it can only abort via conversation config, not a true
-  connection refusal — accept this weaker guarantee, or treat it as
-  insufficient and reconsider.
-- **The transactional outbox for notifications** (unchanged from last
-  revision).
-- **That `request_transfer` (and the Twilio personalization webhook) are
-  both blocked on implementation** pending confirmation of real
-  signed-request verification for each — not shipped with a static shared
-  header or unverified header-based auth as an interim measure.
-- That items 3–6 above are acceptable to resolve empirically during
-  implementation, while item 1 (and ideally item 2) are resolved **before**
-  implementation starts, and items 7–9 are acknowledged as needing your
-  input rather than engineering work.
+- **The core design**: no live in-call transfer for any of the 5
+  categories; every call ends in the same take-a-message-and-notify
+  fallback, differentiated only by urgency/wording (already decided —
+  restated here as the thing this document now assumes throughout).
+- **Native Twilio integration**, not Register Call (already decided —
+  restated for the record, given §2's reversal from the prior revision).
+- **Deferring all data collection to the post-call webhook** via Data
+  Collection + Success Evaluation, with zero mid-call tool calls (already
+  decided — restated as the load-bearing assumption of §3-§5a).
+- **That item 1 in Open Items (whether Data Collection/Success Evaluation
+  config is API-readable, fully or by reference) is worth resolving before
+  or very early in implementation**, since it determines whether this
+  design's most important fields are version-controlled, fingerprint-able,
+  or dashboard-only with manual review as the only safeguard.
+- **The reconciliation worker is a required component**, not something to
+  defer to a later phase — confirm this is being built alongside the
+  webhook handler, not after it.
+- **The manual pre-launch verification process (§5b)** — confirm who
+  performs it, and that it happens before the pilot number can receive
+  real calls, not as a retroactive check.
+- **The `config.ts` consequences list above** — acknowledge these are
+  known and will be addressed in a follow-up round, not silently ignored.
+- **The transactional outbox for notifications** (unchanged in shape from
+  prior revisions, now simpler in scope).
 
 ## Sources
 
@@ -1010,20 +853,21 @@ please confirm:
 - [Twilio native integration](https://elevenlabs.io/docs/eleven-agents/phone-numbers/twilio-integration/native-integration)
 - [Connect Twilio to ElevenLabs Conversational AI Voice Agents](https://elevenlabs.io/agents/integrations/twilio)
 - [SIP trunking](https://elevenlabs.io/docs/eleven-agents/phone-numbers/sip-trunking)
+- [Register Twilio calls](https://elevenlabs.io/docs/eleven-agents/phone-numbers/twilio-integration/register-call)
 - [Webhook tools](https://elevenlabs.io/docs/eleven-agents/customization/tools/webhook-tools)
 - [Server tools](https://elevenlabs.io/docs/agents-platform/customization/tools/server-tools)
-- [Tools overview](https://elevenlabs.io/docs/agents-platform/customization/tools)
+- [IP allowlisting](https://elevenlabs.io/docs/eleven-api/resources/ip-allowlisting)
+- [Webhook Verification reference (hookdeck)](https://github.com/hookdeck/webhook-skills/blob/main/skills/elevenlabs-webhooks/references/verification.md)
+- [Data collection](https://elevenlabs.io/docs/agents-platform/customization/agent-analysis/data-collection)
+- [Success Evaluation](https://elevenlabs.io/docs/eleven-agents/customization/agent-analysis/success-evaluation)
 - [Post-call webhooks](https://elevenlabs.io/docs/eleven-agents/workflows/post-call-webhooks)
+- [List conversations](https://elevenlabs.io/docs/api-reference/conversations/list)
+- [Get conversation details](https://elevenlabs.io/docs/api-reference/conversations/get)
 - [Conversation flow](https://elevenlabs.io/docs/eleven-agents/customization/conversation-flow)
-- [Webhook Verification | elevenlabs-js (DeepWiki)](https://deepwiki.com/elevenlabs/elevenlabs-js/10.2-webhook-verification)
 - [Privacy](https://elevenlabs.io/docs/eleven-agents/customization/privacy)
 - [Retention](https://elevenlabs.io/docs/eleven-agents/customization/privacy/retention)
 - [Zero Retention Mode (per-agent)](https://elevenlabs.io/docs/eleven-agents/customization/privacy/zrm)
 - [Get agent (API reference)](https://elevenlabs.io/docs/api-reference/agents/get)
-- [System tools](https://elevenlabs.io/docs/eleven-agents/customization/tools/system-tools)
-- [Transfer to number](https://elevenlabs.io/docs/eleven-agents/customization/tools/system-tools/transfer-to-number)
-- [Personalization / Overrides](https://elevenlabs.io/docs/eleven-agents/customization/personalization/overrides)
-- [Agent Customization | elevenlabs-docs (DeepWiki)](https://deepwiki.com/elevenlabs/elevenlabs-docs/3.2-agent-customization)
+- [Twilio personalization](https://elevenlabs.io/docs/eleven-agents/customization/personalization/twilio-personalization)
 - [API Keys](https://elevenlabs.io/docs/overview/administration/workspaces/api-keys)
 - [Agent authentication](https://elevenlabs.io/docs/eleven-agents/customization/authentication)
-- [Twilio personalization](https://elevenlabs.io/docs/eleven-agents/customization/personalization/twilio-personalization)

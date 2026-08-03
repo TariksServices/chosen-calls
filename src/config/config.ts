@@ -178,6 +178,28 @@ function getValidatedRetentionDays(
   return parsed;
 }
 
+// Fallback bypasses the [0, 1] check entirely (same shape as
+// getValidatedRetentionDays above) so an out-of-range sentinel can mark
+// "not yet set" without itself being a valid-looking confidence value —
+// unlike a phone number, there's no in-range value that reads as
+// obviously fake, so the sentinel has to live outside the valid range.
+// The readiness gate below rejects that sentinel outright in
+// staging/production.
+function getValidatedConfidenceThreshold(name: string, fallback: number): number {
+  const raw = process.env[name];
+  // A whitespace-only value must NOT fall through to Number(raw) below —
+  // Number(" ") is 0, a valid-looking in-range value, which would silently
+  // set the most permissive possible threshold instead of failing startup.
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+    throw new Error(
+      `Invalid value for ${name}: "${raw}". Must be a number between 0 and 1 (inclusive).`
+    );
+  }
+  return parsed;
+}
+
 // ---------------------------------------------------------------------------
 // Days / hours validation
 // ---------------------------------------------------------------------------
@@ -548,9 +570,10 @@ const ALLOWED_CALLER_CATEGORIES = [
 ] as const;
 
 // Fixed vocabulary of urgency labels used to flag a notification as high-priority.
+// "failed_transfer" was removed — this pilot has no live-transfer mechanism
+// (see ARCHITECTURE.md), so nothing can ever produce that event.
 const ALLOWED_URGENT_CATEGORIES = [
   "existing_client_urgent",
-  "failed_transfer",
   "callback_from_bo",
 ] as const;
 
@@ -635,6 +658,9 @@ const PLACEHOLDER_TRANSFER_PHONE_NUMBER = "+15555550100";
 const PLACEHOLDER_RECIPIENT_PHONE = "+15555550100";
 // example.com is reserved for documentation/placeholder use (RFC 2606).
 const PLACEHOLDER_RECIPIENT_EMAIL = "bo@example.com";
+// Outside the valid [0, 1] confidence range on purpose — see
+// getValidatedConfidenceThreshold above.
+const PLACEHOLDER_TRANSFER_CONFIDENCE_THRESHOLD = -1;
 
 // ---------------------------------------------------------------------------
 // Phone / email destination validation
@@ -730,6 +756,10 @@ const backupTransferPhoneNumber = getValidatedOptionalPhoneNumber("BACKUP_TRANSF
 const immediateTransferCategories = getExactCategorySet(
   "TRANSFER_CATEGORIES",
   ALLOWED_TRANSFER_CATEGORIES
+);
+const transferConfidenceThreshold = getValidatedConfidenceThreshold(
+  "TRANSFER_CONFIDENCE_THRESHOLD",
+  PLACEHOLDER_TRANSFER_CONFIDENCE_THRESHOLD
 );
 const faqApprovedAnswers = buildApprovedFaqAnswers();
 const faqFingerprint = computeFaqFingerprint(faqApprovedAnswers);
@@ -942,21 +972,28 @@ export const config = {
     transferPhoneNumber,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO — blank means "not configured"; if set, must be valid E.164.
     backupTransferPhoneNumber,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — float in [0, 1]; below this, a
+    // transfer_category assertion is treated as unclear and denied
+    // regardless of what else checks out. -1 means "not yet set" and is
+    // rejected at the readiness gate below, same as the fake phone numbers.
+    transferConfidenceThreshold,
   },
 
   notifications: {
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO — "sms", "email", or both only.
     channels: notificationChannels,
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — "unclear" included by default: an
+    // ambiguous/uncertain classification should still notify Bo, not be
+    // silently suppressed just because the AI couldn't classify the caller.
     notifyOnCategories: getValidatedAllowedList(
       "NOTIFY_ON_CATEGORIES",
-      ["buyer", "seller", "existing_client", "vendor"],
+      ["buyer", "seller", "existing_client", "vendor", "unclear"],
       ALLOWED_CALLER_CATEGORIES
     ),
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
     urgentCategories: getValidatedAllowedList(
       "URGENT_CATEGORIES",
-      ["existing_client_urgent", "failed_transfer", "callback_from_bo"],
+      ["existing_client_urgent", "callback_from_bo"],
       ALLOWED_URGENT_CATEGORIES
     ),
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO — fake placeholder; strict E.164; required non-blank if "sms" is active
@@ -1221,6 +1258,7 @@ function computeReadinessFingerprint(): string {
     ["immediateTransferCategories", config.transfers.immediateTransferCategories.join(",")],
     ["transferPhoneNumber", config.transfers.transferPhoneNumber],
     ["backupTransferPhoneNumber", config.transfers.backupTransferPhoneNumber],
+    ["transferConfidenceThreshold", String(config.transfers.transferConfidenceThreshold)],
     ["notificationChannels", config.notifications.channels.join(",")],
     ["notifyOnCategories", config.notifications.notifyOnCategories.join(",")],
     ["urgentCategories", config.notifications.urgentCategories.join(",")],
@@ -1306,19 +1344,18 @@ function assertReadinessGate(): void {
     );
   }
 
+  // TRANSFER_PHONE_NUMBER and TRANSFER_CONFIDENCE_THRESHOLD are NOT
+  // required here, unlike prior revisions of this gate. This pilot has no
+  // live-transfer mechanism (see ARCHITECTURE.md) — there is no call to
+  // redirect and no transfer decision to gate, so neither setting has
+  // anything left to govern. Both remain structurally validated above and
+  // folded into the readiness fingerprint (so a later change to either is
+  // still tracked), but staging/production no longer blocks on them being
+  // a non-placeholder value.
+
   // Trim/normalize defensively before every comparison below, even though
   // upstream validation already guarantees these values are clean — so
   // whitespace can never be the reason a placeholder slips past this gate.
-  const transferPhoneNumberNormalized = config.transfers.transferPhoneNumber.trim();
-  if (
-    transferPhoneNumberNormalized === "" ||
-    transferPhoneNumberNormalized === PLACEHOLDER_TRANSFER_PHONE_NUMBER
-  ) {
-    problems.push(
-      `TRANSFER_PHONE_NUMBER is missing or still the fake placeholder number (${PLACEHOLDER_TRANSFER_PHONE_NUMBER}).`
-    );
-  }
-
   // Unlike TRANSFER_PHONE_NUMBER, blank is a legitimate, intentional state
   // here (getValidatedOptionalPhoneNumber already treats "" as "no backup
   // configured") — so only the fake placeholder value itself is rejected,
