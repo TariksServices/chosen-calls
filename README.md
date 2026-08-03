@@ -47,23 +47,41 @@ src/
 
 ```bash
 npm install
-cp .env.example .env   # then fill in real values as needed
-npm run dev            # starts the server with hot reload
+cp .env.example .env                        # then fill in real values as needed
+export APP_MODE=development NODE_ENV=development
+npm run dev                                  # starts the server with hot reload
 ```
 
-`src/index.ts` loads `.env` (via `dotenv`) into `process.env` before
-`config.ts` is imported, so a local `.env` file works out of the box for
-development. **This only applies locally.** Staging and production must set
-real environment variables through the hosting platform itself (e.g. its
-dashboard, secrets manager, or deploy config) — never by committing or
-shipping a real `.env` file. `dotenv` silently does nothing if no `.env`
-file is present, which is exactly what happens in staging/production once
-values come from the platform instead.
+`APP_MODE` and `NODE_ENV` must be exported directly in your shell (or set
+some other way in the real process environment) *before* `npm run dev`
+runs — setting them only inside `.env` is not enough. `src/index.ts`
+decides whether it's safe to read a local `.env` file by checking
+`APP_MODE`/`NODE_ENV` in the real environment first; it only treats the
+environment as local when both are already explicitly set to a recognized
+local value (`development` or `test`). If neither is set yet, that's
+treated the same as a deployed environment — and once `.env` exists on
+disk (from the `cp` above), startup will refuse to continue rather than
+guess. Once both are exported, `.env` loads normally for everything else.
+
+**This local-loading behavior only applies with `APP_MODE`/`NODE_ENV` set
+to a local value.** Staging and production must set real environment
+variables through the hosting platform itself (e.g. its dashboard, secrets
+manager, or deploy config) — never by shipping a real `.env` file. If a
+`.env` file is ever found alongside `APP_MODE`/`NODE_ENV` indicating a
+deployed (or unrecognized) environment, startup fails loudly rather than
+silently ignoring or applying it.
 
 If `config.ts` fails to load or validate — missing/invalid `APP_MODE`, a
 staging/production readiness check that hasn't been approved, etc. — the
-server logs the error and exits immediately; it never starts accepting
-requests with unvalidated configuration.
+server does **not** exit. It logs the full error server-side and stays up
+in a degraded, health-check-only mode: every route except `/health` is
+blocked, and `/health` itself reports the failure (with the full error
+message in local/dev, or a generic `"config":"invalid"` body with no
+internal detail in staging/production) instead of refusing the connection.
+This is deliberate — a container platform's health checks (or a human) can
+observe *why* it's failing instead of just seeing a refused connection —
+but it means a broken configuration will not crash the process by itself;
+something watching `/health` has to act on it.
 
 Verify it's up:
 
