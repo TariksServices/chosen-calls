@@ -85,37 +85,56 @@ environment variable / fallback in `config.ts`.
 
 ## Transfers
 
-- **Caller types that transfer immediately:** qualified buyer ready to
-  speak with an agent, seller requesting a listing consultation, existing
-  client with an urgent transaction issue, caller returning a
+**Policy reversal — no live in-call transfer for any caller type in the
+pilot.** Earlier drafts of this document (and of `ARCHITECTURE.md`)
+specified 5 caller types that would transfer immediately to Bo's phone
+during the call. **That policy is reversed.** This is a deliberate,
+explicit pilot-scope decision, not an oversight or a deferred detail —
+recorded here with the reasoning behind it so it reads as a decision, not
+a footnote.
+
+- **Why:** the ElevenLabs Agents platform does not currently offer a
+  documented, cryptographically verifiable way to authenticate a mid-call
+  action — the mechanism a live transfer would have to be built on. Every
+  mid-call webhook/server tool call is limited to a static, custom header
+  we choose ourselves, with no replay protection and no confirmed
+  signature scheme, after five separate research passes across multiple
+  architecture revisions found the same result. Separately, ElevenLabs
+  does not reliably hand back a stable identifier that lets a mid-call
+  action be tied back to a specific, authenticated live call before the
+  conversation itself has started. Building a live transfer on top of
+  either gap would mean authorizing an irreversible action (redirecting a
+  real phone call to Bo) based on a request our backend cannot actually
+  verify came from the real call in progress. Full detail and research
+  citations: `ARCHITECTURE.md`, §3 and §4.
+- **What happens instead, for all five caller types** (qualified buyer
+  ready to speak with an agent, seller requesting a listing consultation,
+  existing client with an urgent transaction issue, caller returning a
   time-sensitive call from Bo, caller Bo has specifically asked to be
-  transferred. This is a fixed set of **exactly** these 5 scenarios,
-  enforced in `config.ts` as a required exact-match set (`qualified_buyer`,
-  `qualified_seller`, `existing_client_urgent`, `callback_from_bo`,
-  `bo_requested_transfer`) — an environment override must contain all 5,
-  no more and no fewer: missing categories, extra categories, duplicates,
-  and blank entries all fail startup. An env var can no longer silently
-  narrow the set (e.g. dropping `existing_client_urgent`) — that now
-  throws instead of quietly taking effect.
-  ⚠️ PLACEHOLDER — CONFIRM WITH BO
-- **Transfer number:** Not yet supplied. Intended to be Bo's own test cell
-  number during the pilot. **No real number is hardcoded anywhere** — set
-  via the `TRANSFER_PHONE_NUMBER` environment variable. The fallback in
-  `config.ts` is an obviously-fake placeholder (`+15555550100`, a reserved
-  fictional number), never a real one. Validated strictly as E.164
-  (`+` followed by 2–15 digits, e.g. `+15555550100`) — leading/trailing
-  whitespace or any other format fails startup. **Validation errors never
-  print the full number** — only the env var name, the failure reason, and
-  (where useful) the last 2 characters. ⚠️ PLACEHOLDER — CONFIRM WITH BO
-- **When Bo is unavailable:** Return to the caller when technically
-  possible, apologize briefly, confirm the caller's info, ask for the best
-  callback time, save the failed transfer attempt, and send Bo a
-  high-priority notification. ⚠️ PLACEHOLDER — CONFIRM WITH BO
-- **Backup transfer recipient:** None configured for pilot — Bo is the
-  only transfer target. Left blank by default (blank = "not configured"
-  and skips format validation); if a `BACKUP_TRANSFER_PHONE_NUMBER` is
-  ever set, it must also be valid E.164 or startup fails.
-  ⚠️ PLACEHOLDER — CONFIRM WITH BO
+  transferred): the AI collects the caller's information, tells them a
+  callback is coming, and ends the call normally — the same outcome for
+  every category. What differs between categories is only the urgency
+  level and wording of the notification Bo receives afterward, not the
+  caller's experience on the call itself.
+- **When this notification goes out:** immediately after the call ends,
+  once ElevenLabs' post-call webhook delivers the finalized transcript and
+  extracted data (see `ARCHITECTURE.md` §4/§5a) — not "immediate" in the
+  sense of a live, mid-call handoff, but immediate relative to when the
+  call actually concluded.
+- **Caller-type vocabulary is retained, repurposed:** the fixed set of 5
+  scenario labels (`qualified_buyer`, `qualified_seller`,
+  `existing_client_urgent`, `callback_from_bo`, `bo_requested_transfer`)
+  still exists in `config.ts` and is still enforced as an exact 5-value
+  set — but it now labels **why a callback notification is being sent**,
+  not a live-transfer trigger. See "Known limitations" below for the
+  `config.ts` settings this reversal makes obsolete, not yet cleaned up.
+  ⚠️ PLACEHOLDER — CONFIRM WITH BO (the reversal itself, and the wording
+  the AI uses to tell a caller a callback is coming)
+- **`TRANSFER_PHONE_NUMBER` / `BACKUP_TRANSFER_PHONE_NUMBER` /
+  `TRANSFER_HOURS_*` / `TRANSFER_CONFIDENCE_THRESHOLD`:** still present
+  and validated in `config.ts`, but **no longer used by anything** under
+  this policy — there is no live-transfer target left to redirect a call
+  to. Not removed this round; see "Known limitations" below.
 
 ## Notifications
 
@@ -123,12 +142,20 @@ environment variable / fallback in `config.ts`.
   `sms` and `email` — an unsupported channel name, a duplicate, or an empty
   channel list all fail startup. ⚠️ PLACEHOLDER — CONFIRM WITH BO
 - **Which calls notify:** All qualified calls (buyer, seller, existing
-  client, vendor-for-Bo). Spam and wrong-number calls do **not** generate a
-  notification by default. `NOTIFY_ON_CATEGORIES` is validated against a
-  fixed 7-value allowlist matching CLAUDE.md's caller classification
-  (`buyer`, `seller`, `existing_client`, `vendor`, `wrong_number`, `spam`,
-  `unclear`) — unknown values, duplicates, blank entries, and an empty list
-  all fail startup rather than being silently dropped. ⚠️ PLACEHOLDER — CONFIRM WITH BO
+  client, vendor-for-Bo), **plus `unclear`** — an ambiguous or uncertain
+  classification still notifies Bo by default rather than being silently
+  suppressed just because the AI couldn't confidently classify the caller.
+  Only spam and wrong-number calls do **not** generate a notification by
+  default. `NOTIFY_ON_CATEGORIES` is validated against a fixed 7-value
+  allowlist matching CLAUDE.md's caller classification (`buyer`, `seller`,
+  `existing_client`, `vendor`, `wrong_number`, `spam`, `unclear`) —
+  unknown values, duplicates, blank entries, and an empty list all fail
+  startup rather than being silently dropped. **Since the transfer-policy
+  reversal above, this classification now comes from ElevenLabs' post-call
+  Data Collection/Success Evaluation extraction (`ARCHITECTURE.md`
+  §4/§5a), not a mid-call assertion** — every notification this pilot
+  sends is triggered after the call ends, never during it.
+  ⚠️ PLACEHOLDER — CONFIRM WITH BO
 - **Recipient:** Bo only. Phone is validated strictly as E.164
   (`NOTIFICATION_RECIPIENT_PHONE`); email is validated with a reasonable
   email-format check (`NOTIFICATION_RECIPIENT_EMAIL`) — leading/trailing
@@ -139,10 +166,14 @@ environment variable / fallback in `config.ts`.
   — only the env var name, the failure reason, and (where useful) the last
   2 characters. ⚠️ PLACEHOLDER — CONFIRM WITH BO
 - **What counts as urgent:** Existing client with an urgent transaction
-  issue, a failed transfer attempt, or a caller returning a time-sensitive
-  callback from Bo. `URGENT_CATEGORIES` is validated against a fixed
-  allowlist matching exactly these 3 values — unknown values, duplicates,
-  blank entries, and an empty list all fail startup.
+  issue, or a caller returning a time-sensitive callback from Bo.
+  `URGENT_CATEGORIES` is validated against a fixed 2-value allowlist
+  (`existing_client_urgent`, `callback_from_bo`) — unknown values,
+  duplicates, blank entries, and an empty list all fail startup.
+  **`failed_transfer` has been removed from the allowlist**: it described
+  a live transfer attempt failing, and this pilot has no live-transfer
+  mechanism at all (see the reversal above) — nothing can ever produce
+  that event, so it's no longer a valid value rather than merely unused.
   ⚠️ PLACEHOLDER — CONFIRM WITH BO
 
 ## Buyer qualification
@@ -568,6 +599,27 @@ the fake placeholder" print them in full — that's not real contact info.
 These are known gaps in the current validation, documented honestly rather
 than silently assumed to be handled:
 
+- **Several transfer-related `config.ts` settings are now vestigial,
+  following the no-live-transfer policy reversal above.** `TRANSFER_PHONE_NUMBER`,
+  `BACKUP_TRANSFER_PHONE_NUMBER`, `TRANSFER_HOURS_*`/`TRANSFER_DAYS`, and
+  `TRANSFER_CONFIDENCE_THRESHOLD` are all still validated and folded into
+  the readiness fingerprint, but none of them are read by anything at
+  runtime under the current design — there is no live-transfer target or
+  decision left for them to govern. **`TRANSFER_PHONE_NUMBER` and
+  `TRANSFER_CONFIDENCE_THRESHOLD` are no longer required to be a real,
+  non-placeholder value for staging/production** — that requirement has
+  been removed from the readiness gate, since there is no transfer
+  decision left to gate. `TRANSFER_HOURS_*`/`TRANSFER_DAYS` are unchanged
+  and still validated the same way as before, even though "transfer-eligible
+  hours" no longer governs anything.
+  `ALLOWED_TRANSFER_CATEGORIES`/`TRANSFER_CATEGORIES` is still enforced and
+  still useful, but now labels callback-notification wording, not a
+  transfer trigger — its name and surrounding comments in `config.ts` don't
+  reflect that yet. **`failed_transfer` has been removed from
+  `ALLOWED_URGENT_CATEGORIES`** (see "What counts as urgent" above) — that
+  part of this gap is resolved, not still open. See `ARCHITECTURE.md`'s
+  "Consequences for `config.ts`" section for the remaining items; these
+  still need a deliberate cleanup/renaming decision in a future round.
 - **Business-hours FAQ check verifies substring presence, not full
   consistency.** The `business_hours` FAQ answer is only required to
   contain the canonical hours string (`config.faq.businessHoursSummary`)
