@@ -1319,6 +1319,17 @@ function assertReadinessGate(): void {
     );
   }
 
+  // Unlike TRANSFER_PHONE_NUMBER, blank is a legitimate, intentional state
+  // here (getValidatedOptionalPhoneNumber already treats "" as "no backup
+  // configured") — so only the fake placeholder value itself is rejected,
+  // not blank.
+  const backupTransferPhoneNumberNormalized = config.transfers.backupTransferPhoneNumber.trim();
+  if (backupTransferPhoneNumberNormalized === PLACEHOLDER_TRANSFER_PHONE_NUMBER) {
+    problems.push(
+      `BACKUP_TRANSFER_PHONE_NUMBER is still the fake placeholder number (${PLACEHOLDER_TRANSFER_PHONE_NUMBER}) — leave it blank if there is no backup transfer number, or set a real one.`
+    );
+  }
+
   const recipientPhoneNormalized = config.notifications.recipientPhone.trim();
   if (
     config.notifications.channels.includes("sms") &&
