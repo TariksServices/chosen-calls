@@ -37,8 +37,13 @@ Two things worth flagging before the MCP question itself:
 - **ElevenLabs** — yes. ElevenLabs publishes an official REST API and Node
   SDK for managing agents and retrieving conversation/call data. Separately,
   ElevenLabs Agents call *into* our backend to invoke actions during a live
-  call (looking up an FAQ answer, checking business hours, initiating a
-  transfer). ElevenLabs' own documentation describes three ways an agent
+  call (looking up an FAQ answer, checking business hours, **requesting a
+  transfer** — per `ARCHITECTURE.md`'s latest revision, no live per-call
+  tool-gating mechanism was found on ElevenLabs' platform, so transfer
+  execution itself was redesigned to happen in our backend directly
+  (calling Twilio's API), not via ElevenLabs' native "Transfer to number"
+  tool as an earlier draft assumed). ElevenLabs'
+  own documentation describes three ways an agent
   can be given that kind of tool access: built-in platform tools, **webhook
   tools** (a JSON schema plus a webhook URL — exactly what a Fastify route
   already is), and **MCP servers**. I checked ElevenLabs' current
@@ -55,8 +60,11 @@ Two things worth flagging before the MCP question itself:
   Postgres/REST/auth/storage access directly from Node — it's built for
   exactly this kind of backend usage.
 - **SMS provider (if Twilio)** — yes. The official `twilio` Node SDK and
-  REST API cover sending/receiving SMS and initiating call transfers. Any
-  other SMS provider considered instead would have an equivalent SDK — this
+  REST API cover sending/receiving SMS, and — per `ARCHITECTURE.md`'s
+  redesign — this same SDK/API is now also how our backend directly
+  executes call transfers (redirecting the live call), rather than relying
+  on an ElevenLabs-side tool. Any other SMS provider considered instead
+  would have an equivalent SDK — this
   is standard across the entire market.
 - **Email provider (whichever gets chosen)** — yes, by market convention.
   SendGrid, Postmark, Resend, and AWS SES all publish official Node SDKs or
@@ -86,7 +94,9 @@ difference.
 
 **2. ElevenLabs' agent calling into this backend during a live call.** This
 *is* a genuine tool-calling scenario — the agent does dynamically decide,
-mid-conversation, whether to check business hours or initiate a transfer.
+mid-conversation, whether to check business hours or request a transfer
+(which our own backend now executes directly via Twilio, per
+`ARCHITECTURE.md`'s redesign — not an ElevenLabs-side tool).
 But per ElevenLabs' own documentation (checked directly, not assumed),
 webhook tools already serve this exact purpose natively, and MCP on their
 platform is positioned for wiring up *existing* third-party MCP servers,
