@@ -789,6 +789,18 @@ docs and code drift apart quietly.
 - The 5-category transfer-evidence gap (`callback_from_bo`/
   `bo_requested_transfer` having no independent evidence source) — moot,
   because no category gets a live transfer that would need that evidence.
+- **ElevenLabs' native transfer tooling** — restoring the original finding
+  for the record, since an earlier revision's rewrite dropped it entirely
+  rather than carrying it forward as moot like the items above. ElevenLabs
+  ships 7 native system tools (End call, Language detection, Agent
+  transfer, Transfer to number, Skip turn, Play keypad touch tone,
+  Voicemail detection). The `transfer_to_number` tool's "condition" field
+  is a natural-language description that guides the LLM's own judgment on
+  when to invoke it — not a server-side or backend-enforced check — and no
+  mechanism was found for conditionally gating any tool's availability
+  per-call or per-turn based on live backend state. Superseded by the
+  no-live-transfer decision — moot, since no tool of any kind, native or
+  custom, executes a transfer anywhere in this design.
 
 **Resolved by the two most recent rounds, not open anymore:**
 - The `config.ts` consequences of dropping live transfer — previously
