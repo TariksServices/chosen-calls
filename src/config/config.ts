@@ -178,28 +178,6 @@ function getValidatedRetentionDays(
   return parsed;
 }
 
-// Fallback bypasses the [0, 1] check entirely (same shape as
-// getValidatedRetentionDays above) so an out-of-range sentinel can mark
-// "not yet set" without itself being a valid-looking confidence value —
-// unlike a phone number, there's no in-range value that reads as
-// obviously fake, so the sentinel has to live outside the valid range.
-// The readiness gate below rejects that sentinel outright in
-// staging/production.
-function getValidatedConfidenceThreshold(name: string, fallback: number): number {
-  const raw = process.env[name];
-  // A whitespace-only value must NOT fall through to Number(raw) below —
-  // Number(" ") is 0, a valid-looking in-range value, which would silently
-  // set the most permissive possible threshold instead of failing startup.
-  if (raw === undefined || raw.trim() === "") return fallback;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
-    throw new Error(
-      `Invalid value for ${name}: "${raw}". Must be a number between 0 and 1 (inclusive).`
-    );
-  }
-  return parsed;
-}
-
 // ---------------------------------------------------------------------------
 // Days / hours validation
 // ---------------------------------------------------------------------------
@@ -300,56 +278,8 @@ function getValidatedHoursInterval(
   return { start, end, overnight, dayOwnershipRule: overnight ? OVERNIGHT_DAY_OWNERSHIP_RULE : null };
 }
 
-// ---------------------------------------------------------------------------
-// Transfer categories
-// ---------------------------------------------------------------------------
-
-// Fixed set matching PILOT_CONFIG.md's 5 documented immediate-transfer
-// scenarios exactly. Not expanded via environment variables.
-const ALLOWED_TRANSFER_CATEGORIES = [
-  "qualified_buyer",
-  "qualified_seller",
-  "existing_client_urgent",
-  "callback_from_bo",
-  "bo_requested_transfer",
-] as const;
-
-// The runtime set must equal `required` exactly — same 5 members, no more,
-// no fewer, no duplicates, no blanks. An env override that drops or adds a
-// category fails startup rather than silently taking effect.
-function getExactCategorySet(name: string, required: readonly string[]): string[] {
-  const value = process.env[name];
-  if (value === undefined || value === "") return [...required];
-
-  const items = value.split(",").map((item) => item.trim());
-  if (items.some((item) => item === "")) {
-    throw new Error(`Invalid value for ${name}: blank category entries are not allowed.`);
-  }
-
-  const uniqueCount = new Set(items).size;
-  if (uniqueCount !== items.length) {
-    throw new Error(`Invalid value for ${name}: duplicate categories are not allowed.`);
-  }
-
-  const providedSet = new Set(items);
-  const requiredSet = new Set(required);
-  const missing = required.filter((category) => !providedSet.has(category));
-  const extra = items.filter((category) => !requiredSet.has(category));
-  if (missing.length > 0 || extra.length > 0) {
-    const parts: string[] = [];
-    if (missing.length > 0) parts.push(`missing: ${missing.join(", ")}`);
-    if (extra.length > 0) parts.push(`unexpected: ${extra.join(", ")}`);
-    throw new Error(
-      `Invalid value for ${name}: must contain exactly these categories — ${required.join(", ")} (${parts.join("; ")}).`
-    );
-  }
-
-  return items;
-}
-
 // A general "pick a subset of a fixed allowlist" validator, used for lists
-// that are allowed to be a subset (unlike transfer categories, which must
-// match exactly). Rejects blanks, unknown values, and duplicates without
+// that are allowed to be a subset. Rejects blanks, unknown values, and duplicates without
 // ever silently dropping a bad entry. `allowEmpty` permits a genuinely
 // optional list (e.g. optional qualification questions).
 //
@@ -654,13 +584,9 @@ const SELLER_MANDATORY_REQUIRED_QUESTIONS = [
 
 // Reserved-for-fiction phone number (555 numbers are never issued in the
 // North American Numbering Plan) — safe to keep in source, never a real one.
-const PLACEHOLDER_TRANSFER_PHONE_NUMBER = "+15555550100";
 const PLACEHOLDER_RECIPIENT_PHONE = "+15555550100";
 // example.com is reserved for documentation/placeholder use (RFC 2606).
 const PLACEHOLDER_RECIPIENT_EMAIL = "bo@example.com";
-// Outside the valid [0, 1] confidence range on purpose — see
-// getValidatedConfidenceThreshold above.
-const PLACEHOLDER_TRANSFER_CONFIDENCE_THRESHOLD = -1;
 
 // ---------------------------------------------------------------------------
 // Phone / email destination validation
@@ -685,23 +611,6 @@ function getValidatedPhoneNumber(name: string, fallback: string): string {
   if (!E164_PATTERN.test(trimmed)) {
     throw new Error(
       `Invalid phone number for ${name}: must be E.164 format, e.g. "+15555550100" (value ends in "${redactLast2(trimmed)}").`
-    );
-  }
-  return trimmed;
-}
-
-// Optional destination (e.g. backup transfer number) — blank means "not set"
-// and skips format validation; anything non-blank must still be valid E.164.
-function getValidatedOptionalPhoneNumber(name: string, fallback: string): string {
-  const value = getEnvString(name, fallback);
-  if (value === "") return value;
-  const trimmed = value.trim();
-  if (trimmed !== value) {
-    throw new Error(`Invalid value for ${name}: leading/trailing whitespace is not allowed (value ends in "${redactLast2(value)}").`);
-  }
-  if (!E164_PATTERN.test(trimmed)) {
-    throw new Error(
-      `Invalid phone number for ${name}: must be E.164 format, e.g. "+15555550100", or blank to leave unset (value ends in "${redactLast2(trimmed)}").`
     );
   }
   return trimmed;
@@ -748,19 +657,6 @@ const notificationRecipientEmail = getValidatedEmail(
   PLACEHOLDER_RECIPIENT_EMAIL
 );
 
-const transferPhoneNumber = getValidatedPhoneNumber(
-  "TRANSFER_PHONE_NUMBER",
-  PLACEHOLDER_TRANSFER_PHONE_NUMBER
-);
-const backupTransferPhoneNumber = getValidatedOptionalPhoneNumber("BACKUP_TRANSFER_PHONE_NUMBER", "");
-const immediateTransferCategories = getExactCategorySet(
-  "TRANSFER_CATEGORIES",
-  ALLOWED_TRANSFER_CATEGORIES
-);
-const transferConfidenceThreshold = getValidatedConfidenceThreshold(
-  "TRANSFER_CONFIDENCE_THRESHOLD",
-  PLACEHOLDER_TRANSFER_CONFIDENCE_THRESHOLD
-);
 const faqApprovedAnswers = buildApprovedFaqAnswers();
 const faqFingerprint = computeFaqFingerprint(faqApprovedAnswers);
 
@@ -771,14 +667,6 @@ const operatingHoursInterval = getValidatedHoursInterval(
   "OPERATING_HOURS_END",
   "18:00",
   "OPERATING_HOURS_OVERNIGHT"
-);
-const transferDays = getValidatedDays("TRANSFER_DAYS", ["Mon", "Tue", "Wed", "Thu", "Fri"]);
-const transferHoursInterval = getValidatedHoursInterval(
-  "TRANSFER_HOURS_START",
-  "09:00",
-  "TRANSFER_HOURS_END",
-  "18:00",
-  "TRANSFER_HOURS_OVERNIGHT"
 );
 
 // Buyer required questions must cover everything the qualification rule
@@ -934,14 +822,12 @@ export const config = {
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
     identifiesAsAutomatedAssistant: getEnvBool("IDENTIFIES_AS_AUTOMATED", true),
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO — governs whether/when calls are
-    // answered. Required, no default — see ANSWER_MODES above. Deliberately
-    // independent of operatingHours/transferHours below — those govern
-    // transfer eligibility only, not whether the AI picks up.
+    // answered. Required, no default — see ANSWER_MODES above.
     answerMode,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO — defaults to false (no recording)
     // until explicitly approved; requires legal/consent review before flipping.
     callsRecorded,
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — shared IANA zone for operating & transfer hours below.
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — IANA zone for operating hours below.
     timeZone: businessTimeZone,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO — labeling/reference hours only; does
     // NOT control call answering (see answerMode above).
@@ -952,31 +838,6 @@ export const config = {
       overnight: operatingHoursInterval.overnight,
       dayOwnershipRule: operatingHoursInterval.dayOwnershipRule,
     },
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — governs transfer eligibility only.
-    transferHours: {
-      days: transferDays,
-      start: transferHoursInterval.start,
-      end: transferHoursInterval.end,
-      overnight: transferHoursInterval.overnight,
-      dayOwnershipRule: transferHoursInterval.dayOwnershipRule,
-    },
-  },
-
-  transfers: {
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — must exactly match the 5 documented
-    // scenarios; an env override that adds, drops, or duplicates a category fails startup.
-    immediateTransferCategories,
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    // Fallback is an obviously-fake, reserved-for-fiction number.
-    // Never replace this fallback with a real number — set TRANSFER_PHONE_NUMBER instead.
-    transferPhoneNumber,
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — blank means "not configured"; if set, must be valid E.164.
-    backupTransferPhoneNumber,
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — float in [0, 1]; below this, a
-    // transfer_category assertion is treated as unclear and denied
-    // regardless of what else checks out. -1 means "not yet set" and is
-    // rejected at the readiness gate below, same as the fake phone numbers.
-    transferConfidenceThreshold,
   },
 
   notifications: {
@@ -1148,10 +1009,9 @@ export const computedRecordingPolicyFingerprint = recordingPolicyFingerprint;
 // ---------------------------------------------------------------------------
 //
 // A deterministic HMAC-SHA-256 digest of every safety-critical setting Bo is
-// actually approving: greeting, hours, transfer rules, notification rules,
-// qualification rules/questions, appointment/CRM settings, recording
-// choices, retention, and the FAQ fingerprint. Changing ANY of these changes
-// this digest, which
+// actually approving: greeting, hours, notification rules, qualification
+// rules/questions, appointment/CRM settings, recording choices, retention,
+// and the FAQ fingerprint. Changing ANY of these changes this digest, which
 // automatically invalidates a previously-approved signoff (the deployment's
 // stale approved-fingerprint env var will no longer match). Deliberately a
 // single local hash — no database, no external approval service.
@@ -1251,14 +1111,6 @@ function computeReadinessFingerprint(): string {
     ["operatingHours.start", config.callHandling.operatingHours.start],
     ["operatingHours.end", config.callHandling.operatingHours.end],
     ["operatingHours.overnight", String(config.callHandling.operatingHours.overnight)],
-    ["transferHours.days", config.callHandling.transferHours.days.join(",")],
-    ["transferHours.start", config.callHandling.transferHours.start],
-    ["transferHours.end", config.callHandling.transferHours.end],
-    ["transferHours.overnight", String(config.callHandling.transferHours.overnight)],
-    ["immediateTransferCategories", config.transfers.immediateTransferCategories.join(",")],
-    ["transferPhoneNumber", config.transfers.transferPhoneNumber],
-    ["backupTransferPhoneNumber", config.transfers.backupTransferPhoneNumber],
-    ["transferConfidenceThreshold", String(config.transfers.transferConfidenceThreshold)],
     ["notificationChannels", config.notifications.channels.join(",")],
     ["notifyOnCategories", config.notifications.notifyOnCategories.join(",")],
     ["urgentCategories", config.notifications.urgentCategories.join(",")],
@@ -1327,7 +1179,7 @@ function assertReadinessGate(): void {
 
   // Binds Bo's signoff to the actual configuration: BOTH an explicit "yes"
   // AND a matching fingerprint of the safety-critical settings are required.
-  // Any material change (greeting, hours, transfer/notification rules,
+  // Any material change (greeting, hours, notification rules,
   // qualification rules, recording choices, retention, FAQ content)
   // recomputes the fingerprint and silently invalidates a stale signoff.
   if (!getEnvBool("BO_READINESS_SIGNOFF", false)) {
@@ -1340,30 +1192,7 @@ function assertReadinessGate(): void {
     problems.push(
       `READINESS_APPROVED_FINGERPRINT does not match the current configuration fingerprint (expected "${readinessFingerprint}", got ${
         deployedReadinessFingerprint === "" ? "nothing" : `"${deployedReadinessFingerprint}"`
-      }). Any change to greeting, hours, transfer/notification rules, qualification rules, recording choices, retention, or FAQ content invalidates a previous signoff — get Bo to re-approve the new fingerprint.`
-    );
-  }
-
-  // TRANSFER_PHONE_NUMBER and TRANSFER_CONFIDENCE_THRESHOLD are NOT
-  // required here, unlike prior revisions of this gate. This pilot has no
-  // live-transfer mechanism (see ARCHITECTURE.md) — there is no call to
-  // redirect and no transfer decision to gate, so neither setting has
-  // anything left to govern. Both remain structurally validated above and
-  // folded into the readiness fingerprint (so a later change to either is
-  // still tracked), but staging/production no longer blocks on them being
-  // a non-placeholder value.
-
-  // Trim/normalize defensively before every comparison below, even though
-  // upstream validation already guarantees these values are clean — so
-  // whitespace can never be the reason a placeholder slips past this gate.
-  // Unlike TRANSFER_PHONE_NUMBER, blank is a legitimate, intentional state
-  // here (getValidatedOptionalPhoneNumber already treats "" as "no backup
-  // configured") — so only the fake placeholder value itself is rejected,
-  // not blank.
-  const backupTransferPhoneNumberNormalized = config.transfers.backupTransferPhoneNumber.trim();
-  if (backupTransferPhoneNumberNormalized === PLACEHOLDER_TRANSFER_PHONE_NUMBER) {
-    problems.push(
-      `BACKUP_TRANSFER_PHONE_NUMBER is still the fake placeholder number (${PLACEHOLDER_TRANSFER_PHONE_NUMBER}) — leave it blank if there is no backup transfer number, or set a real one.`
+      }). Any change to greeting, hours, notification rules, qualification rules, recording choices, retention, or FAQ content invalidates a previous signoff — get Bo to re-approve the new fingerprint.`
     );
   }
 

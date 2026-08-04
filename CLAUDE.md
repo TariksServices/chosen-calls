@@ -10,7 +10,8 @@ estate team, **Checkmate Group** (primary contact: **Bo**). The system:
   wrong number, likely spam, or unclear.
 - Collects lead information from callers.
 - Answers only pre-approved FAQs (never improvises answers outside that list).
-- Attempts to transfer calls under defined rules.
+- Collects caller info and promises a callback — **the pilot has no live
+  in-call transfer** (see "Decisions Already Made" below).
 - Saves all call data to a database.
 - Sends Bo a notification after each qualified call.
 
@@ -42,6 +43,15 @@ This is a **pilot for one business only** — see hard rules below.
 - **Voice platform:** ElevenLabs Agents (not Retell).
 - **Hosting:** TBD — decide during the deployment phase.
 - **Database:** Supabase.
+- **No live in-call transfer for the pilot.** All caller types (buyer,
+  seller, existing client, callback-from-Bo, Bo-requested) get the same
+  outcome: the AI collects their info, tells them a callback is coming, and
+  ends the call — never a live handoff. This isn't a product preference;
+  it's because ElevenLabs does not currently offer a documented way to
+  authenticate a mid-call action, which any live transfer would have to be
+  built on (confirmed across multiple research rounds). See
+  [ARCHITECTURE.md](ARCHITECTURE.md) and [PILOT_CONFIG.md](PILOT_CONFIG.md)
+  for the full reasoning.
 
 ## Decisions Still Open (Section 20 — from Bo)
 
@@ -51,18 +61,22 @@ This is a **pilot for one business only** — see hard rules below.
 - Should the AI identify itself as an automated assistant?
 - Should calls be recorded?
 - What hours should the AI operate?
-- What hours may it transfer calls?
 
 ### Transfers
-- Which caller types should transfer immediately?
-- What number receives transfers?
-- What should happen when Bo is unavailable?
-- Should another team member receive backup transfers?
+
+**Resolved — no live in-call transfer for the pilot.** See "Decisions
+Already Made" above. This section previously listed open questions about
+which caller types transfer immediately, what number receives transfers,
+and backup transfer handling — all moot now that no call is ever
+transferred live. The one still-relevant question from this list has
+moved under Notifications below (backup notification recipient).
 
 ### Notifications
 - SMS, email, or both?
 - Which calls should generate notifications?
 - Who should receive them?
+- Should another team member receive backup notifications, in case Bo
+  doesn't see or respond to the primary one?
 - What counts as urgent?
 
 ### Buyer qualification

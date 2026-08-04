@@ -76,15 +76,17 @@ describes them as covered by the CLI's JSON export (§1). That's a real gap
 against this document's "everything version-controlled in our repo" goal,
 flagged honestly below, not glossed over.
 
-**What this revision leaves for you to decide, unasked but surfaced
-honestly:** several `config.ts` settings that existed to support live
-transfer (`TRANSFER_PHONE_NUMBER`, `BACKUP_TRANSFER_PHONE_NUMBER`,
-`TRANSFER_CONFIDENCE_THRESHOLD`, `TRANSFER_HOURS_*`/`TRANSFER_DAYS`, and
-`failed_transfer` inside `ALLOWED_URGENT_CATEGORIES`) no longer have a
-runtime purpose under this design. **None of these were touched this
-round** — only `ARCHITECTURE.md` and `PILOT_CONFIG.md` were in scope — but
-see "Consequences for `config.ts` — not made this round" below before the
-next code change in this area.
+**What this revision originally left for a future decision, since fully
+resolved in later rounds:** several `config.ts` settings that existed to
+support live transfer no longer had a runtime purpose under this design.
+All of them — `failed_transfer` (removed from `ALLOWED_URGENT_CATEGORIES`),
+`TRANSFER_CONFIDENCE_THRESHOLD`, `TRANSFER_PHONE_NUMBER`,
+`BACKUP_TRANSFER_PHONE_NUMBER`, `TRANSFER_HOURS_*`/`TRANSFER_DAYS`, and
+`TRANSFER_CATEGORIES`/`ALLOWED_TRANSFER_CATEGORIES` — have since been
+removed entirely from `config.ts`, `.env.example`, and the readiness
+fingerprint, along with the helper functions that only existed to
+validate them. See "Consequences for `config.ts`" below for the full
+history.
 
 ---
 
@@ -298,14 +300,17 @@ success/failure/unknown criteria with a rationale). Proposed configuration:
   `wrong_number`, `spam`, `unclear` — nothing else. This is the same
   7-value set `config.ts` already validates `NOTIFY_ON_CATEGORIES` against
   (`ALLOWED_CALLER_CATEGORIES`).
-- A `callback_reason` field (String), similarly constrained to the 5 values
-  currently named `qualified_buyer`, `qualified_seller`,
-  `existing_client_urgent`, `callback_from_bo`, `bo_requested_transfer` in
-  `config.ts`'s `ALLOWED_TRANSFER_CATEGORIES` — **repurposed as a
-  notification-wording label, not a transfer trigger.** The vocabulary is
-  still useful; its name and its one-time meaning ("which of these
-  triggers a live transfer") no longer matches what it's used for now
-  (see "Consequences for `config.ts`" below).
+- A `callback_reason` field (String), constrained to the 5 values
+  `qualified_buyer`, `qualified_seller`, `existing_client_urgent`,
+  `callback_from_bo`, `bo_requested_transfer` — the same 5 scenarios
+  `config.ts` used to enforce as `ALLOWED_TRANSFER_CATEGORIES` for a
+  live-transfer trigger that no longer exists. **That enforcement has
+  since been removed from `config.ts` entirely** (see "Consequences for
+  `config.ts`" below) rather than kept as an unused invariant — this
+  vocabulary is a proposal for where it needs to be reintroduced once this
+  phase is actually built, as a Data Collection field description and/or
+  a new `config.ts` allowlist, not a description of code that exists
+  today.
 - One Data Collection field per buyer/seller qualification question
   already defined in `config.ts` (`BUYER_REQUIRED_QUESTIONS`,
   `BUYER_OPTIONAL_QUESTIONS`, `SELLER_REQUIRED_QUESTIONS`, plus the
@@ -725,40 +730,45 @@ sequenceDiagram
 
 ---
 
-## Consequences for `config.ts` — not made this round
+## Consequences for `config.ts`
 
-Dropping live transfer has direct implications for settings that exist in
-`config.ts` today. **None of these are changed in this revision** — only
-`ARCHITECTURE.md` and `PILOT_CONFIG.md` were asked for — but they need a
-deliberate decision before (or shortly after) implementation starts,
-rather than being left to quietly rot:
+Dropping live transfer had direct implications for settings that existed
+in `config.ts`. **All of them are now resolved** — nothing is left open
+here:
 
-- **`TRANSFER_PHONE_NUMBER` / `BACKUP_TRANSFER_PHONE_NUMBER`** — no longer
-  used for anything. There is no live-transfer target to redirect a call
-  to. Keeping them does no harm by itself, but they'd be dead configuration
-  — validated, fingerprinted, and completely unused.
-- **`TRANSFER_CONFIDENCE_THRESHOLD`** — implemented last round specifically
-  to gate a live-transfer decision. With no live transfer to gate, it has
-  no runtime purpose as designed. §4 above suggests Success Evaluation's
-  `unknown` result as a natural replacement signal if a confidence-style
-  concept is still wanted, but that's a different mechanism, not this
-  setting repurposed.
-- **`TRANSFER_HOURS_*` / `TRANSFER_DAYS`** — "transfer-eligible hours" no
-  longer means anything without a transfer. `OPERATING_HOURS_*` (answering
-  calls at all) is unaffected and still meaningful.
-- **`ALLOWED_TRANSFER_CATEGORIES` / `TRANSFER_CATEGORIES`** — the
-  5-value vocabulary itself is still useful, repurposed as
-  `callback_reason` (§4) — but its current name and comments in `config.ts`
-  describe it as governing "immediate transfer," which is no longer true.
-  Worth renaming/re-documenting, not necessarily removing.
-- **`ALLOWED_URGENT_CATEGORIES`'s `failed_transfer` value** — genuinely
-  meaningless now; there is no transfer attempt that can fail. This one
-  reads more like it should be dropped than repurposed, since nothing in
-  the new design produces a "transfer failed" event at all.
+- **`TRANSFER_CONFIDENCE_THRESHOLD` — removed entirely** (`config.ts`,
+  `.env.example`, and the readiness fingerprint). Nothing in this design
+  ever consumed it — it existed solely to gate a live-transfer decision
+  that no longer happens — so it was deleted outright rather than left as
+  dead configuration. §4's suggestion that Success Evaluation's
+  per-criterion `unknown` result could serve as a natural replacement
+  signal, if a confidence-style concept is still wanted, stands as a
+  design note, not something this setting was repurposed into.
+- **`ALLOWED_URGENT_CATEGORIES`'s `failed_transfer` value — removed.**
+  There is no transfer attempt left that can fail, so it's no longer a
+  valid value rather than merely unused.
+- **`TRANSFER_PHONE_NUMBER` / `BACKUP_TRANSFER_PHONE_NUMBER` — removed
+  entirely**, along with the now-unused `getValidatedOptionalPhoneNumber`
+  helper that only existed to validate the latter. No live-transfer target
+  ever existed to redirect a call to.
+- **`TRANSFER_HOURS_*` / `TRANSFER_DAYS` — removed entirely.**
+  "Transfer-eligible hours" meant nothing once no transfer could happen.
+  `OPERATING_HOURS_*` (answering calls at all) is unaffected and still
+  meaningful.
+- **`ALLOWED_TRANSFER_CATEGORIES` / `TRANSFER_CATEGORIES` — removed
+  entirely**, along with the now-unused `getExactCategorySet` helper.
+  Rather than rename/repurpose the enforcement as `callback_reason` (this
+  section's prior suggestion), the decision was to delete the premature
+  enforcement outright — nothing in the current design reads it. **The
+  5-value vocabulary itself is not gone as a concept** — it will need to
+  exist again once post-call classification is actually built (Phase
+  8/9), as an ElevenLabs Data Collection field description and/or a new
+  `config.ts` allowlist at that point, not as something enforced today
+  ahead of having anything to enforce it against.
 
-Flagging all of this clearly rather than silently leaving stale
-configuration behind, per this project's own established practice of not
-letting docs and code drift apart quietly.
+This closes out what was flagged as stale configuration in earlier
+revisions, per this project's own established practice of not letting
+docs and code drift apart quietly.
 
 ---
 
@@ -775,6 +785,18 @@ letting docs and code drift apart quietly.
 - The 5-category transfer-evidence gap (`callback_from_bo`/
   `bo_requested_transfer` having no independent evidence source) — moot,
   because no category gets a live transfer that would need that evidence.
+
+**Resolved by the two most recent rounds, not open anymore:**
+- The `config.ts` consequences of dropping live transfer — previously
+  tracked here as a pending decision. All of it is done: every
+  transfer-related setting (`TRANSFER_PHONE_NUMBER`,
+  `BACKUP_TRANSFER_PHONE_NUMBER`, `TRANSFER_HOURS_*`/`TRANSFER_DAYS`,
+  `TRANSFER_CATEGORIES`/`ALLOWED_TRANSFER_CATEGORIES`,
+  `TRANSFER_CONFIDENCE_THRESHOLD`, and `failed_transfer` in
+  `ALLOWED_URGENT_CATEGORIES`) has been removed from `config.ts`,
+  `.env.example`, and the readiness fingerprint. See "Consequences for
+  `config.ts`" below — that section itself is now a closed record, not an
+  open one.
 
 **Designed this round, now required components, not open questions:**
 - The reconciliation worker (Recommended architecture) — confirmed
@@ -809,8 +831,70 @@ letting docs and code drift apart quietly.
    "immediate" notification now depends entirely on this step.
 5. Whichever SMS/email provider gets chosen still needs its own dedicated
    check (§7), including provider-side idempotency key support.
-6. **The `config.ts` consequences listed above** — a decision, not a
-   research question, needed before or shortly after implementation.
+
+---
+
+## Requirements carried into implementation
+
+Five concrete requirements identified during this document's revisions,
+recorded here for their respective upcoming phases so they aren't lost —
+**not designed or solved now**, just captured plainly for whoever
+implements each phase to pick up.
+
+**Phase 7 (webhook handler):**
+
+1. **The webhook handler must validate `agent_id`/`version_id`/
+   `environment` against the approved deployment before trusting a
+   payload, even given a valid HMAC signature.** A correct signature
+   proves the request came from ElevenLabs — it does not prove it came
+   from *our* agent, *our* approved config version, or a
+   staging/production environment we intended to trust. These fields are
+   already present in the post-call payload (§5a); the requirement is that
+   the handler checks them against a known-good value before processing,
+   not just that the signature verifies.
+2. **Recording-policy comparison needs an exact field-by-field mapping**
+   between ElevenLabs' privacy controls (`platform_settings.privacy`:
+   `record_voice`, `retention_days`, `delete_audio`,
+   `zero_retention_mode`, `delete_transcript_and_pii`) and our own
+   `STORE_TRANSCRIPTS`/`STORE_SUMMARIES`/`CALLS_RECORDED`/
+   `DATA_RETENTION_DAYS` settings — not an approximate or partial
+   comparison. Which ElevenLabs field corresponds to which of our fields,
+   and what counts as a "match" when one side has no direct equivalent
+   (e.g. `delete_transcript_and_pii` has no obvious counterpart in
+   `config.ts` today), needs to be worked out explicitly when this check
+   is actually built (§5).
+
+**Phase 8/9 (classification and qualification logic):**
+
+3. **Classification logic needs a defined secondary safety net for
+   confident-but-wrong spam/wrong_number suppression.** `caller_category`
+   (§4) is validated against the fixed allowlist, but a confident, cleanly
+   formatted *wrong* classification (a real buyer misclassified as spam)
+   passes that validation and is silently, unrecoverably suppressed today
+   — `NOTIFY_ON_CATEGORIES` doesn't fire for `spam`/`wrong_number` by
+   default. Some secondary mechanism (a low-priority notification instead
+   of full suppression, or periodic sampling review of suppressed calls)
+   needs to exist before this ships — not designed here, just flagged as a
+   requirement.
+4. **The qualification evaluator needs a fully specified algorithm
+   covering null, contradictory, and partial answers — not just the happy
+   path.** `BUYER_QUALIFICATION_RULE`/`SELLER_QUALIFICATION_RULE` are
+   currently defined in terms of complete, consistent answers. What the
+   evaluator does when a required question's Data Collection field comes
+   back null (not asked, not answered), contradictory (the caller said two
+   different things at different points in the call), or only partially
+   answered needs to be an explicit, specified behavior when this is
+   built, not an implicit fallback discovered in testing.
+
+**Phase 9 (callback contact info):**
+
+5. **Callback contact info extracted by the LLM needs validation,
+   normalization, and ideally caller confirmation before being treated as
+   reliable** — the same rigor `config.ts` already applies to Bo's own
+   notification destinations (strict E.164/email format checks, redacted
+   error messages), but currently applied only to Bo's side, not the
+   caller's. A phone number or callback preference the model transcribed
+   from speech is not yet held to that standard anywhere in this design.
 
 ---
 
@@ -840,8 +924,6 @@ please confirm:
 - **The manual pre-launch verification process (§5b)** — confirm who
   performs it, and that it happens before the pilot number can receive
   real calls, not as a retroactive check.
-- **The `config.ts` consequences list above** — acknowledge these are
-  known and will be addressed in a follow-up round, not silently ignored.
 - **The transactional outbox for notifications** (unchanged in shape from
   prior revisions, now simpler in scope).
 

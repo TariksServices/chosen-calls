@@ -2,10 +2,13 @@
 
 AI phone-answering backend for **Checkmate Group**, a real estate team. The
 system answers incoming calls, classifies callers, collects lead
-information, answers a fixed set of pre-approved FAQs, attempts call
-transfers under defined rules, and notifies Bo after qualified calls. This
-is a single-tenant pilot for one business — see [CLAUDE.md](CLAUDE.md) for
-the full project rules and constraints.
+information, answers a fixed set of pre-approved FAQs, and notifies Bo
+after qualified calls. **The pilot has no live in-call transfer** — every
+caller gets the same take-a-message-and-callback outcome, differentiated
+only by notification urgency/wording (see [PILOT_CONFIG.md](PILOT_CONFIG.md)
+and [ARCHITECTURE.md](ARCHITECTURE.md) for why). This is a single-tenant
+pilot for one business — see [CLAUDE.md](CLAUDE.md) for the full project
+rules and constraints.
 
 - **[CLAUDE.md](CLAUDE.md)** — project summary, hard engineering rules, and
   the decisions Bo still needs to make.

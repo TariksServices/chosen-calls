@@ -22,8 +22,8 @@ environment variable / fallback in `config.ts`.
   (`config.callHandling.answerMode`) — an explicit, required enum with no
   undefined/implicit state. Missing, unset, or any value other than `always`
   fails startup (including a bare boolean like `"true"`). Deliberately
-  independent of `operatingHours`/`transferHours` below — call answering is
-  never derived from office hours or transfer hours.
+  independent of `operatingHours` below — call answering is never derived
+  from office hours.
   - **`always` (current pilot default, and the only currently accepted
     value):** answer every incoming call, 24/7, regardless of hours.
   - **`business_hours_only`** *(reserved for a future phase — NOT currently
@@ -54,8 +54,8 @@ environment variable / fallback in `config.ts`.
   Data section below and CLAUDE.md's MCP/decision rules).**
 - **AI operating hours:** Mon–Fri, 09:00–18:00. **Reference/labeling hours
   only — these do not control whether the AI answers calls** (see
-  `ANSWER_MODE` above); today the only thing hours actually gate is
-  transfer eligibility, below. Days are validated against the fixed set
+  `ANSWER_MODE` above); nothing in this codebase currently gates on them at
+  all (see "Known limitations" below). Days are validated against the fixed set
   `Mon, Tue, Wed, Thu, Fri, Sat, Sun` (empty lists, unknown values, and
   duplicate days all fail startup); start/end times are validated as
   strict 24-hour `HH:MM` (e.g. `"9:00"`, `"24:00"`, or `"9am"` all fail
@@ -73,15 +73,9 @@ environment variable / fallback in `config.ts`.
   rule is exposed in the runtime config itself
   (`operatingHours.dayOwnershipRule`) so every consumer reads the same
   interpretation instead of re-deriving it. ⚠️ PLACEHOLDER — CONFIRM WITH BO
-- **Transfer-eligible hours:** Mon–Fri, 09:00–18:00 (same as operating
-  hours for pilot), validated the same way (including the same strict
-  overnight-direction rule and day-ownership rule, via
-  `transferHours.dayOwnershipRule`), with its own
-  `TRANSFER_HOURS_OVERNIGHT` flag. ⚠️ PLACEHOLDER — CONFIRM WITH BO
-- **Time zone:** `America/New_York` (IANA time zone identifier), shared by
-  both operating hours and transfer-eligible hours above. Validated at
-  startup — an invalid IANA zone name fails startup rather than silently
-  defaulting. ⚠️ PLACEHOLDER — CONFIRM WITH BO
+- **Time zone:** `America/New_York` (IANA time zone identifier), used by
+  operating hours above. Validated at startup — an invalid IANA zone name
+  fails startup rather than silently defaulting. ⚠️ PLACEHOLDER — CONFIRM WITH BO
 
 ## Transfers
 
@@ -121,20 +115,28 @@ a footnote.
   extracted data (see `ARCHITECTURE.md` §4/§5a) — not "immediate" in the
   sense of a live, mid-call handoff, but immediate relative to when the
   call actually concluded.
-- **Caller-type vocabulary is retained, repurposed:** the fixed set of 5
-  scenario labels (`qualified_buyer`, `qualified_seller`,
-  `existing_client_urgent`, `callback_from_bo`, `bo_requested_transfer`)
-  still exists in `config.ts` and is still enforced as an exact 5-value
-  set — but it now labels **why a callback notification is being sent**,
-  not a live-transfer trigger. See "Known limitations" below for the
-  `config.ts` settings this reversal makes obsolete, not yet cleaned up.
-  ⚠️ PLACEHOLDER — CONFIRM WITH BO (the reversal itself, and the wording
-  the AI uses to tell a caller a callback is coming)
-- **`TRANSFER_PHONE_NUMBER` / `BACKUP_TRANSFER_PHONE_NUMBER` /
-  `TRANSFER_HOURS_*` / `TRANSFER_CONFIDENCE_THRESHOLD`:** still present
-  and validated in `config.ts`, but **no longer used by anything** under
-  this policy — there is no live-transfer target left to redirect a call
-  to. Not removed this round; see "Known limitations" below.
+- **Caller-type vocabulary — no longer enforced in `config.ts` at all.**
+  Earlier revisions kept the fixed set of 5 scenario labels
+  (`qualified_buyer`, `qualified_seller`, `existing_client_urgent`,
+  `callback_from_bo`, `bo_requested_transfer`) as an enforced 5-value set
+  in code, repurposed as the label for **why a callback notification is
+  being sent** rather than a live-transfer trigger. **That enforcement has
+  since been removed entirely** — nothing in this design reads it, so it
+  was deleted rather than left as an unused invariant, the same reasoning
+  applied to `TRANSFER_CONFIDENCE_THRESHOLD` below. This vocabulary still
+  needs to exist *somewhere* once the post-call classification/notification
+  logic is actually built (Phase 8/9) — as an ElevenLabs Data Collection
+  field description and/or a new `config.ts` allowlist at that point, not
+  as something still enforced today. ⚠️ PLACEHOLDER — CONFIRM WITH BO (the
+  reversal itself, and the wording the AI uses to tell a caller a callback
+  is coming)
+- **`TRANSFER_PHONE_NUMBER`, `BACKUP_TRANSFER_PHONE_NUMBER`,
+  `TRANSFER_HOURS_*`/`TRANSFER_DAYS`, `TRANSFER_CATEGORIES`, and
+  `TRANSFER_CONFIDENCE_THRESHOLD` have all been removed entirely** — from
+  `config.ts`, `.env.example`, and the readiness fingerprint. None of them
+  are read by anything under this policy, so each was deleted outright
+  rather than kept as dead configuration. See "Known limitations" below
+  for what this means for the readiness fingerprint's scope going forward.
 
 ## Notifications
 
@@ -509,8 +511,6 @@ enough, since classification runs before that file is ever read.
   defense-in-depth only — it catches a few extremely common placeholder
   shapes, not real entropy, which no code-level check can verify. Generate
   a genuine key with `openssl rand -hex 32`.
-- `TRANSFER_PHONE_NUMBER` is missing or still the fake placeholder
-  (`+15555550100`).
 - `sms` is an active notification channel and `NOTIFICATION_RECIPIENT_PHONE`
   is still the fake placeholder (`+15555550100`).
 - `email` is an active notification channel and
@@ -550,16 +550,19 @@ unaffected and may keep every placeholder — this gate only blocks
 `config.ts` computes a single deterministic HMAC-SHA-256 fingerprint
 (`READINESS_APPROVED_FINGERPRINT` is compared against it) from every
 safety-critical setting Bo is actually approving: greeting, business name,
-whether the AI identifies as automated, `answerMode`, time zone,
-operating/transfer hours (including overnight and day-ownership), transfer
-categories and transfer/backup numbers, notification
+whether the AI identifies as automated, `answerMode`, time zone, operating
+hours (including overnight and day-ownership), notification
 channels/categories/recipients, buyer and seller required questions and
 qualification rules, appointment scheduling, calendar system, CRM
 activation, and automatic lead insertion, the recording/retention policy
 fingerprint (see Data section above), and the FAQ fingerprint itself. The
 recording and FAQ fingerprints are nested inside this one rather than
 re-listing their underlying fields — the same "fingerprint of a
-fingerprint" pattern used throughout.
+fingerprint" pattern used throughout. **No transfer-related setting is
+part of this fingerprint anymore** — `TRANSFER_PHONE_NUMBER`,
+`BACKUP_TRANSFER_PHONE_NUMBER`, `TRANSFER_HOURS_*`/`TRANSFER_DAYS`,
+`TRANSFER_CATEGORIES`, and `TRANSFER_CONFIDENCE_THRESHOLD` have all been
+removed from `config.ts` entirely (see "Transfers" above).
 
 **Changing any one of those changes the fingerprint**, which means a
 previously-approved `READINESS_APPROVED_FINGERPRINT` value from before the
@@ -599,27 +602,28 @@ the fake placeholder" print them in full — that's not real contact info.
 These are known gaps in the current validation, documented honestly rather
 than silently assumed to be handled:
 
-- **Several transfer-related `config.ts` settings are now vestigial,
-  following the no-live-transfer policy reversal above.** `TRANSFER_PHONE_NUMBER`,
-  `BACKUP_TRANSFER_PHONE_NUMBER`, `TRANSFER_HOURS_*`/`TRANSFER_DAYS`, and
-  `TRANSFER_CONFIDENCE_THRESHOLD` are all still validated and folded into
-  the readiness fingerprint, but none of them are read by anything at
-  runtime under the current design — there is no live-transfer target or
-  decision left for them to govern. **`TRANSFER_PHONE_NUMBER` and
-  `TRANSFER_CONFIDENCE_THRESHOLD` are no longer required to be a real,
-  non-placeholder value for staging/production** — that requirement has
-  been removed from the readiness gate, since there is no transfer
-  decision left to gate. `TRANSFER_HOURS_*`/`TRANSFER_DAYS` are unchanged
-  and still validated the same way as before, even though "transfer-eligible
-  hours" no longer governs anything.
-  `ALLOWED_TRANSFER_CATEGORIES`/`TRANSFER_CATEGORIES` is still enforced and
-  still useful, but now labels callback-notification wording, not a
-  transfer trigger — its name and surrounding comments in `config.ts` don't
-  reflect that yet. **`failed_transfer` has been removed from
-  `ALLOWED_URGENT_CATEGORIES`** (see "What counts as urgent" above) — that
-  part of this gap is resolved, not still open. See `ARCHITECTURE.md`'s
-  "Consequences for `config.ts`" section for the remaining items; these
-  still need a deliberate cleanup/renaming decision in a future round.
+- **All transfer-related `config.ts` settings have now been removed
+  entirely, following the no-live-transfer policy reversal above — this
+  gap is resolved, not still open.** Earlier rounds first stopped
+  requiring `TRANSFER_PHONE_NUMBER`/`TRANSFER_CONFIDENCE_THRESHOLD` to be
+  non-placeholder for staging/production and removed `failed_transfer`
+  from `ALLOWED_URGENT_CATEGORIES` (since a live transfer that can no
+  longer happen also can't fail); then removed
+  `TRANSFER_CONFIDENCE_THRESHOLD` entirely, since nothing ever consumed
+  it; and finally removed everything else that was left vestigial —
+  `TRANSFER_PHONE_NUMBER`, `BACKUP_TRANSFER_PHONE_NUMBER`,
+  `TRANSFER_HOURS_*`/`TRANSFER_DAYS`, and
+  `TRANSFER_CATEGORIES`/`ALLOWED_TRANSFER_CATEGORIES` — from `config.ts`,
+  `.env.example`, and the readiness fingerprint, along with the
+  now-unused helper functions that only existed to validate them
+  (`getExactCategorySet`, `getValidatedOptionalPhoneNumber`). Each was
+  deleted outright rather than kept as dead configuration, the same
+  reasoning applied throughout. The one thing this does **not** resolve:
+  the 5-value caller-type/callback-reason vocabulary itself will need to
+  exist again *somewhere* once post-call classification is actually built
+  (Phase 8/9) — as an ElevenLabs Data Collection field description and/or
+  a new `config.ts` allowlist at that point — this round removed its
+  premature enforcement, not the underlying business concept.
 - **Business-hours FAQ check verifies substring presence, not full
   consistency.** The `business_hours` FAQ answer is only required to
   contain the canonical hours string (`config.faq.businessHoursSummary`)
@@ -635,13 +639,6 @@ than silently assumed to be handled:
   or validated against a real, known list of supported providers/systems. A
   typo'd or nonexistent provider name (e.g. `CALENDAR_SYSTEM=Gooogle
   Calendar`) passes startup validation without effect.
-- **No containment check between transfer hours and operating/answerable
-  hours.** Nothing currently enforces that `TRANSFER_HOURS_*` falls within
-  `OPERATING_HOURS_*` (or vice versa) — the two are validated independently
-  of each other. This is moot today, since `ANSWER_MODE` only accepts
-  `"always"` (the AI answers regardless of hours either way), but will need
-  real enforcement once `business_hours_only` is actually implemented and
-  calls stop being answered outside `operatingHours`.
 
 ### Accepted limitations (not config bugs — future application code or operational practice, not more validation)
 
@@ -664,13 +661,11 @@ operational practice outside code entirely — not another config-layer check:
   nothing in this repo actually deletes call data once that period
   elapses — there is no deletion worker or scheduled job yet. This needs to
   be built alongside the database layer (Supabase), not as a config check.
-- **Operating/transfer hours aren't consumed by any call-handling logic
-  yet.** `operatingHours` and `transferHours` are validated (format,
-  direction, day-ownership, and — see above — independently of each
-  other), but nothing in this codebase currently reads them to gate a real
-  call-answering or transfer-eligibility decision, since that call-handling
-  logic doesn't exist yet. (The containment gap noted above only starts to
-  matter once that logic is built.)
+- **Operating hours aren't consumed by any call-handling logic yet.**
+  `operatingHours` is validated (format, direction, day-ownership), but
+  nothing in this codebase currently reads it to gate a real
+  call-answering decision, since that call-handling logic doesn't exist
+  yet.
 - **Format validation is not semantic validation.** Calendar/CRM provider
   names (`CALENDAR_SYSTEM`, `CRM_PROVIDER`) and the business-hours FAQ text
   are validated for presence and, where applicable, an exact required
@@ -691,13 +686,13 @@ operational practice outside code entirely — not another config-layer check:
   operationally, by restricting who has deployment/environment access —
   not by adding more code, since no config-layer check can verify human
   intent.
-- **Transfer and notification destinations are validated for format only.**
-  `TRANSFER_PHONE_NUMBER`, `NOTIFICATION_RECIPIENT_PHONE`, and
-  `NOTIFICATION_RECIPIENT_EMAIL` are checked for correct E.164/email shape,
-  not that the number or address is the *correct* one, or that it's
-  actually reachable. Before going live, manually confirm the real transfer
-  number and notification recipients are correct and reachable — that's a
-  one-time manual check, not something to encode in validation.
+- **Notification destinations are validated for format only.**
+  `NOTIFICATION_RECIPIENT_PHONE` and `NOTIFICATION_RECIPIENT_EMAIL` are
+  checked for correct E.164/email shape, not that the number or address is
+  the *correct* one, or that it's actually reachable. Before going live,
+  manually confirm the real notification recipients are correct and
+  reachable — that's a one-time manual check, not something to encode in
+  validation.
 
 ---
 
