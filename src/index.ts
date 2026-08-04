@@ -2,7 +2,14 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import dotenv from "dotenv";
 import Fastify from "fastify";
-import { getConfigState, getHealthResponse, healthRoutes, initializeConfig } from "./routes/health";
+import {
+  getConfigState,
+  getHealthResponse,
+  getSupabaseState,
+  healthRoutes,
+  initializeConfig,
+  setSupabaseState,
+} from "./routes/health";
 
 const DEFAULT_PORT = 3000;
 const MIN_PORT = 1;
@@ -133,12 +140,45 @@ function parsePort(raw: string | undefined): number {
   return parsed;
 }
 
+type InfraCheckState = { status: "ok" } | { status: "error"; message: string };
+
+// Mirrors initializeConfig()'s try/catch-around-require pattern (see
+// src/routes/health.ts) — a plain require() inside a function body, not a
+// static top-level import, so the fail-closed throw src/lib/supabase.ts
+// performs on a missing/blank credential can actually be caught here,
+// rather than crashing before main() ever runs (which a static top-level
+// import would do). Beyond the credential presence check, this also
+// awaits verifySupabaseConnectivity() (src/lib/supabase.ts) — a real
+// query against the `calls` table — so a revoked key, wrong project, or
+// an anon key mistakenly used in place of the service role key is caught
+// here too, not just "two strings were non-blank."
+async function checkSupabaseReadiness(): Promise<InfraCheckState> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { verifySupabaseConnectivity } = require("./lib/supabase");
+    await verifySupabaseConnectivity();
+    return { status: "ok" };
+  } catch (err) {
+    return { status: "error", message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 async function main(): Promise<void> {
   const isLocalEnvironment = loadLocalEnvFileIfApplicable();
 
   // config.ts must load and validate before anything that depends on it
   // runs.
   const configState = initializeConfig({ exposeDetailedErrors: isLocalEnvironment });
+
+  // Supabase readiness is infrastructure wiring, not pilot business
+  // config — deliberately checked separately from config.ts (same
+  // separation src/index.ts already draws for PORT) rather than folded
+  // into config.ts's own validation. Awaited at startup, not deferred
+  // until a future webhook handler first tries to use it — and recorded
+  // via setSupabaseState() below so /health reflects real connectivity,
+  // not just "the credentials looked like non-blank strings."
+  const supabaseState = await checkSupabaseReadiness();
+  setSupabaseState(supabaseState);
 
   // A deployed (staging/production) or ambiguous environment — anything
   // that isn't confidently local, same fail-closed split classifyEnvironment()
@@ -172,10 +212,17 @@ async function main(): Promise<void> {
   // the previous degraded-mode behavior (see below), since a developer
   // debugging their own machine has no PaaS process monitor to satisfy and
   // benefits from an inspectable /health endpoint instead.
-  if (configState.status === "error" && !isLocalEnvironment) {
-    console.error(
-      `Configuration failed to load in a deployed (or unrecognized, treated as deployed) environment — refusing to start.\n${configState.message}`
-    );
+  if ((configState.status === "error" || supabaseState.status === "error") && !isLocalEnvironment) {
+    if (configState.status === "error") {
+      console.error(
+        `Configuration failed to load in a deployed (or unrecognized, treated as deployed) environment — refusing to start.\n${configState.message}`
+      );
+    }
+    if (supabaseState.status === "error") {
+      console.error(
+        `Supabase credentials failed validation in a deployed (or unrecognized, treated as deployed) environment — refusing to start.\n${supabaseState.message}`
+      );
+    }
     process.exit(1);
   }
 
@@ -195,7 +242,12 @@ async function main(): Promise<void> {
     const state = getConfigState();
     const pathname = request.url.split("?")[0];
     if (state.status === "error" && pathname !== "/health") {
-      const { statusCode, body } = getHealthResponse(state, {
+      // Blocking is still keyed only on config state, unchanged — Supabase
+      // connectivity alone doesn't block other routes. getSupabaseState()
+      // is passed through only so the body this renders (a blocked
+      // request still gets a health-shaped response) stays consistent
+      // with what a direct /health hit would show.
+      const { statusCode, body } = getHealthResponse(state, getSupabaseState(), {
         exposeDetailedErrors: isLocalEnvironment,
       });
       // Must explicitly .send() and return the reply here — merely setting
@@ -224,6 +276,16 @@ async function main(): Promise<void> {
     // reachable makes the failure easy to inspect and iterate on locally.
     server.log.error(
       `Configuration failed to load — starting in a degraded, health-check-only state (local environment only).\n${configState.message}`
+    );
+  }
+  if (supabaseState.status === "error") {
+    // Same reasoning as above — only reachable locally. Nothing in this
+    // codebase yet depends on a working Supabase client (Phase 7 builds
+    // the first thing that does), so this doesn't block /health or force
+    // degraded mode by itself; it's logged so the failure is visible
+    // before Phase 7 code hits it as a confusing runtime error instead.
+    server.log.error(
+      `Supabase credentials failed validation — continuing without a working database client (local environment only).\n${supabaseState.message}`
     );
   }
   // Future application routes that depend on `config` can register here —

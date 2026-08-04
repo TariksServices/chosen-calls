@@ -41,31 +41,71 @@ export function getConfigState(): ConfigState {
   return configState;
 }
 
-// Pure and synchronous, so it's testable with a fabricated ConfigState and
-// no running server or HTTP request required. The HTTP response never
-// includes the raw exception message unless exposeDetailedErrors is true —
-// no internal paths, env var names, approval state, or fingerprint values
-// leak over the network in staging/production. The full message is always
-// logged server-side by the caller (see src/index.ts), regardless of what's
-// returned here.
+// Supabase connectivity — set once by src/index.ts after awaiting
+// verifySupabaseConnectivity() (src/lib/supabase.ts) at startup. "unknown"
+// is the state before that check has ever run; it should never be
+// observable through a live /health request in practice, since src/index.ts
+// awaits the check before the server starts listening — kept as a safe
+// default rather than an unrepresentable state.
+export type SupabaseState = { status: "ok" } | { status: "error"; message: string } | { status: "unknown" };
+
+let supabaseState: SupabaseState = { status: "unknown" };
+
+export function setSupabaseState(state: SupabaseState): void {
+  supabaseState = state;
+}
+
+export function getSupabaseState(): SupabaseState {
+  return supabaseState;
+}
+
+// Pure and synchronous, so it's testable with fabricated states and no
+// running server or HTTP request required. The HTTP response never
+// includes a raw exception message unless exposeDetailedErrors is true —
+// no internal paths, env var names, approval state, fingerprint values, or
+// Supabase error detail leak over the network in staging/production. The
+// full message is always logged server-side by the caller (see
+// src/index.ts), regardless of what's returned here.
+//
+// Overall status/HTTP code is "ok"/200 only when BOTH config and Supabase
+// are ok — this is the actual point of tracking Supabase state here at
+// all: a local/test environment with valid config but an unreachable
+// database must not report itself healthy.
 export function getHealthResponse(
-  state: ConfigState,
+  configState: ConfigState,
+  supabaseState: SupabaseState,
   options: { exposeDetailedErrors: boolean }
 ): { statusCode: number; body: Record<string, unknown> } {
   const timestamp = new Date().toISOString();
-  if (state.status === "ok") {
-    return { statusCode: 200, body: { status: "ok", config: "valid", timestamp } };
+  const overallOk = configState.status === "ok" && supabaseState.status === "ok";
+
+  const body: Record<string, unknown> = {
+    status: overallOk ? "ok" : "error",
+    config: configState.status === "ok" ? "valid" : "invalid",
+    database:
+      supabaseState.status === "ok"
+        ? "reachable"
+        : supabaseState.status === "unknown"
+          ? "unknown"
+          : "unreachable",
+    timestamp,
+  };
+
+  if (!overallOk && options.exposeDetailedErrors) {
+    const messages: string[] = [];
+    if (configState.status === "error") messages.push(configState.message);
+    if (supabaseState.status === "error") messages.push(supabaseState.message);
+    if (messages.length > 0) {
+      body.message = messages.join(" | ");
+    }
   }
-  const body: Record<string, unknown> = { status: "error", config: "invalid", timestamp };
-  if (options.exposeDetailedErrors) {
-    body.message = state.message;
-  }
-  return { statusCode: 503, body };
+
+  return { statusCode: overallOk ? 200 : 503, body };
 }
 
 export async function healthRoutes(app: FastifyInstance): Promise<void> {
   app.get("/health", async (_request, reply) => {
-    const { statusCode, body } = getHealthResponse(configState, {
+    const { statusCode, body } = getHealthResponse(configState, supabaseState, {
       exposeDetailedErrors: detailedErrorsAllowed,
     });
     reply.code(statusCode);
