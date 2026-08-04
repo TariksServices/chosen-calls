@@ -75,16 +75,30 @@ deployed (or unrecognized) environment, startup fails loudly rather than
 silently ignoring or applying it.
 
 If `config.ts` fails to load or validate — missing/invalid `APP_MODE`, a
-staging/production readiness check that hasn't been approved, etc. — the
-server does **not** exit. It logs the full error server-side and stays up
-in a degraded, health-check-only mode: every route except `/health` is
-blocked, and `/health` itself reports the failure (with the full error
-message in local/dev, or a generic `"config":"invalid"` body with no
-internal detail in staging/production) instead of refusing the connection.
-This is deliberate — a container platform's health checks (or a human) can
-observe *why* it's failing instead of just seeing a refused connection —
-but it means a broken configuration will not crash the process by itself;
-something watching `/health` has to act on it.
+staging/production readiness check that hasn't been approved, etc. — what
+happens next depends on the environment:
+
+- **Confidently local** (`APP_MODE`/`NODE_ENV` both explicitly set to a
+  recognized local value): the server does **not** exit. It logs the full
+  error server-side and stays up in a degraded, health-check-only mode —
+  every route except `/health` is blocked, and `/health` reports the
+  failure (full error message included, since local/dev is allowed
+  detailed errors) instead of refusing the connection. This is deliberate:
+  it gives a developer a reachable, inspectable endpoint to debug against
+  without needing to restart the process after every fix attempt.
+- **Deployed or unrecognized** (staging/production, or anything that isn't
+  confidently local — an unset/unfamiliar `APP_MODE`/`NODE_ENV` combination
+  is treated the same as deployed, never guessed as local): the process
+  logs the error to stderr and calls `process.exit(1)` — it never starts
+  listening at all. Typical PaaS platforms (Render, Railway, etc.) default
+  to process/port-level monitoring ("is something listening on `$PORT`"),
+  not a content-aware HTTP health check that reads `/health`'s response
+  body — without an operator explicitly configuring the latter, a process
+  that stayed up serving `503`s would look perfectly healthy to basic
+  uptime monitoring. Exiting is the one failure signal every platform
+  observes by default, at the cost of the diagnosable-`/health` benefit
+  the local case above still gets — the full error is still logged to
+  stderr before exit, just not reachable over HTTP.
 
 Verify it's up:
 

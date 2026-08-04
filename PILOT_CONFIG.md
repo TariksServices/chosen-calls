@@ -631,6 +631,21 @@ than silently assumed to be handled:
   checked. Stray or contradictory hour-like text elsewhere in the same
   answer (e.g. a leftover mention of old hours) would not be caught as long
   as the canonical string is also present somewhere.
+- **The automated-disclosure and business-name checks verify substring
+  presence, not semantic meaning — same root cause as the business-hours
+  check above.** `CALL_GREETING` is required to contain
+  `REQUIRED_AUTOMATED_DISCLOSURE_PHRASE` (when `IDENTIFIES_AS_AUTOMATED` is
+  `"true"`) and `BUSINESS_NAME`, purely as case-insensitive substring
+  matches — the surrounding text isn't parsed for meaning. A greeting like
+  "This is not an automated assistant" contains the phrase "automated
+  assistant" and would satisfy the check despite negating it; the same
+  applies to `BUSINESS_NAME` appearing inside unrelated or contradictory
+  text. Actually distinguishing an affirmed disclosure from a negated or
+  incidental one requires real language understanding, not string
+  containment — that's not something a config-layer validator can do, and
+  isn't attempted here. Accepted the same way the business-hours substring
+  gap is: caught by a human reviewing the actual configured text, not by
+  more validation code.
 - **Calendar and CRM identifiers are informational-only free text.**
   `CALENDAR_SYSTEM` and `CRM_PROVIDER` are read and exposed so a value can
   be pre-configured ahead of Phase 6, but — since

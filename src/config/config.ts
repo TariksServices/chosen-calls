@@ -29,6 +29,21 @@ function getEnvString(name: string, fallback: string): string {
   return value === undefined || value === "" ? fallback : value;
 }
 
+// Rejects blank/whitespace-only values instead of silently accepting them —
+// an empty or all-whitespace business name or greeting would otherwise pass
+// through untouched and only surface as a broken/silent call experience at
+// runtime, not a startup failure. Trims the stored value too, same as the
+// phone/email validators below, so accidental leading/trailing whitespace
+// doesn't linger in spoken text.
+function getValidatedNonEmptyString(name: string, fallback: string): string {
+  const value = getEnvString(name, fallback);
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    throw new Error(`Invalid value for ${name}: must not be blank or whitespace-only.`);
+  }
+  return trimmed;
+}
+
 // Only exact "true" / "false" (case-insensitive, trimmed) are accepted.
 // Anything else fails startup rather than silently coercing to a boolean.
 function getEnvBool(name: string, fallback: boolean): boolean {
@@ -771,6 +786,55 @@ if (leadsAutoEnterCrm && !crmEnabled) {
   );
 }
 
+// Hoisted so the automated-disclosure consistency check below can use them
+// before config.callHandling exists.
+const businessName = getValidatedNonEmptyString("BUSINESS_NAME", "Checkmate Group");
+const callGreeting = getValidatedNonEmptyString(
+  "CALL_GREETING",
+  "Thank you for calling Checkmate Group, this is an automated assistant. How can I help you today?"
+);
+const identifiesAsAutomatedAssistant = getEnvBool("IDENTIFIES_AS_AUTOMATED", true);
+
+// The disclosure boolean and the actual spoken greeting must agree in BOTH
+// directions — otherwise the two could silently contradict each other.
+// Case-insensitive throughout: this is spoken/natural text, not a
+// machine-readable format, so a capitalization difference alone shouldn't
+// fail startup. Same "required substring" shape as the business-hours FAQ
+// check below, just phrase-based instead of hours-based.
+const REQUIRED_AUTOMATED_DISCLOSURE_PHRASE = getValidatedNonEmptyString(
+  "REQUIRED_AUTOMATED_DISCLOSURE_PHRASE",
+  "automated assistant"
+);
+const callGreetingContainsDisclosurePhrase = callGreeting
+  .toLowerCase()
+  .includes(REQUIRED_AUTOMATED_DISCLOSURE_PHRASE.toLowerCase());
+if (identifiesAsAutomatedAssistant && !callGreetingContainsDisclosurePhrase) {
+  throw new Error(
+    `Invalid configuration: IDENTIFIES_AS_AUTOMATED is "true", but CALL_GREETING does not contain the required disclosure phrase ("${REQUIRED_AUTOMATED_DISCLOSURE_PHRASE}", case-insensitive). Update CALL_GREETING to include this phrase, set REQUIRED_AUTOMATED_DISCLOSURE_PHRASE to match the actual wording used, or set IDENTIFIES_AS_AUTOMATED="false" if the greeting genuinely doesn't disclose this.`
+  );
+}
+// The reverse contradiction: the config claims the AI does NOT identify as
+// automated, but the greeting discloses it anyway. A caller would actually
+// hear the disclosure regardless of what the boolean says downstream code
+// might rely on it for — same underlying risk as the true-case check above,
+// just the other direction.
+if (!identifiesAsAutomatedAssistant && callGreetingContainsDisclosurePhrase) {
+  throw new Error(
+    `Invalid configuration: IDENTIFIES_AS_AUTOMATED is "false", but CALL_GREETING contains the disclosure phrase ("${REQUIRED_AUTOMATED_DISCLOSURE_PHRASE}", case-insensitive) anyway — the caller would hear an automation disclosure the config claims doesn't happen. Remove the phrase from CALL_GREETING, or set IDENTIFIES_AS_AUTOMATED="true" if the greeting genuinely does disclose this.`
+  );
+}
+
+// The configured business name must actually appear in what callers hear —
+// otherwise BUSINESS_NAME could drift out of sync with the greeting
+// entirely (e.g. renamed in one place and not the other). Same
+// "required substring, case-insensitive" shape as the disclosure-phrase
+// check above.
+if (!callGreeting.toLowerCase().includes(businessName.toLowerCase())) {
+  throw new Error(
+    `Invalid configuration: CALL_GREETING does not contain BUSINESS_NAME ("${businessName}", case-insensitive). Update CALL_GREETING to mention the business by name, or update BUSINESS_NAME to match the name actually used in the greeting.`
+  );
+}
+
 // Hoisted so the business-hours FAQ consistency check below can use it
 // before config.callHandling.timeZone exists.
 const businessTimeZone = getEnvTimeZone("BUSINESS_TIME_ZONE", "America/New_York");
@@ -813,14 +877,19 @@ if (
 export const config = {
   callHandling: {
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    businessName: getEnvString("BUSINESS_NAME", "Checkmate Group"),
+    businessName,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    greeting: getEnvString(
-      "CALL_GREETING",
-      "Thank you for calling Checkmate Group, this is an automated assistant. How can I help you today?"
-    ),
-    // ⚠️ PLACEHOLDER — CONFIRM WITH BO
-    identifiesAsAutomatedAssistant: getEnvBool("IDENTIFIES_AS_AUTOMATED", true),
+    greeting: callGreeting,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — CALL_GREETING is required (above) to
+    // contain requiredAutomatedDisclosurePhrase below when this is true, and
+    // required NOT to contain it when this is false — the boolean and the
+    // actual spoken words can't silently contradict each other either way.
+    identifiesAsAutomatedAssistant,
+    // ⚠️ PLACEHOLDER — CONFIRM WITH BO — the substring CALL_GREETING is
+    // checked against, case-insensitively, above. Part of the readiness
+    // fingerprint: weakening this to a trivial/easily-satisfied phrase must
+    // invalidate a prior signoff, the same as changing the greeting itself.
+    requiredAutomatedDisclosurePhrase: REQUIRED_AUTOMATED_DISCLOSURE_PHRASE,
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO — governs whether/when calls are
     // answered. Required, no default — see ANSWER_MODES above.
     answerMode,
@@ -1104,6 +1173,7 @@ function computeReadinessFingerprint(): string {
     ["businessName", config.callHandling.businessName],
     ["greeting", config.callHandling.greeting],
     ["identifiesAsAutomatedAssistant", String(config.callHandling.identifiesAsAutomatedAssistant)],
+    ["requiredAutomatedDisclosurePhrase", config.callHandling.requiredAutomatedDisclosurePhrase],
     ["answerMode", config.callHandling.answerMode],
     ["callsRecorded", String(config.callHandling.callsRecorded)],
     ["timeZone", config.callHandling.timeZone],

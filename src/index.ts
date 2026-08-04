@@ -137,10 +137,47 @@ async function main(): Promise<void> {
   const isLocalEnvironment = loadLocalEnvFileIfApplicable();
 
   // config.ts must load and validate before anything that depends on it
-  // runs. A config failure doesn't stop the process outright — see the
-  // request-level guard hook below for why, and for how every route except
-  // /health is actually blocked (not just left to a comment) while invalid.
+  // runs.
   const configState = initializeConfig({ exposeDetailedErrors: isLocalEnvironment });
+
+  // A deployed (staging/production) or ambiguous environment — anything
+  // that isn't confidently local, same fail-closed split classifyEnvironment()
+  // already uses elsewhere in this file — must NOT keep the process alive
+  // in a degraded, health-check-only state when config is invalid.
+  //
+  // Typical PaaS platforms (Render, Railway, etc.) default to process/port-
+  // level monitoring: "is something listening on $PORT" — not a
+  // content-aware HTTP health check that reads the response body/status
+  // code. A platform-level HTTP health check pointed at /health, configured
+  // to treat a non-2xx response as unhealthy, is an opt-in feature an
+  // operator has to set up — without it, a process that stays up and
+  // merely serves 503s from /health looks perfectly healthy to basic
+  // uptime/process monitoring. The failure is real but invisible to the
+  // one thing actually watching.
+  //
+  // Exiting loudly, with a non-zero code, is the one signal guaranteed to
+  // be observed regardless of whether an operator has configured anything
+  // beyond the platform's default "is the process running" check — it
+  // trips a restart loop / crash alert on every platform, configured or
+  // not, the same way any other unhandled startup failure would.
+  //
+  // Trade-off, stated plainly: this gives up the previous design's
+  // benefit — a reachable, diagnosable /health endpoint that explains WHY
+  // the process is down to a human or a content-aware monitor. A operator
+  // with only basic process monitoring now sees "the process keeps
+  // crash-looping," not "the process is up but every request fails,
+  // check GET /health for the reason." The full error is still logged to
+  // stderr before exit, so it's recoverable from platform logs — just not
+  // from an HTTP request. Local/test environments are unaffected and keep
+  // the previous degraded-mode behavior (see below), since a developer
+  // debugging their own machine has no PaaS process monitor to satisfy and
+  // benefits from an inspectable /health endpoint instead.
+  if (configState.status === "error" && !isLocalEnvironment) {
+    console.error(
+      `Configuration failed to load in a deployed (or unrecognized, treated as deployed) environment — refusing to start.\n${configState.message}`
+    );
+    process.exit(1);
+  }
 
   const server = Fastify({ logger: true });
 
@@ -149,7 +186,11 @@ async function main(): Promise<void> {
   // on every request, regardless of what gets registered below (now or in
   // the future). A developer who adds `server.register(someNewRoute)`
   // without ever reading this file still can't bypass it, because nothing
-  // here depends on them noticing a comment.
+  // here depends on them noticing a comment. In practice this guard is only
+  // ever reachable in a confidently-local environment now — a deployed or
+  // ambiguous one with invalid config already exited above — but it stays
+  // enforced unconditionally rather than relying on that exit as the only
+  // line of defense.
   server.addHook("onRequest", async (request, reply) => {
     const state = getConfigState();
     const pathname = request.url.split("?")[0];
@@ -168,21 +209,22 @@ async function main(): Promise<void> {
     }
   });
 
-  // /health is always registered, valid config or not, so a broken
+  // /health is always registered, valid config or not, so a broken local
   // configuration is reachable and diagnosable instead of just refusing the
   // connection. Its response reflects configState directly — see
   // src/routes/health.ts.
   server.register(healthRoutes);
 
   if (configState.status === "error") {
+    // Only reachable when isLocalEnvironment is true — a deployed or
+    // ambiguous environment with invalid config already exited above,
+    // before the server was ever constructed. Deliberately NOT
+    // process.exit()'d here: this is a developer's own machine, there's no
+    // PaaS process monitor to satisfy, and staying up with /health
+    // reachable makes the failure easy to inspect and iterate on locally.
     server.log.error(
-      `Configuration failed to load — starting in a degraded, health-check-only state.\n${configState.message}`
+      `Configuration failed to load — starting in a degraded, health-check-only state (local environment only).\n${configState.message}`
     );
-    // Deliberately NOT process.exit()'d. This process stays up specifically
-    // so /health remains reachable and reports the failure to whatever's
-    // watching (a container platform's health-check/restart policy, an
-    // uptime monitor, a human) — a refused connection alone doesn't explain
-    // WHY the process is down.
   }
   // Future application routes that depend on `config` can register here —
   // the onRequest hook above enforces that none of them can actually handle
