@@ -636,16 +636,45 @@ than silently assumed to be handled:
   check above.** `CALL_GREETING` is required to contain
   `REQUIRED_AUTOMATED_DISCLOSURE_PHRASE` (when `IDENTIFIES_AS_AUTOMATED` is
   `"true"`) and `BUSINESS_NAME`, purely as case-insensitive substring
-  matches — the surrounding text isn't parsed for meaning. A greeting like
-  "This is not an automated assistant" contains the phrase "automated
-  assistant" and would satisfy the check despite negating it; the same
-  applies to `BUSINESS_NAME` appearing inside unrelated or contradictory
-  text. Actually distinguishing an affirmed disclosure from a negated or
-  incidental one requires real language understanding, not string
-  containment — that's not something a config-layer validator can do, and
-  isn't attempted here. Accepted the same way the business-hours substring
-  gap is: caught by a human reviewing the actual configured text, not by
-  more validation code.
+  matches — the surrounding text isn't parsed for meaning. Two distinct
+  gaps, both worth stating explicitly rather than leaving implied:
+  - **True-case negation:** a greeting like "This is not an automated
+    assistant" contains the phrase "automated assistant" and would satisfy
+    the check despite negating it; the same applies to `BUSINESS_NAME`
+    appearing inside unrelated or contradictory text.
+  - **False-case phrase-specificity:** the check for
+    `IDENTIFIES_AS_AUTOMATED="false"` only searches for the one
+    configured `REQUIRED_AUTOMATED_DISCLOSURE_PHRASE` string. A greeting
+    that discloses automation using different wording entirely — "AI
+    assistant," "virtual assistant," "a computer program" — would not
+    contain the configured phrase and so would pass the false-case check
+    even though it does disclose automation, contradicting the boolean
+    just as much as the exact-phrase case would.
+
+  Actually distinguishing an affirmed disclosure from a negated,
+  incidental, or differently-worded one requires real language
+  understanding, not string containment — that's not something a
+  config-layer validator can do, and isn't attempted here. Accepted the
+  same way the business-hours substring gap is: caught by a human
+  reviewing the actual configured text, not by more validation code.
+- **The FAQ approval fingerprint binds our own records, not what the
+  deployed agent actually says.** `FAQ_APPROVED_FINGERPRINT`/
+  `FAQ_FINGERPRINT_APPROVED_BY_BO` prove that `config.ts`'s approved
+  answer text hasn't silently changed since Bo signed off on it — that's
+  a real, meaningful guarantee. What it does **not** prove: that the
+  ElevenLabs agent's actual system prompt contains that exact approved
+  text, quotes it faithfully, or is even the same prompt version that was
+  reviewed. FAQ answers are designed to be "referenced by the prompt"
+  (`ARCHITECTURE.md` §1), but there is no runtime FAQ lookup mechanism and
+  no confirmed way to bind the deployed prompt itself to this fingerprint
+  — whoever writes the ElevenLabs prompt has to manually keep it in sync
+  with the approved text, and nothing in this codebase can detect if they
+  don't. This is the same underlying gap `ARCHITECTURE.md` already flags
+  for Data Collection/Success Evaluation config (§1's CLI-export
+  uncertainty, and the "what lives where" table's drift-detection row),
+  extended to the FAQ prompt content specifically — accepted as requiring
+  manual review of the actual deployed prompt, not something this
+  fingerprint mechanism can close on its own.
 - **Calendar and CRM identifiers are informational-only free text.**
   `CALENDAR_SYSTEM` and `CRM_PROVIDER` are read and exposed so a value can
   be pre-configured ahead of Phase 6, but — since
