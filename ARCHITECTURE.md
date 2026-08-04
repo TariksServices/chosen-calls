@@ -322,12 +322,16 @@ success/failure/unknown criteria with a rationale). Proposed configuration:
   configured, not assumed precise here.
 
 **Our backend never trusts the extracted string blindly** — same posture
-as every other allowlist in this codebase. `caller_category` and
-`callback_reason` are each independently validated against their fixed
-`config.ts` allowlists; anything outside the expected value (including a
-missing or malformed extraction) is treated as `unclear`/lowest-trust, the
-same fail-closed default this file uses everywhere else, never a silent
-best-guess.
+as every other allowlist in this codebase. `caller_category` has exactly
+this today: `config.ts`'s `ALLOWED_CALLER_CATEGORIES`, already enforced.
+**`callback_reason` does not yet** — its 5-value allowlist was removed
+from `config.ts` entirely (see "Consequences for `config.ts`" below) and
+is, as stated above, a proposal for where Phase 8/9 needs to reintroduce
+it, not a description of a check that exists in code today. Once built,
+the intended posture is the same for both: anything outside the expected
+value (including a missing or malformed extraction) treated as
+`unclear`/lowest-trust, the same fail-closed default this file uses
+everywhere else, never a silent best-guess.
 
 **Urgency and notification.** Once classification and answers are
 extracted and validated, our backend applies `config.ts`'s existing
@@ -555,7 +559,7 @@ not assumed equivalent across providers.
 | System prompt, voice, LLM settings | ✅ (via CLI, version-controlled) | — |
 | FAQ answer text/approval | Referenced by prompt | ✅ `config.ts` remains the source of truth |
 | Recording/retention configuration | `platform_settings.privacy` | ✅ verified per-call via the Twilio personalization webhook; abort-via-conversation-config on mismatch, not a true connection refusal (§5, accepted trade-off) |
-| Caller classification / callback reason / qualification answers | ✅ **Data Collection + Success Evaluation**, run by ElevenLabs against the finalized transcript (§4) — ⚠️ dashboard-configured only, not confirmed CLI-versioned (§1) | ✅ independently validated against `config.ts`'s fixed allowlists; anything unexpected treated as `unclear`, never trusted blindly |
+| Caller classification / callback reason / qualification answers | ✅ **Data Collection + Success Evaluation**, run by ElevenLabs against the finalized transcript (§4) — ⚠️ dashboard-configured only, not confirmed CLI-versioned (§1) | ⚠️ `caller_category` validated today against `config.ts`'s `ALLOWED_CALLER_CATEGORIES`; `callback_reason`'s allowlist was removed with the transfer cleanup and does **not** exist in code yet — proposed for Phase 8/9 (§4), same fail-closed posture intended once built |
 | Live call transfer | **Removed from this design entirely** | **Removed from this design entirely** — every category ends in the same take-a-message fallback (§4) |
 | Notifications (SMS/email to Bo) | — | ✅ transactional outbox: intent persisted transactionally (post-call webhook processing), a separate worker sends and records delivery status, retried with a stable provider idempotency key |
 | Recording/transcript/summary storage | ElevenLabs generates it | ✅ received via post-call webhook, stored per `config.data` retention settings |
