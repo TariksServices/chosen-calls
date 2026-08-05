@@ -1,4 +1,10 @@
 import type { FastifyInstance } from "fastify";
+// Type-only import — erased entirely at compile time, so this never
+// triggers src/lib/supabase.ts's module-level code (and its fail-closed
+// throw on a missing credential) just by importing this file. The actual
+// runtime access goes through a dynamic require() inside the route
+// handler below, same reasoning as initializeConfig()'s require() pattern.
+import type { SupabaseConnectivityState } from "../lib/supabase";
 
 export type ConfigState = { status: "ok" } | { status: "error"; message: string };
 
@@ -41,23 +47,13 @@ export function getConfigState(): ConfigState {
   return configState;
 }
 
-// Supabase connectivity — set once by src/index.ts after awaiting
-// verifySupabaseConnectivity() (src/lib/supabase.ts) at startup. "unknown"
-// is the state before that check has ever run; it should never be
-// observable through a live /health request in practice, since src/index.ts
-// awaits the check before the server starts listening — kept as a safe
-// default rather than an unrepresentable state.
-export type SupabaseState = { status: "ok" } | { status: "error"; message: string } | { status: "unknown" };
-
-let supabaseState: SupabaseState = { status: "unknown" };
-
-export function setSupabaseState(state: SupabaseState): void {
-  supabaseState = state;
-}
-
-export function getSupabaseState(): SupabaseState {
-  return supabaseState;
-}
+// No module-level Supabase state cache here anymore — the cache (short
+// TTL, re-probed on expiry) lives in src/lib/supabase.ts itself
+// (getSupabaseConnectivityState()), and the /health route handler below
+// calls it fresh on every request. This file only defines the pure
+// response-building function and a fallback state shape for when that
+// module can't even be loaded (see healthRoutes below).
+type SupabaseState = SupabaseConnectivityState | { status: "unknown" };
 
 // Pure and synchronous, so it's testable with fabricated states and no
 // running server or HTTP request required. The HTTP response never
@@ -70,7 +66,10 @@ export function getSupabaseState(): SupabaseState {
 // Overall status/HTTP code is "ok"/200 only when BOTH config and Supabase
 // are ok — this is the actual point of tracking Supabase state here at
 // all: a local/test environment with valid config but an unreachable
-// database must not report itself healthy.
+// database must not report itself healthy. Supabase state passed in here
+// is re-probed per-request by the caller (a short-TTL cache, not
+// startup-time-only), so this reflects CURRENT reachability within a
+// bounded staleness window, not a snapshot from whenever the process booted.
 export function getHealthResponse(
   configState: ConfigState,
   supabaseState: SupabaseState,
@@ -105,6 +104,24 @@ export function getHealthResponse(
 
 export async function healthRoutes(app: FastifyInstance): Promise<void> {
   app.get("/health", async (_request, reply) => {
+    // Dynamic require() inside the handler, not a static top-level import
+    // (see the type-only import note above) — re-run on every request, so
+    // this reflects current Supabase state rather than a value cached once
+    // at server startup. Cheap in practice: getSupabaseConnectivityState()
+    // has its own short-TTL cache, so most calls here don't trigger a
+    // fresh database query, only whichever request happens to land after
+    // the cache expires.
+    let supabaseState: SupabaseState;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { getSupabaseConnectivityState } = require("../lib/supabase");
+      supabaseState = await getSupabaseConnectivityState();
+    } catch (err) {
+      // Only reachable if requiring the module itself threw — a missing
+      // or blank Supabase credential.
+      supabaseState = { status: "error", message: err instanceof Error ? err.message : String(err) };
+    }
+
     const { statusCode, body } = getHealthResponse(configState, supabaseState, {
       exposeDetailedErrors: detailedErrorsAllowed,
     });

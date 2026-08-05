@@ -22,6 +22,9 @@
     "url": "https://github.com/TariksServices/checkmate-ai-receptionist/issues"
   },
   "homepage": "https://github.com/TariksServices/checkmate-ai-receptionist#readme",
+  "engines": {
+    "node": ">=22"
+  },
   "dependencies": {
     "@supabase/supabase-js": "^2.112.0",
     "dotenv": "^17.4.2",

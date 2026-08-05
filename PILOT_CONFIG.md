@@ -736,7 +736,34 @@ operational practice outside code entirely — not another config-layer check:
   the *correct* one, or that it's actually reachable. Before going live,
   manually confirm the real notification recipients are correct and
   reachable — that's a one-time manual check, not something to encode in
-  validation.
+  validation. **The same limitation applies to phone number columns in the
+  Supabase schema** (`calls.caller_phone`/`called_phone`, `callers.phone`,
+  `notifications.recipient` — see
+  `supabase/migrations/20260805000000_initial_schema.sql`): stored as free
+  text, not normalized or format-validated at the database level. Not a
+  new gap, the same one, just extended to a second layer that stores
+  phone numbers.
+- **The Supabase connectivity check verifies table existence and
+  reachability, not full schema/constraint correctness.**
+  `verifySupabaseConnectivity()` (`src/lib/supabase.ts`) confirms each of
+  the five expected tables can actually be queried, but doesn't verify
+  every column, type, or CHECK constraint in
+  `supabase/migrations/20260805000000_initial_schema.sql` actually matches
+  what's deployed — a table that exists but is missing a column, or has a
+  constraint that's drifted from the migration, would still pass this
+  check. A reasonable bar for a pilot: closing this fully would mean
+  building real schema-introspection logic, not extending a lightweight
+  connectivity probe.
+- **The Supabase connectivity check verifies read access, not write
+  access.** The same reason it's cheap (`select(<primary key
+  column>).limit(1)`, not a write) is why it can't confirm the
+  service_role key can actually `INSERT`/`UPDATE` — verifying write access
+  cheaply, without performing a real write with real side effects, isn't
+  possible. This will be exercised for real once Phase 7 builds the atomic
+  webhook-processing function the migration's "Phase 7 note" already flags
+  as required — that function needs write access to succeed at all, so a
+  write-permission problem surfaces there, not silently at startup or
+  every `/health` check.
 
 ---
 

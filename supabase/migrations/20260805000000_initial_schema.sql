@@ -104,10 +104,16 @@ create table calls (
     check (end_time is null or end_time >= start_time),
   constraint calls_duration_non_negative
     check (duration_seconds is null or duration_seconds >= 0),
+  -- Tolerance, not exact equality — a provider (ElevenLabs, Twilio) can
+  -- round or measure call duration slightly differently than a raw
+  -- timestamp subtraction on our side would, and a legitimate call record
+  -- shouldn't fail this constraint over a 1-second rounding difference.
+  -- 2 seconds is a deliberately small allowance for exactly that, not a
+  -- loophole — anything larger than genuine rounding drift still fails.
   constraint calls_duration_matches_start_end
     check (
       end_time is null or duration_seconds is null
-      or duration_seconds = round(extract(epoch from (end_time - start_time)))::integer
+      or abs(duration_seconds - extract(epoch from (end_time - start_time))) <= 2
     )
 );
 
