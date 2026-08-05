@@ -808,6 +808,27 @@ than silently assumed to be handled:
   eventually need to reach into external storage for recordings, which
   isn't represented in this schema at all yet (`recording_url` is just a
   text column). None of that is decided, so nothing is built.
+- **Re-enabling a disabled notification channel does not restore the
+  notifications it cancelled.** The
+  `businesses_invalidate_stale_pending_notifications` trigger
+  (`supabase/migrations/20260805160000_invalidate_stale_pending_notifications.sql`)
+  permanently cancels (`delivery_status = 'failed'`) any pending
+  notification whose channel gets disabled — deliberately, not as an
+  oversight. An earlier version of that migration auto-resurrected those
+  rows when the channel was later re-enabled, on the assumption that
+  disabling is often temporary ("pause SMS for a while"). That assumption
+  had no age awareness: a channel can stay disabled for months, and
+  `notifications_recipient_check` (the sibling migration one before it)
+  already blocks a notification from ever being *queued* while its
+  channel is off — so every cancelled row was necessarily queued
+  *before* the disable, not "during a pause." Resurrecting it on
+  re-enable, with no cutoff, meant silently sending arbitrarily stale
+  "you have a new buyer/seller lead" information as if it had just
+  happened. Removed rather than shipped with an invented threshold, since
+  no requirement anywhere in this project defines what "too stale to
+  resurrect" means. If restoring cancelled notifications is ever wanted,
+  it needs a real decision — a confirmed staleness cutoff, an explicit
+  operator-approval step, or both — not a guess baked into a trigger.
 
 ### Accepted limitations (not config bugs — future application code or operational practice, not more validation)
 
