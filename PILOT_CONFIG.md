@@ -722,92 +722,95 @@ than silently assumed to be handled:
   or validated against a real, known list of supported providers/systems. A
   typo'd or nonexistent provider name (e.g. `CALENDAR_SYSTEM=Gooogle
   Calendar`) passes startup validation without effect.
-- **`webhook_events.raw_payload` retains the complete, unprocessed webhook
-  body regardless of a business's storage preferences.**
-  `webhook_events.raw_payload` (`supabase/migrations/20260805000000_initial_schema.sql`,
-  `jsonb not null` — "The full webhook body, for audit/replay/debugging") is
-  written for every inbound ElevenLabs webhook and is not filtered by
-  `store_transcripts`/`store_recordings`/`store_summaries` in any way — no
-  redaction/processing code exists anywhere in `src/` yet. The
-  `calls_storage_preference_check` trigger
-  (`supabase/migrations/20260805130000_calls_storage_preference_check.sql`)
-  only guards `calls.transcript`/`recording_url`/`summary`; it does **not**
-  close this gap. A business with all three storage settings disabled could
-  still have transcript/recording/summary-shaped content sitting in
-  `webhook_events.raw_payload` the moment Phase 7's webhook handler starts
-  writing there. This needs Phase 7 to either redact per-business before
-  insert or enforce a retention/purge policy on this table specifically —
-  not something a schema-level constraint alone can do generically against
-  arbitrary JSON.
-- **Disabling a storage setting on an existing business does not
-  retroactively purge or redact already-stored `calls` data.** The
-  `calls_storage_preference_check` trigger
-  (`supabase/migrations/20260805130000_calls_storage_preference_check.sql`)
-  only guards writes going forward — flipping
-  `store_transcripts`/`store_recordings`/`store_summaries` from `true` to
-  `false` on a business that already has rows with non-null
-  `transcript`/`recording_url`/`summary` leaves those existing rows
-  completely untouched; the trigger has no reason to fire again on a row
-  nobody is writing to. This is a deliberate scope limit, not an oversight:
-  automatically deleting or redacting existing data the moment a settings
-  row changes carries real data-loss risk if done casually (a mis-click on
-  a settings toggle shouldn't silently destroy real call history). Closing
-  this needs a genuine retention/purge worker — the same future phase
-  already responsible for enforcing `data_retention_days` (see the "Data"
-  section above) is the natural place for a deliberate, reviewable
-  purge/redaction pass to live, not a trigger reacting to a settings
-  change in the moment.
-- **`businesses.phone_number` has no change history.** The
-  `calls_called_phone_check` trigger
-  (`supabase/migrations/20260805140000_calls_called_phone_check.sql`) only
-  validates a `calls` row against the business's *current* `phone_number`
-  at the moment that row is inserted or its `called_phone` is updated — it
-  never re-validates existing rows when `businesses.phone_number` itself
-  changes later, and `phone_number` has no immutability trigger the way
-  `business_id` does. In practice: if a business's number were ever
-  reassigned (porting to a new carrier, replacing a Twilio number), every
-  call that came in under the old number stays in `calls` with that old
-  `called_phone` value — correctly reflecting what actually happened at
-  call time — but there's currently no way to query "which business did
-  this call belong to, given the number in use at the time" versus "which
-  business currently owns this exact number," since only the single
-  current value is stored, not a history. The same gap cuts the other way
-  too: Phase 7's reconciliation worker (not built yet) is expected to
-  retry/recover calls after a delay — if that delay spans a legitimate
-  number change, a genuinely valid call that came in on the *former*
-  number would be rejected by this trigger on (re)insert, since by then
-  `businesses.phone_number` reflects the new number, not the one that was
-  current when the call actually happened. Deliberately not solved now: it
-  depends on a requirement that doesn't exist yet — whether a business's
-  phone number can ever legitimately change post-provisioning at all
-  (nothing in `CLAUDE.md`, `ARCHITECTURE.md`, or this project's
-  decisions-still-open list addresses that) — and Phase 7's reconciliation
-  worker, the other half of this specific scenario, doesn't exist yet
-  either. Building change-history tracking (e.g. a separate history table,
-  or making `phone_number` append-only) before that requirement is
-  actually confirmed would be guessing at a shape nobody has asked for yet.
-- **`data_retention_days` is validated and fingerprinted but has no
-  enforcement — nothing ever deletes or expires anything.** `config.ts`
-  requires a sane whole-number value (1–3650 days, see the "Data" section
-  above) and binds it into `computedRecordingPolicyFingerprint`, so a
-  wrong or unreviewed retention value is caught at startup — but that's
-  the entire extent of what exists today. There is no scheduled job, no
-  `pg_cron` entry, no application worker, and no manual runbook that
-  actually deletes or expires anything once it's older than
-  `data_retention_days` — not `calls`, not `callers`, not `leads`, not
-  `notifications`, not `webhook_events.raw_payload`. Every row this
-  project writes stays indefinitely regardless of what the approved
-  retention policy says, for every business. Deliberately not built now:
-  a real implementation means deciding a scheduling mechanism
-  (`pg_cron` vs. an external worker — the exact kind of build-vs-buy call
-  this project's own rules require asking about, not deciding
-  unilaterally), exact per-table deletion/cascade semantics (does
-  `calls` age off `start_time` or `created_at`; do `callers` profiles
-  share the same clock as the `calls` that reference them, or their own;
-  does `webhook_events` purge on the same schedule), and how it would
-  eventually need to reach into external storage for recordings, which
-  isn't represented in this schema at all yet (`recording_url` is just a
-  text column). None of that is decided, so nothing is built.
+- **RESOLVED — `webhook_events.raw_payload` no longer bypasses storage
+  preferences.** Previously flagged here: `raw_payload` (jsonb, full
+  unprocessed webhook body) was written unconditionally regardless of a
+  business's `store_transcripts`/`store_recordings`/`store_summaries`.
+  `redact_disabled_webhook_content`
+  (`supabase/migrations/20260805172000_webhook_payload_redaction.sql`), a
+  `BEFORE INSERT OR UPDATE OF raw_payload` trigger, now strips the
+  transcript/summary/audio paths out of the payload before it's ever
+  persisted, for whichever of the three flags are disabled — independent
+  of `calls_storage_preference_check`, not relying on it alone. **Caveat
+  that remains real, not resolved by this**: the exact JSON paths targeted
+  (`data.transcript`, `data.analysis.transcript_summary`, `full_audio`) are
+  transcribed from `ARCHITECTURE.md` §5a's *documented* description of
+  ElevenLabs' webhook shape — no real payload has ever been captured in
+  this project (Phase 7's webhook handler doesn't exist yet), so this is a
+  best-effort mapping, not a verified one; revisit against a real captured
+  payload once Phase 7 exists. Also still open: there is no per-business
+  "don't store caller PII" setting anywhere in this schema, so PII that
+  might appear elsewhere in the payload (e.g. inside
+  `conversation_initiation_client_data`) isn't addressed by this trigger —
+  there's no business setting to condition redaction on for that content.
+- **RESOLVED — disabling a storage setting can now purge already-stored
+  data, deliberately and auditably, not automatically.**
+  `purge_disabled_storage_for_business(business_id, dry_run)`
+  (`supabase/migrations/20260805171000_storage_preference_purge_workflow.sql`)
+  closes the gap previously flagged here: `calls_storage_preference_check`
+  only ever guarded new writes, leaving already-stored
+  `transcript`/`recording_url`/`summary` untouched when a flag flipped from
+  `true` to `false`. This is intentionally **not** wired to the settings
+  `UPDATE` itself — an ordinary settings change must never silently delete
+  real call history — it's a separate function an operator calls
+  deliberately (`dry_run = true` to preview row counts first), transactional
+  by construction (one function call is one transaction), and every
+  non-zero purge is logged to `data_purge_audit_log`. Execution is
+  restricted to `service_role`. **What's still open**: this is a function
+  to be called, not a UI or an automated trigger tied to anything — no
+  admin surface calls it yet, so it requires a direct `service_role`
+  invocation today.
+- **RESOLVED — `businesses.phone_number` now has real change history, and
+  `calls_called_phone_check` validates against it.**
+  `business_phone_number_history`
+  (`supabase/migrations/20260805140000_calls_called_phone_check.sql`, one
+  row per assignment period, kept in sync automatically by
+  `sync_business_phone_number_history` whenever `businesses.phone_number`
+  changes) replaces "does `called_phone` match the current number" with
+  "did this business own `called_phone` at `calls.start_time`," closing
+  both directions of the gap previously flagged here: a historical call
+  under a former number no longer fails retroactively after a
+  reassignment, and a delayed webhook/reconciliation for the former number
+  arriving after the reassignment now validates correctly against the
+  historical assignment instead of the current one. An `EXCLUDE USING
+  GIST` constraint (`phone_number WITH =`, range overlap `WITH &&`, via
+  `btree_gist`) prevents the same number from being assigned to two
+  businesses — or the same business twice — over an overlapping period.
+  The underlying product question this was originally deferred on (can a
+  business's number ever legitimately change post-provisioning?) is now
+  moot for the schema's sake — it's correctly supported either way — but
+  is still genuinely unconfirmed as an operational fact; nothing here
+  claims Bo's number will or won't ever change, only that the schema no
+  longer breaks if it does.
+- **RESOLVED — `data_retention_days` is now enforced by a real,
+  tenant-scoped scheduled purge.** `purge_expired_data`
+  (`supabase/migrations/20260805173000_retention_enforcement.sql`),
+  scheduled via `pg_cron` daily at 03:00 UTC, loops every business using
+  that business's own `data_retention_days`, and deletes `calls` rows
+  older than it by `start_time` (chosen over `created_at` — retention
+  counts from when the call happened, not when the row was written; see
+  that migration's comment) and `webhook_events` rows older than it by
+  `received_at`. `leads`/`notifications` are not purged separately — their
+  existing `ON DELETE CASCADE` composite FKs to `calls` remove them
+  automatically, preserving referential integrity by construction, not by
+  remembering to purge three tables in the right order. Every non-zero
+  purge is logged to `data_purge_audit_log`. `pg_cron` was chosen over an
+  external worker specifically because it needs zero new infrastructure
+  this project doesn't already have — noted as the resolution to the
+  previously-open "pg_cron vs. external worker" build-vs-buy question.
+  **What's still open, deliberately**: `callers` is **not** purged by this
+  function. The table has no last-contact timestamp (`created_at` is set
+  once at first contact and never bumped on repeat calls), so purging by
+  age would delete an actively relevant caller's entire profile just
+  because their first-ever call happened to be old — a real correctness
+  bug, not a conservative default. Correctly expiring `callers` needs a
+  last-contact column that Phase 7's (not yet built) caller-upsert logic
+  would have to actually maintain; adding the column now with nothing
+  keeping it correct would be worse than the current gap. Also open:
+  recordings that eventually live in external storage (not yet
+  represented in this schema — `recording_url` is just a text column)
+  aren't reachable by a Postgres-only purge job; that needs its own
+  handling once external storage is actually wired up.
 - **Re-enabling a disabled notification channel does not restore the
   notifications it cancelled.** The
   `businesses_invalidate_stale_pending_notifications` trigger
