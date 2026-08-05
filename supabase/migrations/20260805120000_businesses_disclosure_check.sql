@@ -24,10 +24,23 @@
 -- until Phase 16 wires it up as such — see PILOT_CONFIG.md's "Known
 -- limitation: businesses table validation is intentionally partial" note
 -- for the full list of what's deferred and why.
+--
+-- The trim(...) <> '' clause is not defensive filler: required_automated_
+-- disclosure_phrase is NOT NULL (so NULL was never actually reachable
+-- here), but an empty or whitespace-only value is — and Postgres's
+-- position(substring in string) returns 1 (found) for an empty substring
+-- against ANY string, including an empty one. Without this clause, setting
+-- required_automated_disclosure_phrase to '' would make the substring
+-- check pass unconditionally regardless of what greeting actually says —
+-- silently defeating the entire constraint, not failing loudly the way an
+-- accidentally-blank required field should.
 
 alter table businesses
   add constraint businesses_disclosure_phrase_in_greeting
   check (
     not identifies_as_automated_assistant
-    or position(lower(required_automated_disclosure_phrase) in lower(greeting)) > 0
+    or (
+      trim(required_automated_disclosure_phrase) <> ''
+      and position(lower(required_automated_disclosure_phrase) in lower(greeting)) > 0
+    )
   );

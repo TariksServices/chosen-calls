@@ -739,6 +739,24 @@ than silently assumed to be handled:
   insert or enforce a retention/purge policy on this table specifically —
   not something a schema-level constraint alone can do generically against
   arbitrary JSON.
+- **Disabling a storage setting on an existing business does not
+  retroactively purge or redact already-stored `calls` data.** The
+  `calls_storage_preference_check` trigger
+  (`supabase/migrations/20260805130000_calls_storage_preference_check.sql`)
+  only guards writes going forward — flipping
+  `store_transcripts`/`store_recordings`/`store_summaries` from `true` to
+  `false` on a business that already has rows with non-null
+  `transcript`/`recording_url`/`summary` leaves those existing rows
+  completely untouched; the trigger has no reason to fire again on a row
+  nobody is writing to. This is a deliberate scope limit, not an oversight:
+  automatically deleting or redacting existing data the moment a settings
+  row changes carries real data-loss risk if done casually (a mis-click on
+  a settings toggle shouldn't silently destroy real call history). Closing
+  this needs a genuine retention/purge worker — the same future phase
+  already responsible for enforcing `data_retention_days` (see the "Data"
+  section above) is the natural place for a deliberate, reviewable
+  purge/redaction pass to live, not a trigger reacting to a settings
+  change in the moment.
 
 ### Accepted limitations (not config bugs — future application code or operational practice, not more validation)
 
