@@ -283,6 +283,52 @@ export type BusinessMembersInsert = Omit<BusinessMembersRow, "role" | "created_a
   Partial<Pick<BusinessMembersRow, "role" | "created_at">>;
 export type BusinessMembersUpdate = Partial<BusinessMembersInsert>;
 
+// One row per phone-number assignment period — see the rewritten
+// calls_called_phone_check migration (20260805140000). effective_until is
+// null for the currently-active assignment.
+export type BusinessPhoneNumberHistoryRow = {
+  assignment_id: string;
+  business_id: string;
+  phone_number: string;
+  effective_from: string;
+  effective_until: string | null;
+  created_at: string;
+};
+// assignment_id/effective_from/effective_until/created_at all have
+// database defaults or are legitimately settable-null — only
+// business_id/phone_number are required here. In practice this table is
+// only ever written by sync_business_phone_number_history (a trigger on
+// businesses), never directly by application code, but the type exists
+// for the same reason every other table's does: kept in sync with the
+// migrations regardless of which path actually writes to it today.
+export type BusinessPhoneNumberHistoryInsert = Omit<
+  BusinessPhoneNumberHistoryRow,
+  "assignment_id" | "effective_from" | "effective_until" | "created_at"
+> &
+  Partial<
+    Pick<
+      BusinessPhoneNumberHistoryRow,
+      "assignment_id" | "effective_from" | "effective_until" | "created_at"
+    >
+  >;
+export type BusinessPhoneNumberHistoryUpdate = Partial<BusinessPhoneNumberHistoryInsert>;
+
+// One row per deliberate data-purge action — see
+// data_purge_audit_log (20260805170000).
+export type DataPurgeAuditLogRow = {
+  audit_id: string;
+  business_id: string;
+  purge_type: "storage_preference_redaction" | "retention_expiry";
+  table_name: string;
+  rows_affected: number;
+  criteria_description: string;
+  performed_by: string;
+  performed_at: string;
+};
+export type DataPurgeAuditLogInsert = Omit<DataPurgeAuditLogRow, "audit_id" | "performed_at"> &
+  Partial<Pick<DataPurgeAuditLogRow, "audit_id" | "performed_at">>;
+export type DataPurgeAuditLogUpdate = Partial<DataPurgeAuditLogInsert>;
+
 // Matches the shape @supabase/supabase-js expects from `supabase gen types
 // typescript`, so createClient<Database>() gives real `.from("calls")`
 // autocomplete and type-checking without needing a live project to
@@ -309,6 +355,12 @@ export interface Database {
         Update: BusinessMembersUpdate;
         Relationships: [];
       };
+      business_phone_number_history: {
+        Row: BusinessPhoneNumberHistoryRow;
+        Insert: BusinessPhoneNumberHistoryInsert;
+        Update: BusinessPhoneNumberHistoryUpdate;
+        Relationships: [];
+      };
       calls: { Row: CallsRow; Insert: CallsInsert; Update: CallsUpdate; Relationships: [] };
       callers: { Row: CallersRow; Insert: CallersInsert; Update: CallersUpdate; Relationships: [] };
       leads: { Row: LeadsRow; Insert: LeadsInsert; Update: LeadsUpdate; Relationships: [] };
@@ -322,6 +374,12 @@ export interface Database {
         Row: WebhookEventsRow;
         Insert: WebhookEventsInsert;
         Update: WebhookEventsUpdate;
+        Relationships: [];
+      };
+      data_purge_audit_log: {
+        Row: DataPurgeAuditLogRow;
+        Insert: DataPurgeAuditLogInsert;
+        Update: DataPurgeAuditLogUpdate;
         Relationships: [];
       };
     };
@@ -429,11 +487,13 @@ const CONNECTIVITY_CHECK_TIMEOUT_MS = 5000;
 const EXPECTED_TABLES = [
   { table: "businesses", existenceCheckColumn: "business_id" },
   { table: "business_members", existenceCheckColumn: "business_id" },
+  { table: "business_phone_number_history", existenceCheckColumn: "business_id" },
   { table: "calls", existenceCheckColumn: "business_id" },
   { table: "callers", existenceCheckColumn: "business_id" },
   { table: "leads", existenceCheckColumn: "business_id" },
   { table: "notifications", existenceCheckColumn: "business_id" },
   { table: "webhook_events", existenceCheckColumn: "business_id" },
+  { table: "data_purge_audit_log", existenceCheckColumn: "business_id" },
 ] as const;
 
 // select(<existence-check column>).limit(1) instead of select("*") or an
