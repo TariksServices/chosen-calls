@@ -69,11 +69,13 @@ export interface CallsRow {
   summary: string | null;
   created_at: string;
 }
-export type CallsInsert = Omit<
-  CallsRow,
-  "call_id" | "business_id" | "call_outcome" | "review_status" | "created_at"
-> &
-  Partial<Pick<CallsRow, "call_id" | "business_id" | "call_outcome" | "review_status" | "created_at">>;
+// business_id is deliberately required here, not optional — the migration
+// gives it no database default (see the multi-tenant foundation
+// migration's fix removing the earlier Bo-business default), so omitting
+// it must be a TypeScript compile error, not something that silently
+// falls through to a runtime NOT NULL violation.
+export type CallsInsert = Omit<CallsRow, "call_id" | "call_outcome" | "review_status" | "created_at"> &
+  Partial<Pick<CallsRow, "call_id" | "call_outcome" | "review_status" | "created_at">>;
 export type CallsUpdate = Partial<CallsInsert>;
 
 // Primary key is (business_id, phone), not phone alone — the same phone
@@ -89,8 +91,8 @@ export interface CallersRow {
   existing_or_new: ExistingOrNew | null;
   created_at: string;
 }
-export type CallersInsert = Omit<CallersRow, "business_id" | "created_at"> &
-  Partial<Pick<CallersRow, "business_id" | "created_at">>;
+// business_id required — see the comment on CallsInsert above.
+export type CallersInsert = Omit<CallersRow, "created_at"> & Partial<Pick<CallersRow, "created_at">>;
 export type CallersUpdate = Partial<CallersInsert>;
 
 export interface LeadsRow {
@@ -109,8 +111,13 @@ export interface LeadsRow {
   follow_up_action: string | null;
   created_at: string;
 }
-export type LeadsInsert = Omit<LeadsRow, "lead_id" | "business_id" | "created_at"> &
-  Partial<Pick<LeadsRow, "lead_id" | "business_id" | "created_at">>;
+// business_id required — see the comment on CallsInsert above. Also must
+// match the referenced call's business_id at the database level (the
+// composite foreign key added in the multi-tenant foundation migration) —
+// this type only enforces presence, not that agreement; the database is
+// the actual source of truth for that invariant.
+export type LeadsInsert = Omit<LeadsRow, "lead_id" | "created_at"> &
+  Partial<Pick<LeadsRow, "lead_id" | "created_at">>;
 export type LeadsUpdate = Partial<LeadsInsert>;
 
 export interface NotificationsRow {
@@ -124,13 +131,14 @@ export interface NotificationsRow {
   failure_reason: string | null;
   created_at: string;
 }
+// business_id required — see the comment on CallsInsert above, and the
+// same composite-foreign-key caveat as LeadsInsert (must match the
+// referenced call's business_id; enforced by the database, not this type).
 export type NotificationsInsert = Omit<
   NotificationsRow,
-  "notification_id" | "business_id" | "delivery_status" | "created_at"
+  "notification_id" | "delivery_status" | "created_at"
 > &
-  Partial<
-    Pick<NotificationsRow, "notification_id" | "business_id" | "delivery_status" | "created_at">
-  >;
+  Partial<Pick<NotificationsRow, "notification_id" | "delivery_status" | "created_at">>;
 export type NotificationsUpdate = Partial<NotificationsInsert>;
 
 export interface WebhookEventsRow {
@@ -143,13 +151,12 @@ export interface WebhookEventsRow {
   raw_payload: unknown;
   processing_status: WebhookProcessingStatus;
 }
+// business_id required — see the comment on CallsInsert above.
 export type WebhookEventsInsert = Omit<
   WebhookEventsRow,
-  "webhook_event_id" | "business_id" | "received_at" | "processing_status"
+  "webhook_event_id" | "received_at" | "processing_status"
 > &
-  Partial<
-    Pick<WebhookEventsRow, "webhook_event_id" | "business_id" | "received_at" | "processing_status">
-  >;
+  Partial<Pick<WebhookEventsRow, "webhook_event_id" | "received_at" | "processing_status">>;
 export type WebhookEventsUpdate = Partial<WebhookEventsInsert>;
 
 // One row per client business — see the multi-tenant foundation migration.
@@ -160,6 +167,11 @@ export type WebhookEventsUpdate = Partial<WebhookEventsInsert>;
 export interface BusinessesRow {
   business_id: string;
   name: string;
+  // ElevenLabs provisioning — nullable, still entirely manual (see
+  // CLAUDE.md). See the migration's comment on businesses.agent_id/
+  // phone_number for what these are for.
+  agent_id: string | null;
+  phone_number: string | null;
   greeting: string;
   identifies_as_automated_assistant: boolean;
   required_automated_disclosure_phrase: string;
@@ -172,10 +184,21 @@ export interface BusinessesRow {
   notification_channels: NotificationType[];
   notification_recipient_phone: string;
   notification_recipient_email: string;
+  // Enabling any of these four requires recording_legal_review_confirmed —
+  // enforced by the migration's businesses_recording_requires_legal_review
+  // CHECK constraint, not by this type.
   calls_recorded: boolean;
   store_recordings: boolean;
   store_transcripts: boolean;
   store_summaries: boolean;
+  recording_legal_review_confirmed: boolean;
+  // The fingerprint of calls_recorded/store_recordings/store_transcripts/
+  // store_summaries/data_retention_days that was actually approved — must
+  // match a fresh recomputation of that fingerprint whenever
+  // recording_legal_review_confirmed is true (enforced by the migration's
+  // businesses_recording_approval_fingerprint_matches CHECK constraint,
+  // not by this type). null until an approval has ever been recorded.
+  recording_legal_review_approved_fingerprint: string | null;
   data_retention_days: number;
   created_at: string;
 }
@@ -185,6 +208,8 @@ export interface BusinessesRow {
 export type BusinessesInsert = Omit<
   BusinessesRow,
   | "business_id"
+  | "agent_id"
+  | "phone_number"
   | "identifies_as_automated_assistant"
   | "required_automated_disclosure_phrase"
   | "time_zone"
@@ -198,6 +223,8 @@ export type BusinessesInsert = Omit<
   | "store_recordings"
   | "store_transcripts"
   | "store_summaries"
+  | "recording_legal_review_confirmed"
+  | "recording_legal_review_approved_fingerprint"
   | "data_retention_days"
   | "created_at"
 > &
@@ -205,6 +232,8 @@ export type BusinessesInsert = Omit<
     Pick<
       BusinessesRow,
       | "business_id"
+      | "agent_id"
+      | "phone_number"
       | "identifies_as_automated_assistant"
       | "required_automated_disclosure_phrase"
       | "time_zone"
@@ -218,6 +247,8 @@ export type BusinessesInsert = Omit<
       | "store_recordings"
       | "store_transcripts"
       | "store_summaries"
+      | "recording_legal_review_confirmed"
+      | "recording_legal_review_approved_fingerprint"
       | "data_retention_days"
       | "created_at"
     >
@@ -325,17 +356,26 @@ const CONNECTIVITY_CHECK_TIMEOUT_MS = 5000;
 // doesn't need to leave Postgres, cross the network, or land in a
 // log/error message anywhere near a connectivity check.
 //
-// Four of these five are the table's own primary key (synthetic UUIDs —
-// not sensitive on their own). `callers` is the one exception: its primary
-// key IS `phone`, which is itself caller PII, so selecting it here would
-// defeat the point of avoiding sensitive data. `created_at` is used for
-// that table instead — equally cheap and narrow, but never sensitive.
+// Every table (including the new `businesses`) selects business_id
+// specifically — a synthetic uuid FK, never sensitive on its own — rather
+// than each table's own primary key as before. This proves the same
+// "table is reachable" fact as previously, plus one more thing the
+// multi-tenant foundation migration added: that the business_id column
+// itself actually exists, catching a partially-applied migration (e.g.
+// the businesses table created but the ALTER TABLE ... ADD COLUMN
+// business_id statements on the other five never ran) that a check
+// against each table's original primary key alone wouldn't notice.
+// `callers`'s primary key is composite (business_id, phone) as of that
+// same migration, so business_id serves this table too without touching
+// `phone` (caller PII) at all — no more need for a table-specific
+// exception here.
 const EXPECTED_TABLES = [
-  { table: "calls", existenceCheckColumn: "call_id" },
-  { table: "callers", existenceCheckColumn: "created_at" },
-  { table: "leads", existenceCheckColumn: "lead_id" },
-  { table: "notifications", existenceCheckColumn: "notification_id" },
-  { table: "webhook_events", existenceCheckColumn: "webhook_event_id" },
+  { table: "businesses", existenceCheckColumn: "business_id" },
+  { table: "calls", existenceCheckColumn: "business_id" },
+  { table: "callers", existenceCheckColumn: "business_id" },
+  { table: "leads", existenceCheckColumn: "business_id" },
+  { table: "notifications", existenceCheckColumn: "business_id" },
+  { table: "webhook_events", existenceCheckColumn: "business_id" },
 ] as const;
 
 // select(<existence-check column>).limit(1) instead of select("*") or an
@@ -376,9 +416,9 @@ async function verifyTableReachable(
 // Verifies every table this codebase depends on exists and is queryable —
 // not just `calls` — so a partially-applied migration (e.g. the SQL file
 // was run but errored out partway through) is caught before a real call
-// tries to write to a table that was never actually created. Runs all
-// five checks concurrently: they're independent, and this keeps the
-// overall wall-clock cost close to one query's worth, not five.
+// tries to write to a table that was never actually created. Runs all six
+// checks concurrently: they're independent, and this keeps the overall
+// wall-clock cost close to one query's worth, not six.
 export async function verifySupabaseConnectivity(): Promise<void> {
   const results = await Promise.allSettled(EXPECTED_TABLES.map((entry) => verifyTableReachable(entry)));
   const failures = results
@@ -410,7 +450,7 @@ let cachedAt = 0;
 
 // Shared across concurrent callers that land after the cache expires —
 // without this, a burst of N requests arriving right at expiry would each
-// start their own independent five-table probe (5N database queries)
+// start their own independent six-table probe (6N database queries)
 // instead of all N awaiting the one probe already in progress. Assigning
 // this synchronously (before any `await` below) is what makes it safe:
 // JS/TS run-to-completion semantics guarantee no other call to this
