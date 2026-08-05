@@ -8,6 +8,25 @@
 -- reference other tables (see array_has_duplicates() in the multi-tenant
 -- foundation migration for the same limitation applied to a different
 -- problem).
+--
+-- `for share` on the lookup below is load-bearing, not decoration: without
+-- it, this is a plain check-then-act race under READ COMMITTED (Postgres's
+-- default isolation level). Concretely: transaction A reads
+-- store_transcripts = true here and is about to insert a call with a
+-- transcript; concurrently, transaction B runs `UPDATE businesses SET
+-- store_transcripts = false ...` and commits before A does. Neither
+-- transaction sees the other's in-flight state, so both can commit
+-- successfully — the end result is a business configured with transcript
+-- storage disabled that nonetheless has a freshly committed transcript,
+-- exactly the outcome this trigger exists to prevent. `for share` closes
+-- this: it takes a shared lock on the businesses row for the rest of this
+-- transaction, so a concurrent UPDATE to that same row (B, above) blocks
+-- until this transaction commits or rolls back — the two are serialized
+-- against each other, not left free to race. Shared, not exclusive,
+-- because this trigger only reads the row; any number of concurrent calls
+-- inserts can hold `for share` on the same business simultaneously without
+-- blocking each other, only a concurrent WRITE to businesses blocks (and
+-- is blocked by) this.
 
 create function public.reject_storage_preference_violation() returns trigger
 language plpgsql
@@ -20,7 +39,8 @@ begin
   select store_transcripts, store_recordings, store_summaries
     into v_store_transcripts, v_store_recordings, v_store_summaries
     from public.businesses
-    where business_id = new.business_id;
+    where business_id = new.business_id
+    for share;
 
   -- calls.business_id is NOT NULL with a foreign key to businesses, but
   -- Postgres enforces (non-deferrable) foreign keys via an AFTER-row
