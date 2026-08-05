@@ -582,14 +582,20 @@ async function main(): Promise<void> {
     }
 
     // -----------------------------------------------------------------
-    // Extra: webhook_events is deliberately not exposed to authenticated
-    // at all (see the migration's comment) — confirm that holds too.
+    // Extra: webhook_events, business_phone_number_history, and
+    // data_purge_audit_log are all deliberately not exposed to
+    // authenticated at all (see each migration's comment) — confirm that
+    // holds for all three.
     // -----------------------------------------------------------------
-    {
-      const { error } = await clientA.from("webhook_events").select("*");
+    for (const table of [
+      "webhook_events",
+      "business_phone_number_history",
+      "data_purge_audit_log",
+    ] as const) {
+      const { error } = await clientA.from(table).select("*");
       record(
         "extra",
-        `authenticated select on "webhook_events" is rejected (deliberately not exposed)`,
+        `authenticated select on "${table}" is rejected (deliberately not exposed)`,
         Boolean(error),
         error ? error.message : "no error — table was reachable"
       );
