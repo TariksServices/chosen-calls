@@ -680,14 +680,14 @@ than silently assumed to be handled:
   (`src/lib/supabase.ts`) treats `Array.isArray(data)` with no error as
   proof a real PostgREST endpoint answered. A hypothetical server that
   returns `[]` for arbitrary paths — not PostgREST, just something that
-  happens to shape its response the same way — would still pass all five
+  happens to shape its response the same way — would still pass all six
   checks. Closing this properly would mean checking a PostgREST-specific
   response signal (e.g. a header like `Content-Range`), which requires
   first confirming whether `@supabase/supabase-js`'s query builder even
   exposes raw response headers at all — research not done, and not
   justified for this pilot's risk level given how contrived the scenario
   is (a misconfigured URL that coincidentally points at a real,
-  array-returning JSON API across all five expected table paths).
+  array-returning JSON API across all six expected table paths).
   Accepted as-is, not a gap chased further right now.
 - **Calendar and CRM identifiers are informational-only free text.**
   `CALENDAR_SYSTEM` and `CRM_PROVIDER` are read and exposed so a value can
@@ -760,17 +760,18 @@ operational practice outside code entirely — not another config-layer check:
 - **The Supabase connectivity check verifies table existence and
   reachability, not full schema/constraint correctness.**
   `verifySupabaseConnectivity()` (`src/lib/supabase.ts`) confirms each of
-  the five expected tables can actually be queried, but doesn't verify
+  the six expected tables can actually be queried, but doesn't verify
   every column, type, or CHECK constraint in
-  `supabase/migrations/20260805000000_initial_schema.sql` actually matches
-  what's deployed — a table that exists but is missing a column, or has a
-  constraint that's drifted from the migration, would still pass this
-  check. A reasonable bar for a pilot: closing this fully would mean
-  building real schema-introspection logic, not extending a lightweight
-  connectivity probe.
+  `supabase/migrations/20260805000000_initial_schema.sql` and
+  `supabase/migrations/20260805100000_multi_tenant_foundation.sql`
+  actually matches what's deployed — a table that exists but is missing a
+  column, or has a constraint that's drifted from the migration, would
+  still pass this check. A reasonable bar for a pilot: closing this fully
+  would mean building real schema-introspection logic, not extending a
+  lightweight connectivity probe.
 - **The Supabase connectivity check verifies read access, not write
-  access.** The same reason it's cheap (`select(<primary key
-  column>).limit(1)`, not a write) is why it can't confirm the
+  access.** The same reason it's cheap (`select(business_id).limit(1)`,
+  not a write) is why it can't confirm the
   service_role key can actually `INSERT`/`UPDATE` — verifying write access
   cheaply, without performing a real write with real side effects, isn't
   possible. This will be exercised for real once Phase 7 builds the atomic

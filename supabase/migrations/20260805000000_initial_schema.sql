@@ -157,7 +157,12 @@ create table callers (
 
 create table leads (
   lead_id uuid primary key default gen_random_uuid(),
-  call_id uuid not null unique references calls (call_id) on delete cascade,
+  -- Referential integrity to calls is enforced by a composite foreign key
+  -- added in the multi-tenant foundation migration (call_id, business_id)
+  -- -> calls (call_id, business_id) — not a plain single-column reference
+  -- here, so a lead can never carry a business_id that disagrees with its
+  -- own call's business_id. `unique` still enforces one lead per call.
+  call_id uuid not null unique,
 
   lead_type text not null check (lead_type in ('buyer', 'seller', 'other')),
 
@@ -215,7 +220,11 @@ create table leads (
 
 create table notifications (
   notification_id uuid primary key default gen_random_uuid(),
-  call_id uuid not null references calls (call_id) on delete cascade,
+  -- Same reasoning as leads.call_id above: referential integrity to calls
+  -- is enforced by a composite foreign key added in the multi-tenant
+  -- foundation migration (call_id, business_id) -> calls (call_id,
+  -- business_id), not a plain single-column reference here.
+  call_id uuid not null,
 
   -- Matches config.ts's NOTIFICATION_CHANNELS allowlist exactly.
   type text not null check (type in ('sms', 'email')),
