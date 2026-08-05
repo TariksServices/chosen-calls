@@ -99,12 +99,25 @@ async function seedBusiness(
   cleanupStack: CleanupAction[]
 ): Promise<SeededBusiness> {
   const suffix = randomUUID();
+  // Run-unique, label-distinct — derived from suffix (not a fixed
+  // literal) so a stale leftover row from a previous failed/interrupted
+  // run can never collide with this run's UNIQUE businesses.phone_number,
+  // the same way suffix already guarantees uniqueness for
+  // elevenlabs_conversation_id and the auth user's email below. Must
+  // match calls.called_phone exactly (see the insert below) — the
+  // calls_called_phone_check trigger (20260805140000) rejects a calls row
+  // whose called_phone doesn't match its own business's phone_number.
+  const businessPhoneNumber = `+1555${suffix
+    .replace(/[^0-9]/g, "")
+    .padEnd(7, "0")
+    .slice(0, 7)}`;
 
   const { data: business, error: businessError } = await adminClient
     .from("businesses")
     .insert({
       name: `RLS Verify Business ${label} (${suffix})`,
       greeting: `Thanks for calling test business ${label}.`,
+      phone_number: businessPhoneNumber,
       notification_recipient_phone: "+15555550100",
       notification_recipient_email: `rls-verify-${label.toLowerCase()}@example.com`,
     })
@@ -133,7 +146,7 @@ async function seedBusiness(
       end_time: null,
       duration_seconds: null,
       caller_phone: null,
-      called_phone: "+15555550100",
+      called_phone: businessPhoneNumber,
       caller_category: "buyer",
       confidence: null,
       recording_url: null,
