@@ -65,6 +65,7 @@ function record(step: string, description: string, pass: boolean, detail?: strin
 interface SeededBusiness {
   label: "A" | "B";
   businessId: string;
+  businessPhoneNumber: string;
   callId: string;
   leadId: string;
   notificationId: string;
@@ -294,6 +295,7 @@ async function seedBusiness(
   return {
     label,
     businessId,
+    businessPhoneNumber,
     callId,
     leadId: lead.lead_id,
     notificationId: notification.notification_id,
@@ -404,6 +406,16 @@ async function main(): Promise<void> {
     // -----------------------------------------------------------------
     // Step 6: attempt writes as an authenticated user against every table
     // and assert every one is rejected.
+    //
+    // Every payload below must be valid under EVERY non-RLS constraint
+    // (CHECK constraints, the storage-preference/called-phone/notification-
+    // recipient triggers) — not just plausible-looking. If a payload would
+    // fail for a reason unrelated to RLS, the assertion below ("this write
+    // was rejected") would still report PASS even if the RLS policy/grant
+    // that's supposed to be doing the rejecting were accidentally broken —
+    // silently proving nothing about the thing this step actually exists
+    // to test. Each attempt's own comment below states which constraint(s)
+    // it was specifically written to satisfy.
     // -----------------------------------------------------------------
     const writeAttempts: {
       table: keyof Database["public"]["Tables"];
@@ -414,9 +426,14 @@ async function main(): Promise<void> {
         table: "businesses",
         op: "insert",
         run: async () => {
+          // Every field here must be valid under every non-RLS constraint
+          // (businesses_disclosure_phrase_in_greeting in particular — see
+          // the comment on the writeAttempts array declaration above) so
+          // an error here can ONLY mean "RLS/grant blocked this," never
+          // "this would have failed anyway even with a broken policy."
           const { error } = await clientA.from("businesses").insert({
             name: "should not insert",
-            greeting: "should not insert",
+            greeting: "should not insert — this is an automated assistant.",
             notification_recipient_phone: "+15555550100",
             notification_recipient_email: "nope@example.com",
           });
@@ -459,6 +476,10 @@ async function main(): Promise<void> {
         table: "calls",
         op: "insert",
         run: async () => {
+          // called_phone must equal seededA's actual business phone number
+          // — calls_called_phone_check rejects any mismatch regardless of
+          // who's writing, which would make this "fail" for the wrong
+          // reason if it used an arbitrary literal instead.
           const { error } = await clientA.from("calls").insert({
             business_id: seededA.businessId,
             elevenlabs_conversation_id: `should-not-insert-${randomUUID()}`,
@@ -467,7 +488,7 @@ async function main(): Promise<void> {
             end_time: null,
             duration_seconds: null,
             caller_phone: null,
-            called_phone: "+15555550100",
+            called_phone: seededA.businessPhoneNumber,
             caller_category: "buyer",
             confidence: null,
             recording_url: null,
@@ -481,9 +502,15 @@ async function main(): Promise<void> {
         table: "calls",
         op: "update",
         run: async () => {
+          // review_status, not summary: seededA's business has
+          // store_summaries=false (the test seed data's default), and
+          // calls_storage_preference_check rejects setting summary to a
+          // non-null value for such a business — that would make this
+          // "fail" for a reason unrelated to RLS. review_status has no
+          // cross-table/storage-preference constraint at all.
           const { error } = await clientA
             .from("calls")
-            .update({ summary: "hijacked" })
+            .update({ review_status: "flagged" })
             .eq("call_id", seededA.callId);
           return { error };
         },
@@ -511,9 +538,13 @@ async function main(): Promise<void> {
         table: "notifications",
         op: "update",
         run: async () => {
+          // sent_time must be set alongside delivery_status: "sent" —
+          // notifications_sent_requires_sent_time rejects "sent" with no
+          // sent_time regardless of who's writing, which would make this
+          // "fail" for a reason unrelated to RLS.
           const { error } = await clientA
             .from("notifications")
-            .update({ delivery_status: "sent" })
+            .update({ delivery_status: "sent", sent_time: new Date().toISOString() })
             .eq("notification_id", seededA.notificationId);
           return { error };
         },
