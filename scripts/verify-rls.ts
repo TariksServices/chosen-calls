@@ -74,9 +74,30 @@ interface SeededBusiness {
   userId: string;
 }
 
+// A stack of undo actions, pushed one at a time as seedBusiness() creates
+// each resource — not a fixed SeededBusiness object handed to a cleanup
+// function afterward. This is what lets cleanup recover from a PARTIAL
+// seeding failure: if (say) the 4th of 7 inserts throws, the first 3
+// actions are already sitting in this array for the caller's `finally` to
+// drain, even though seedBusiness() itself never returned. Draining in
+// REVERSE of push order is not just "undo the most recent thing first" —
+// it's what keeps every delete FK-legal without any table-specific
+// ordering logic: `calls`/`callers`/`leads`/`notifications` all have a
+// plain (non-cascading) business_id -> businesses FK, so `businesses`
+// itself must be deleted last, and pushing it FIRST (so it drains LAST)
+// guarantees that automatically, for both a full and a partial stack.
+type CleanupAction = {
+  business: "A" | "B";
+  resource: string;
+  run: () => Promise<{ error: string | null }>;
+};
+
 const CLIENT_SCOPED_TABLES = ["calls", "leads", "notifications", "callers"] as const;
 
-async function seedBusiness(label: "A" | "B"): Promise<SeededBusiness> {
+async function seedBusiness(
+  label: "A" | "B",
+  cleanupStack: CleanupAction[]
+): Promise<SeededBusiness> {
   const suffix = randomUUID();
 
   const { data: business, error: businessError } = await adminClient
@@ -93,6 +114,14 @@ async function seedBusiness(label: "A" | "B"): Promise<SeededBusiness> {
     throw new Error(`seed business ${label} failed: ${businessError?.message}`);
   }
   const businessId = business.business_id;
+  cleanupStack.push({
+    business: label,
+    resource: "businesses",
+    run: async () => {
+      const { error } = await adminClient.from("businesses").delete().eq("business_id", businessId);
+      return { error: error?.message ?? null };
+    },
+  });
 
   const { data: call, error: callError } = await adminClient
     .from("calls")
@@ -117,6 +146,14 @@ async function seedBusiness(label: "A" | "B"): Promise<SeededBusiness> {
     throw new Error(`seed call for business ${label} failed: ${callError?.message}`);
   }
   const callId = call.call_id;
+  cleanupStack.push({
+    business: label,
+    resource: "calls",
+    run: async () => {
+      const { error } = await adminClient.from("calls").delete().eq("call_id", callId);
+      return { error: error?.message ?? null };
+    },
+  });
 
   const { data: lead, error: leadError } = await adminClient
     .from("leads")
@@ -139,6 +176,14 @@ async function seedBusiness(label: "A" | "B"): Promise<SeededBusiness> {
   if (leadError || !lead) {
     throw new Error(`seed lead for business ${label} failed: ${leadError?.message}`);
   }
+  cleanupStack.push({
+    business: label,
+    resource: "leads",
+    run: async () => {
+      const { error } = await adminClient.from("leads").delete().eq("lead_id", lead.lead_id);
+      return { error: error?.message ?? null };
+    },
+  });
 
   const { data: notification, error: notificationError } = await adminClient
     .from("notifications")
@@ -157,6 +202,17 @@ async function seedBusiness(label: "A" | "B"): Promise<SeededBusiness> {
       `seed notification for business ${label} failed: ${notificationError?.message}`
     );
   }
+  cleanupStack.push({
+    business: label,
+    resource: "notifications",
+    run: async () => {
+      const { error } = await adminClient
+        .from("notifications")
+        .delete()
+        .eq("notification_id", notification.notification_id);
+      return { error: error?.message ?? null };
+    },
+  });
 
   const callerPhone = label === "A" ? "+15555551111" : "+15555552222";
   const { error: callerError } = await adminClient.from("callers").insert({
@@ -170,6 +226,18 @@ async function seedBusiness(label: "A" | "B"): Promise<SeededBusiness> {
   if (callerError) {
     throw new Error(`seed caller for business ${label} failed: ${callerError.message}`);
   }
+  cleanupStack.push({
+    business: label,
+    resource: "callers",
+    run: async () => {
+      const { error } = await adminClient
+        .from("callers")
+        .delete()
+        .eq("business_id", businessId)
+        .eq("phone", callerPhone);
+      return { error: error?.message ?? null };
+    },
+  });
 
   const userEmail = `rls-verify-${label.toLowerCase()}-${suffix}@example.com`;
   const userPassword = `${randomUUID()}Aa1!`;
@@ -181,13 +249,34 @@ async function seedBusiness(label: "A" | "B"): Promise<SeededBusiness> {
   if (userError || !userData.user) {
     throw new Error(`create auth user for business ${label} failed: ${userError?.message}`);
   }
+  const userId = userData.user.id;
+  cleanupStack.push({
+    business: label,
+    resource: "auth user",
+    run: async () => {
+      const { error } = await adminClient.auth.admin.deleteUser(userId);
+      return { error: error?.message ?? null };
+    },
+  });
 
   const { error: memberError } = await adminClient
     .from("business_members")
-    .insert({ user_id: userData.user.id, business_id: businessId });
+    .insert({ user_id: userId, business_id: businessId });
   if (memberError) {
     throw new Error(`seed business_members for business ${label} failed: ${memberError.message}`);
   }
+  cleanupStack.push({
+    business: label,
+    resource: "business_members",
+    run: async () => {
+      const { error } = await adminClient
+        .from("business_members")
+        .delete()
+        .eq("user_id", userId)
+        .eq("business_id", businessId);
+      return { error: error?.message ?? null };
+    },
+  });
 
   return {
     label,
@@ -198,72 +287,8 @@ async function seedBusiness(label: "A" | "B"): Promise<SeededBusiness> {
     callerPhone,
     userEmail,
     userPassword,
-    userId: userData.user.id,
+    userId,
   };
-}
-
-async function cleanupBusiness(seeded: SeededBusiness): Promise<void> {
-  // service_role bypasses RLS entirely — plain deletes, most-dependent
-  // tables first even though the FKs would cascade some of this anyway
-  // (notifications/leads -> calls is ON DELETE CASCADE; business_members
-  // -> businesses is ON DELETE CASCADE), so deleting the business alone
-  // would suffice, but being explicit here means a partial failure doesn't
-  // silently leave orphaned rows in other tables.
-  //
-  // Every deletion below is attempted regardless of earlier ones failing
-  // (best-effort cleanup — one failed delete shouldn't stop the rest from
-  // being attempted), but every error is collected and thrown at the end.
-  // Silently discarding these (the previous behavior) meant a real
-  // deletion failure against a real project would still print "Cleanup
-  // complete" — indistinguishable from an actually-clean run.
-  const failures: string[] = [];
-
-  const { error: notificationError } = await adminClient
-    .from("notifications")
-    .delete()
-    .eq("notification_id", seeded.notificationId);
-  if (notificationError) failures.push(`notifications: ${notificationError.message}`);
-
-  const { error: leadError } = await adminClient
-    .from("leads")
-    .delete()
-    .eq("lead_id", seeded.leadId);
-  if (leadError) failures.push(`leads: ${leadError.message}`);
-
-  const { error: callerError } = await adminClient
-    .from("callers")
-    .delete()
-    .eq("business_id", seeded.businessId)
-    .eq("phone", seeded.callerPhone);
-  if (callerError) failures.push(`callers: ${callerError.message}`);
-
-  const { error: callError } = await adminClient
-    .from("calls")
-    .delete()
-    .eq("call_id", seeded.callId);
-  if (callError) failures.push(`calls: ${callError.message}`);
-
-  const { error: memberError } = await adminClient
-    .from("business_members")
-    .delete()
-    .eq("user_id", seeded.userId)
-    .eq("business_id", seeded.businessId);
-  if (memberError) failures.push(`business_members: ${memberError.message}`);
-
-  const { error: businessError } = await adminClient
-    .from("businesses")
-    .delete()
-    .eq("business_id", seeded.businessId);
-  if (businessError) failures.push(`businesses: ${businessError.message}`);
-
-  const { error: userError } = await adminClient.auth.admin.deleteUser(seeded.userId);
-  if (userError) failures.push(`auth user ${seeded.userId}: ${userError.message}`);
-
-  if (failures.length > 0) {
-    throw new Error(
-      `cleanup for business ${seeded.label} (${seeded.businessId}) left ${failures.length} row(s)/resource(s) behind: ${failures.join("; ")}`
-    );
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -271,28 +296,21 @@ async function cleanupBusiness(seeded: SeededBusiness): Promise<void> {
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  // Declared outside the try so the finally block can clean up whatever
-  // was actually created even if seeding itself fails partway through
-  // (e.g. business A seeds fine but business B's insert fails) — seeding
-  // used to run before the try/finally entirely, which meant a failure
-  // there left business A's rows and auth user permanently orphaned in a
-  // real project with no cleanup attempt at all.
-  let businessA: SeededBusiness | undefined;
-  let businessB: SeededBusiness | undefined;
+  // Shared across both seedBusiness() calls — populated incrementally as
+  // each resource is created (see seedBusiness()'s own comment), not
+  // assembled from a finished SeededBusiness afterward. This is what lets
+  // the finally block below clean up whatever was actually created even if
+  // seeding fails partway through a single business (e.g. business A's
+  // 4th of 7 inserts throws) — the previous version only handled a failure
+  // BETWEEN the two seedBusiness() calls, not WITHIN one.
+  const cleanupStack: CleanupAction[] = [];
 
   try {
     console.log(
       "Seeding two test businesses (A, B) with one row in every client-scoped table each..."
     );
-    businessA = await seedBusiness("A");
-    businessB = await seedBusiness("B");
-    // Local consts, narrowed to SeededBusiness (not | undefined), for
-    // every read below. TypeScript can't carry the outer `let` variables'
-    // narrowing into the closures further down (writeAttempts' `run`
-    // functions, the `.every` callback) since it can't prove they run
-    // before some later reassignment — these consts sidestep that.
-    const seededA = businessA;
-    const seededB = businessB;
+    const seededA = await seedBusiness("A", cleanupStack);
+    const seededB = await seedBusiness("B", cleanupStack);
     console.log(
       `Seeded business A (${seededA.businessId}) and business B (${seededB.businessId}).\n`
     );
@@ -548,38 +566,26 @@ async function main(): Promise<void> {
   } finally {
     // -----------------------------------------------------------------
     // Cleanup — runs whether the try block passed, failed an assertion,
-    // or threw. Only cleans up whichever of businessA/businessB actually
-    // got seeded. Each cleanup's outcome is recorded as a real PASS/FAIL
-    // result (not just logged), and a failure here does NOT abort before
-    // attempting the other business's cleanup — best-effort, both
-    // attempted, both outcomes surfaced.
+    // or threw partway through seeding either business. Drains
+    // cleanupStack in REVERSE of push order (see its declaration comment
+    // for why that's FK-safe with no table-specific ordering logic), so
+    // whatever got created — even a partial single business — has a
+    // matching delete attempted. Every action runs regardless of an
+    // earlier one failing (best-effort — one failed delete shouldn't stop
+    // the rest), and every outcome is its own PASS/FAIL result, not
+    // folded into a single per-business pass/fail the way a failed delete
+    // could previously hide behind six successful ones.
     // -----------------------------------------------------------------
     console.log("\nCleaning up seeded test data and auth users...");
-    if (businessA) {
-      try {
-        await cleanupBusiness(businessA);
-        record("cleanup", "business A cleanup left no residual test data", true);
-      } catch (err) {
-        record(
-          "cleanup",
-          "business A cleanup left no residual test data",
-          false,
-          err instanceof Error ? err.message : String(err)
-        );
-      }
-    }
-    if (businessB) {
-      try {
-        await cleanupBusiness(businessB);
-        record("cleanup", "business B cleanup left no residual test data", true);
-      } catch (err) {
-        record(
-          "cleanup",
-          "business B cleanup left no residual test data",
-          false,
-          err instanceof Error ? err.message : String(err)
-        );
-      }
+    cleanupStack.reverse();
+    for (const action of cleanupStack) {
+      const { error } = await action.run();
+      record(
+        "cleanup",
+        `business ${action.business} ${action.resource} cleanup succeeded`,
+        !error,
+        error ?? undefined
+      );
     }
   }
 }

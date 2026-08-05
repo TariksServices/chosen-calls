@@ -722,6 +722,23 @@ than silently assumed to be handled:
   or validated against a real, known list of supported providers/systems. A
   typo'd or nonexistent provider name (e.g. `CALENDAR_SYSTEM=Gooogle
   Calendar`) passes startup validation without effect.
+- **`webhook_events.raw_payload` retains the complete, unprocessed webhook
+  body regardless of a business's storage preferences.**
+  `webhook_events.raw_payload` (`supabase/migrations/20260805000000_initial_schema.sql`,
+  `jsonb not null` — "The full webhook body, for audit/replay/debugging") is
+  written for every inbound ElevenLabs webhook and is not filtered by
+  `store_transcripts`/`store_recordings`/`store_summaries` in any way — no
+  redaction/processing code exists anywhere in `src/` yet. The
+  `calls_storage_preference_check` trigger
+  (`supabase/migrations/20260805130000_calls_storage_preference_check.sql`)
+  only guards `calls.transcript`/`recording_url`/`summary`; it does **not**
+  close this gap. A business with all three storage settings disabled could
+  still have transcript/recording/summary-shaped content sitting in
+  `webhook_events.raw_payload` the moment Phase 7's webhook handler starts
+  writing there. This needs Phase 7 to either redact per-business before
+  insert or enforce a retention/purge policy on this table specifically —
+  not something a schema-level constraint alone can do generically against
+  arbitrary JSON.
 
 ### Accepted limitations (not config bugs — future application code or operational practice, not more validation)
 

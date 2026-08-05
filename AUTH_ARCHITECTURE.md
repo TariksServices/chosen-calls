@@ -511,3 +511,19 @@ in that session); the verification SQL and script referenced in §3 are
 prepared and waiting, not yet executed. Do not treat any part of this
 design — especially the RLS policies in §3 — as proven correct until that
 run actually happens and its PASS/FAIL output has been reviewed.
+
+**One more distinction worth stating explicitly, independent of whether
+§3's verification has run yet: a green `/health` and a passing
+`verify:rls` run are two separate, non-substitutable guarantees.**
+`src/lib/supabase.ts`'s connectivity check
+(`verifySupabaseConnectivity`/`getSupabaseConnectivityState`, what
+`/health` reports) runs as `service_role`, which bypasses RLS entirely by
+design — a passing `/health` proves the expected tables exist and are
+reachable, and nothing more. It proves nothing about whether the RLS
+policies in this migration actually restrict `anon`/`authenticated` access
+correctly, because `service_role` structurally cannot answer that
+question — it never goes through RLS in the first place.
+`scripts/verify-rls.ts` (`npm run verify:rls`) is the separate mechanism
+that actually answers it, by signing in as real `authenticated` users
+through the anon key and exercising the exact codepath a dashboard user
+would. Neither check can stand in for the other.
