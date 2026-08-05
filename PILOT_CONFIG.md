@@ -757,6 +757,28 @@ than silently assumed to be handled:
   section above) is the natural place for a deliberate, reviewable
   purge/redaction pass to live, not a trigger reacting to a settings
   change in the moment.
+- **`businesses.phone_number` has no change history.** The
+  `calls_called_phone_check` trigger
+  (`supabase/migrations/20260805140000_calls_called_phone_check.sql`) only
+  validates a `calls` row against the business's *current* `phone_number`
+  at the moment that row is inserted or its `called_phone` is updated — it
+  never re-validates existing rows when `businesses.phone_number` itself
+  changes later, and `phone_number` has no immutability trigger the way
+  `business_id` does. In practice: if a business's number were ever
+  reassigned (porting to a new carrier, replacing a Twilio number), every
+  call that came in under the old number stays in `calls` with that old
+  `called_phone` value — correctly reflecting what actually happened at
+  call time — but there's currently no way to query "which business did
+  this call belong to, given the number in use at the time" versus "which
+  business currently owns this exact number," since only the single
+  current value is stored, not a history. Deliberately not solved now: it
+  depends on a requirement that doesn't exist yet — whether a business's
+  phone number can ever legitimately change post-provisioning at all
+  (nothing in `CLAUDE.md`, `ARCHITECTURE.md`, or this project's
+  decisions-still-open list addresses that). Building change-history
+  tracking (e.g. a separate history table, or making `phone_number`
+  append-only) before that requirement is actually confirmed would be
+  guessing at a shape nobody has asked for yet.
 
 ### Accepted limitations (not config bugs — future application code or operational practice, not more validation)
 

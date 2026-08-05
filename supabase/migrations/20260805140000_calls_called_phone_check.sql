@@ -13,6 +13,30 @@
 -- backstop role calls_storage_preference_check plays for the storage-
 -- preference settings.
 
+-- Shared by every trigger error message in this and later migrations that
+-- would otherwise put a full phone number or email address into a raised
+-- exception — which Postgres logs, and which could surface in monitoring/
+-- error-tracking tooling never designed to hold contact PII. Mirrors
+-- config.ts's own redactLast2() (src/config/config.ts) exactly: shows at
+-- most the last 2 characters, "**" for a value 2 characters or shorter,
+-- "(empty)" for null/zero-length — same three cases, same behavior,
+-- applied consistently rather than each trigger inventing its own
+-- redaction. No explicit GRANT/REVOKE needed: a pure string transform with
+-- no table access has no privilege implications, so the default implicit
+-- EXECUTE grant to PUBLIC (unlike private.get_my_business_ids(), which
+-- specifically needs that revoked — see the auth_rls_policies migration)
+-- is fine left as-is.
+create function public.redact_last_2(value text) returns text
+language sql
+immutable
+as $$
+  select case
+    when value is null or length(value) = 0 then '(empty)'
+    when length(value) <= 2 then '**'
+    else '**' || right(value, 2)
+  end;
+$$;
+
 create function public.reject_called_phone_mismatch() returns trigger
 language plpgsql
 as $$
@@ -43,7 +67,7 @@ begin
   -- no such thing as a legitimate call for a business with no configured
   -- number yet.
   if new.called_phone is distinct from v_phone_number then
-    raise exception 'call % has called_phone % which does not match business %''s configured phone_number %', new.call_id, new.called_phone, new.business_id, v_phone_number;
+    raise exception 'call % has called_phone ending in "%" which does not match business %''s configured phone_number ending in "%"', new.call_id, public.redact_last_2(new.called_phone), new.business_id, public.redact_last_2(v_phone_number);
   end if;
 
   return new;
