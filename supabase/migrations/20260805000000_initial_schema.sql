@@ -326,6 +326,34 @@ create table webhook_events (
 -- `.from(...).insert(...)` client calls would otherwise be written first.
 -- Flagging this now so it isn't lost or rediscovered as a surprise once
 -- Phase 7 starts.
+--
+-- A specific corollary of the above, easy to get wrong: hitting the
+-- webhook_events UNIQUE(elevenlabs_conversation_id, event_type) constraint
+-- on a retried delivery does NOT always mean "already processed, skip."
+-- It means a row with this key already exists — which could be
+-- `processed` (genuinely done, safe to skip), but could also be
+-- `received` (a prior attempt logged the event and then crashed/errored
+-- before finishing) or `failed` (a prior attempt tried and failed). Phase
+-- 7's atomic function must branch on the EXISTING row's processing_status,
+-- not just the fact that a row exists: `processed` → skip; `received` or
+-- `failed` → atomically reclaim and retry processing for that same row,
+-- not silently drop the call. Treating any uniqueness conflict as "already
+-- handled" would permanently lose exactly the calls this dedupe mechanism
+-- was built to protect.
+--
+-- Separately, also Phase 7 work: `notifications` has no column capturing
+-- the actual content/payload of a queued notification — only `recipient`,
+-- `type`, and status fields (see the notifications table above). A retry
+-- (per the transactional outbox pattern in ARCHITECTURE.md's "Recommended
+-- architecture") currently has nothing immutable to resend from; it would
+-- have to reconstruct message content from the (mutable) calls/leads/
+-- callers rows at retry time, which can have changed since the
+-- notification was originally queued. Phase 7 needs to add an immutable
+-- payload/content snapshot column to `notifications` when it builds the
+-- real outbox logic — deliberately not designed here, since guessing at
+-- its shape (plain text? structured jsonb matching a template?) before
+-- Phase 7 defines the actual notification-composition logic would mean
+-- designing it twice.
 
 -- ---------------------------------------------------------------------------
 -- Row Level Security

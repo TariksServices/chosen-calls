@@ -223,39 +223,44 @@ export const supabase: SupabaseClient<Database> = createClient<Database>(
 // catchable error here.
 const CONNECTIVITY_CHECK_TIMEOUT_MS = 5000;
 
-// Each table's primary key column — selected alone, never "*". Selecting
-// every column would pull full row contents (transcripts, recording URLs,
-// raw webhook payloads on calls/webhook_events) just to prove the table is
-// reachable, which is both unnecessary query cost that grows with row
-// width and, separately, a real exposure concern: this data doesn't need
-// to leave Postgres, cross the network, or land in a log/error message
-// anywhere near a connectivity check. Selecting one narrow, non-sensitive
-// column avoids both at once — they share the same root cause (select("*")
-// where select(one column) would do).
+// One narrow, non-sensitive column per table — selected alone, never "*".
+// Selecting every column would pull full row contents (transcripts,
+// recording URLs, raw webhook payloads on calls/webhook_events) just to
+// prove the table is reachable, which is both unnecessary query cost that
+// grows with row width and, separately, a real exposure concern: this data
+// doesn't need to leave Postgres, cross the network, or land in a
+// log/error message anywhere near a connectivity check.
+//
+// Four of these five are the table's own primary key (synthetic UUIDs —
+// not sensitive on their own). `callers` is the one exception: its primary
+// key IS `phone`, which is itself caller PII, so selecting it here would
+// defeat the point of avoiding sensitive data. `created_at` is used for
+// that table instead — equally cheap and narrow, but never sensitive.
 const EXPECTED_TABLES = [
-  { table: "calls", primaryKeyColumn: "call_id" },
-  { table: "callers", primaryKeyColumn: "phone" },
-  { table: "leads", primaryKeyColumn: "lead_id" },
-  { table: "notifications", primaryKeyColumn: "notification_id" },
-  { table: "webhook_events", primaryKeyColumn: "webhook_event_id" },
+  { table: "calls", existenceCheckColumn: "call_id" },
+  { table: "callers", existenceCheckColumn: "created_at" },
+  { table: "leads", existenceCheckColumn: "lead_id" },
+  { table: "notifications", existenceCheckColumn: "notification_id" },
+  { table: "webhook_events", existenceCheckColumn: "webhook_event_id" },
 ] as const;
 
-// select(<primary key column>).limit(1) instead of select("*") or an exact
-// count: { count: "exact" } forces PostgREST to run a full COUNT(*) — for
-// `calls`/`webhook_events` in particular, tables expected to grow without
-// bound, that cost scales with table size and only gets worse over time.
-// select("*") avoids the count problem but pulls full row width instead
-// (see the comment on EXPECTED_TABLES above). LIMIT 1 on a single narrow
-// column, with no WHERE/ORDER BY, lets Postgres stop as soon as it finds
-// one row (or immediately, for a genuinely empty table) regardless of how
-// large the table eventually gets, and never touches the sensitive columns
-// at all — this is the actual point of a "lightweight" check.
+// select(<existence-check column>).limit(1) instead of select("*") or an
+// exact count: { count: "exact" } forces PostgREST to run a full
+// COUNT(*) — for `calls`/`webhook_events` in particular, tables expected
+// to grow without bound, that cost scales with table size and only gets
+// worse over time. select("*") avoids the count problem but pulls full
+// row width instead (see the comment on EXPECTED_TABLES above). LIMIT 1
+// on a single narrow column, with no WHERE/ORDER BY, lets Postgres stop
+// as soon as it finds one row (or immediately, for a genuinely empty
+// table) regardless of how large the table eventually gets, and never
+// touches a sensitive column at all — this is the actual point of a
+// "lightweight" check.
 async function verifyTableReachable(
   entry: (typeof EXPECTED_TABLES)[number]
 ): Promise<void> {
   const { data, error } = await supabase
     .from(entry.table)
-    .select(entry.primaryKeyColumn)
+    .select(entry.existenceCheckColumn)
     .limit(1)
     .abortSignal(AbortSignal.timeout(CONNECTIVITY_CHECK_TIMEOUT_MS));
 
@@ -309,18 +314,43 @@ const CONNECTIVITY_CACHE_TTL_MS = 15000;
 let cachedState: SupabaseConnectivityState | null = null;
 let cachedAt = 0;
 
+// Shared across concurrent callers that land after the cache expires —
+// without this, a burst of N requests arriving right at expiry would each
+// start their own independent five-table probe (5N database queries)
+// instead of all N awaiting the one probe already in progress. Assigning
+// this synchronously (before any `await` below) is what makes it safe:
+// JS/TS run-to-completion semantics guarantee no other call to this
+// function can run between the emptiness check and the assignment, so two
+// "concurrent" callers can never both decide to start their own probe.
+let inFlightProbe: Promise<SupabaseConnectivityState> | null = null;
+
 export async function getSupabaseConnectivityState(): Promise<SupabaseConnectivityState> {
   const now = Date.now();
   if (cachedState !== null && now - cachedAt < CONNECTIVITY_CACHE_TTL_MS) {
     return cachedState;
   }
 
-  try {
-    await verifySupabaseConnectivity();
-    cachedState = { status: "ok" };
-  } catch (err) {
-    cachedState = { status: "error", message: err instanceof Error ? err.message : String(err) };
+  if (inFlightProbe !== null) {
+    return inFlightProbe;
   }
-  cachedAt = now;
-  return cachedState;
+
+  inFlightProbe = (async (): Promise<SupabaseConnectivityState> => {
+    try {
+      await verifySupabaseConnectivity();
+      return { status: "ok" };
+    } catch (err) {
+      return { status: "error", message: err instanceof Error ? err.message : String(err) };
+    }
+  })();
+
+  try {
+    const result = await inFlightProbe;
+    cachedState = result;
+    cachedAt = Date.now();
+    return result;
+  } finally {
+    // Cleared regardless of outcome, so the next expiry cycle starts a
+    // fresh probe rather than being stuck returning this one forever.
+    inFlightProbe = null;
+  }
 }

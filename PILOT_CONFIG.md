@@ -675,6 +675,20 @@ than silently assumed to be handled:
   extended to the FAQ prompt content specifically — accepted as requiring
   manual review of the actual deployed prompt, not something this
   fingerprint mechanism can close on its own.
+- **The Supabase connectivity check's proof-of-PostgREST is a response
+  shape, not a cryptographic identity check.** `verifyTableReachable()`
+  (`src/lib/supabase.ts`) treats `Array.isArray(data)` with no error as
+  proof a real PostgREST endpoint answered. A hypothetical server that
+  returns `[]` for arbitrary paths — not PostgREST, just something that
+  happens to shape its response the same way — would still pass all five
+  checks. Closing this properly would mean checking a PostgREST-specific
+  response signal (e.g. a header like `Content-Range`), which requires
+  first confirming whether `@supabase/supabase-js`'s query builder even
+  exposes raw response headers at all — research not done, and not
+  justified for this pilot's risk level given how contrived the scenario
+  is (a misconfigured URL that coincidentally points at a real,
+  array-returning JSON API across all five expected table paths).
+  Accepted as-is, not a gap chased further right now.
 - **Calendar and CRM identifiers are informational-only free text.**
   `CALENDAR_SYSTEM` and `CRM_PROVIDER` are read and exposed so a value can
   be pre-configured ahead of Phase 6, but — since
