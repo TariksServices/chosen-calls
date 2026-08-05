@@ -1,19 +1,28 @@
 -- Checkmate AI Receptionist — notifications: recipient/businesses check
 --
--- Rejects an insert/update to notifications where NEW.recipient doesn't
--- match the referenced business's configured recipient for NEW.type — the
--- business's notification_recipient_phone for an 'sms' notification, or
--- notification_recipient_email for an 'email' one. Same cross-table-lookup
--- reasoning as the two calls triggers above: a CHECK constraint cannot
--- join to businesses, so this has to be a trigger.
+-- Rejects an insert/update to notifications where either:
+--   1. the business hasn't enabled NEW.type as a notification channel at
+--      all (NEW.type not present in businesses.notification_channels), or
+--   2. NEW.recipient doesn't match the business's configured recipient for
+--      NEW.type — notification_recipient_phone for 'sms', or
+--      notification_recipient_email for 'email'.
+-- These are different failure modes (channel never enabled at all, vs.
+-- channel enabled but the address is wrong) and are checked — and raise —
+-- separately, rather than folded into one generic mismatch. Same cross-
+-- table-lookup reasoning as the two calls triggers above: a CHECK
+-- constraint cannot join to businesses, so this has to be a trigger.
 --
--- Deliberately type-aware, not "matches either configured recipient": a
--- weaker "recipient is one of notification_recipient_phone OR
--- notification_recipient_email, regardless of type" check would still let
--- an 'sms' notification through with an email address as its recipient
--- (or vice versa) as long as SOME business field happened to equal it —
--- exactly the kind of misrouted-notification bug this trigger exists to
--- catch, not paper over.
+-- Deliberately type-aware for the recipient check, not "matches either
+-- configured recipient": a weaker "recipient is one of
+-- notification_recipient_phone OR notification_recipient_email, regardless
+-- of type" check would still let an 'sms' notification through with an
+-- email address as its recipient (or vice versa) as long as SOME business
+-- field happened to equal it — exactly the kind of misrouted-notification
+-- bug this trigger exists to catch, not paper over.
+--
+-- redact_last_2() (defined in 20260805140000_calls_called_phone_check.sql)
+-- keeps recipient values out of raised/logged exception text — see that
+-- migration's comment on it.
 
 create function public.reject_notification_recipient_mismatch() returns trigger
 language plpgsql
@@ -21,10 +30,11 @@ as $$
 declare
   v_notification_recipient_phone text;
   v_notification_recipient_email text;
+  v_notification_channels text[];
   v_expected text;
 begin
-  select notification_recipient_phone, notification_recipient_email
-    into v_notification_recipient_phone, v_notification_recipient_email
+  select notification_recipient_phone, notification_recipient_email, notification_channels
+    into v_notification_recipient_phone, v_notification_recipient_email, v_notification_channels
     from public.businesses
     where business_id = new.business_id;
 
@@ -33,6 +43,15 @@ begin
   -- nonexistent business_id can still reach this function's body.
   if not found then
     raise exception 'notifications row references business_id % which does not exist in businesses', new.business_id;
+  end if;
+
+  -- Checked before the recipient-address match below, and raised
+  -- separately: a business that hasn't enabled a channel at all shouldn't
+  -- get a notification through it regardless of whether the recipient
+  -- address happens to be correct. Channel names ('sms'/'email') aren't
+  -- contact info, so no redaction needed on this branch.
+  if not (new.type = any(v_notification_channels)) then
+    raise exception 'notification % has type % but business % has not enabled that notification channel (enabled channels: %)', new.notification_id, new.type, new.business_id, v_notification_channels;
   end if;
 
   -- notifications.type is itself constrained to 'sms'/'email' by the
@@ -53,7 +72,7 @@ begin
   -- keeps that case failing closed the same way it does for the calls
   -- triggers, rather than relying on `<>`'s NULL-propagates-to-false trap.
   if new.recipient is distinct from v_expected then
-    raise exception 'notification % has recipient % (type %) which does not match business %''s configured % recipient %', new.notification_id, new.recipient, new.type, new.business_id, new.type, v_expected;
+    raise exception 'notification % has recipient ending in "%" (type %) which does not match business %''s configured % recipient ending in "%"', new.notification_id, public.redact_last_2(new.recipient), new.type, new.business_id, new.type, public.redact_last_2(v_expected);
   end if;
 
   return new;
