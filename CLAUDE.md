@@ -15,7 +15,13 @@ estate team, **Checkmate Group** (primary contact: **Bo**). The system:
 - Saves all call data to a database.
 - Sends Bo a notification after each qualified call.
 
-This is a **pilot for one business only** — see hard rules below.
+This started as a pilot for one business (Checkmate Group) and is now
+expanding into a **multi-tenant platform**: multiple client businesses will
+each sign in through a web app with their own account, their own
+ElevenLabs agent/phone number, and their own fully isolated view of their
+calls, transcripts, and caller information — completely separated from
+every other client's data. Checkmate Group (Bo) is the first client
+business. See hard rules below.
 
 ## Hard Engineering Rules
 
@@ -24,8 +30,14 @@ This is a **pilot for one business only** — see hard rules below.
    environment variables. Keep `.env.example` up to date with every required
    variable name, with no real values.
 3. **Never commit `.env`** or any file containing real secrets.
-4. **This is a single-tenant pilot.** Do not build multi-tenant features,
-   billing, or a mobile app unless explicitly asked.
+4. **This is a multi-tenant platform in progress.** Every client-scoped
+   table must carry a `business_id` and be fully isolated per business —
+   no data from one client business may ever be visible to another. Do
+   not build billing or a mobile app unless explicitly asked. Auth/login
+   (letting a real user authenticate as a specific business) is being
+   built incrementally — check current state before assuming it exists,
+   and don't skip straight to production-grade multi-business access
+   control without it.
 5. **Before creating any custom MCP server, STOP and explain first:**
    - What system access is needed.
    - What tasks it would perform.
