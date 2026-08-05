@@ -206,44 +206,121 @@ export const supabase: SupabaseClient<Database> = createClient<Database>(
 // Connectivity verification
 // ---------------------------------------------------------------------------
 // Two non-blank strings don't prove the URL is real, the key hasn't been
-// revoked, or the key is actually a service_role key rather than an anon
-// key pasted into the wrong variable — this performs one lightweight real
-// query to prove all three at once, and must be awaited at startup (see
-// src/index.ts), not just imported.
+// revoked, the key is actually a service_role key rather than an anon key
+// pasted into the wrong variable, or the migration has actually been
+// applied — this performs one lightweight real query per expected table to
+// prove all of that at once.
 //
-// Why a plain SELECT on `calls` is enough to catch an anon-key mix-up,
-// specifically: the migration's RLS section does `revoke all on calls
-// from anon, authenticated` (supabase/migrations/20260805000000_initial_schema.sql).
-// That REVOKE — not RLS alone — means an anon-key query gets a genuine
-// Postgres permission-denied error, not just an RLS-filtered empty result.
-// RLS by itself would make this table merely *look* empty to the anon
-// role (a successful query, zero rows) — indistinguishable from a
-// genuinely empty table with the correct service_role key. The REVOKE is
-// what turns "wrong key" into a real, catchable error here.
+// Why a plain existence check is enough to catch an anon-key mix-up,
+// specifically: the migration's RLS section does `revoke all on <table>
+// from anon, authenticated` for every table (supabase/migrations/
+// 20260805000000_initial_schema.sql). That REVOKE — not RLS alone — means
+// an anon-key query gets a genuine Postgres permission-denied error, not
+// just an RLS-filtered empty result. RLS by itself would make a table
+// merely *look* empty to the anon role (a successful query, zero rows) —
+// indistinguishable from a genuinely empty table with the correct
+// service_role key. The REVOKE is what turns "wrong key" into a real,
+// catchable error here.
 const CONNECTIVITY_CHECK_TIMEOUT_MS = 5000;
 
-export async function verifySupabaseConnectivity(): Promise<void> {
-  const { error, count } = await supabase
-    .from("calls")
-    .select("call_id", { count: "exact", head: true })
+// Each table's primary key column — selected alone, never "*". Selecting
+// every column would pull full row contents (transcripts, recording URLs,
+// raw webhook payloads on calls/webhook_events) just to prove the table is
+// reachable, which is both unnecessary query cost that grows with row
+// width and, separately, a real exposure concern: this data doesn't need
+// to leave Postgres, cross the network, or land in a log/error message
+// anywhere near a connectivity check. Selecting one narrow, non-sensitive
+// column avoids both at once — they share the same root cause (select("*")
+// where select(one column) would do).
+const EXPECTED_TABLES = [
+  { table: "calls", primaryKeyColumn: "call_id" },
+  { table: "callers", primaryKeyColumn: "phone" },
+  { table: "leads", primaryKeyColumn: "lead_id" },
+  { table: "notifications", primaryKeyColumn: "notification_id" },
+  { table: "webhook_events", primaryKeyColumn: "webhook_event_id" },
+] as const;
+
+// select(<primary key column>).limit(1) instead of select("*") or an exact
+// count: { count: "exact" } forces PostgREST to run a full COUNT(*) — for
+// `calls`/`webhook_events` in particular, tables expected to grow without
+// bound, that cost scales with table size and only gets worse over time.
+// select("*") avoids the count problem but pulls full row width instead
+// (see the comment on EXPECTED_TABLES above). LIMIT 1 on a single narrow
+// column, with no WHERE/ORDER BY, lets Postgres stop as soon as it finds
+// one row (or immediately, for a genuinely empty table) regardless of how
+// large the table eventually gets, and never touches the sensitive columns
+// at all — this is the actual point of a "lightweight" check.
+async function verifyTableReachable(
+  entry: (typeof EXPECTED_TABLES)[number]
+): Promise<void> {
+  const { data, error } = await supabase
+    .from(entry.table)
+    .select(entry.primaryKeyColumn)
+    .limit(1)
     .abortSignal(AbortSignal.timeout(CONNECTIVITY_CHECK_TIMEOUT_MS));
 
-  // `error` alone is not enough — confirmed directly: pointing SUPABASE_URL
-  // at an arbitrary HTTP server that isn't PostgREST at all (e.g. a plain
-  // web server returning 204/200 for any path) produces error: null,
-  // count: null, with no indication anything is wrong. A genuine PostgREST
-  // response always includes a numeric count (via its Content-Range
-  // header) — even 0 for an empty table — so requiring `count` to actually
-  // be a number is what proves a real PostgREST/Supabase endpoint answered,
-  // not just that *some* HTTP server returned a 2xx.
-  if (error || typeof count !== "number") {
+  // `error` alone is not enough — confirmed directly against a real (non-
+  // Supabase) HTTP server: it's possible to get error: null back from a
+  // 2xx response that isn't PostgREST at all. Requiring `data` to actually
+  // be an array is what proves a real PostgREST endpoint answered — a
+  // genuine response is always an array (possibly empty), never anything
+  // else, regardless of row count. Still true with a single-column select,
+  // not just with select("*").
+  if (error || !Array.isArray(data)) {
     const reason = error
       ? error.message
-      : `no error, but no usable row count was returned (got ${JSON.stringify(count)}) — this endpoint didn't behave like a real Supabase/PostgREST API`;
+      : `no error, but the response didn't look like a real PostgREST table response (got ${JSON.stringify(data)})`;
+    throw new Error(`table "${entry.table}" is not reachable: ${reason}`);
+  }
+}
+
+// Verifies every table this codebase depends on exists and is queryable —
+// not just `calls` — so a partially-applied migration (e.g. the SQL file
+// was run but errored out partway through) is caught before a real call
+// tries to write to a table that was never actually created. Runs all
+// five checks concurrently: they're independent, and this keeps the
+// overall wall-clock cost close to one query's worth, not five.
+export async function verifySupabaseConnectivity(): Promise<void> {
+  const results = await Promise.allSettled(EXPECTED_TABLES.map((entry) => verifyTableReachable(entry)));
+  const failures = results
+    .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+    .map((result) => (result.reason instanceof Error ? result.reason.message : String(result.reason)));
+
+  if (failures.length > 0) {
     throw new Error(
-      `Supabase connectivity check failed (queried the "calls" table): ${reason}. ` +
+      `Supabase connectivity check failed — ${failures.length} of ${EXPECTED_TABLES.length} expected table(s) unreachable: ${failures.join("; ")}. ` +
         `This can mean a revoked/incorrect SUPABASE_SERVICE_ROLE_KEY, a wrong SUPABASE_URL/project, ` +
-        `an anon key mistakenly used in place of the service role key, or the migration not having been applied yet.`
+        `an anon key mistakenly used in place of the service role key, or the migration not having been fully applied.`
     );
   }
+}
+
+export type SupabaseConnectivityState = { status: "ok" } | { status: "error"; message: string };
+
+// Re-probes on a short TTL instead of checking once and caching forever —
+// /health (and the startup check) both call this, so reachability
+// reflects CURRENT state within a bounded staleness window, not
+// startup-time state that could be stale minutes or hours later. 15s is a
+// middle point in the requested 10-30s range: frequent enough that a real
+// outage shows up quickly, infrequent enough that a monitor polling
+// /health every few seconds doesn't turn into a query per request.
+const CONNECTIVITY_CACHE_TTL_MS = 15000;
+
+let cachedState: SupabaseConnectivityState | null = null;
+let cachedAt = 0;
+
+export async function getSupabaseConnectivityState(): Promise<SupabaseConnectivityState> {
+  const now = Date.now();
+  if (cachedState !== null && now - cachedAt < CONNECTIVITY_CACHE_TTL_MS) {
+    return cachedState;
+  }
+
+  try {
+    await verifySupabaseConnectivity();
+    cachedState = { status: "ok" };
+  } catch (err) {
+    cachedState = { status: "error", message: err instanceof Error ? err.message : String(err) };
+  }
+  cachedAt = now;
+  return cachedState;
 }

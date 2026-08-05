@@ -2,14 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import dotenv from "dotenv";
 import Fastify from "fastify";
-import {
-  getConfigState,
-  getHealthResponse,
-  getSupabaseState,
-  healthRoutes,
-  initializeConfig,
-  setSupabaseState,
-} from "./routes/health";
+import { getConfigState, getHealthResponse, healthRoutes, initializeConfig } from "./routes/health";
 
 const DEFAULT_PORT = 3000;
 const MIN_PORT = 1;
@@ -147,18 +140,24 @@ type InfraCheckState = { status: "ok" } | { status: "error"; message: string };
 // static top-level import, so the fail-closed throw src/lib/supabase.ts
 // performs on a missing/blank credential can actually be caught here,
 // rather than crashing before main() ever runs (which a static top-level
-// import would do). Beyond the credential presence check, this also
-// awaits verifySupabaseConnectivity() (src/lib/supabase.ts) — a real
-// query against the `calls` table — so a revoked key, wrong project, or
-// an anon key mistakenly used in place of the service role key is caught
-// here too, not just "two strings were non-blank."
-async function checkSupabaseReadiness(): Promise<InfraCheckState> {
+// import would do). Beyond the credential presence check, this awaits
+// src/lib/supabase.ts's own cached getSupabaseConnectivityState(), which
+// performs a real per-table query (all five expected tables, not just
+// `calls`) — so a revoked key, wrong project, an anon key mistakenly used
+// in place of the service role key, or a partially-applied migration is
+// caught here too, not just "two strings were non-blank." Caching lives
+// in supabase.ts itself (a short TTL, re-probed on expiry) — calling this
+// repeatedly (startup, then again from the onRequest hook and /health
+// below) does not mean a fresh query every single call.
+async function getSupabaseReadiness(): Promise<InfraCheckState> {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { verifySupabaseConnectivity } = require("./lib/supabase");
-    await verifySupabaseConnectivity();
-    return { status: "ok" };
+    const { getSupabaseConnectivityState } = require("./lib/supabase");
+    return await getSupabaseConnectivityState();
   } catch (err) {
+    // Only reachable if requiring the module itself threw — a missing or
+    // blank credential. getSupabaseConnectivityState() never throws on its
+    // own; it always resolves to a { status } object.
     return { status: "error", message: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -174,11 +173,11 @@ async function main(): Promise<void> {
   // config — deliberately checked separately from config.ts (same
   // separation src/index.ts already draws for PORT) rather than folded
   // into config.ts's own validation. Awaited at startup, not deferred
-  // until a future webhook handler first tries to use it — and recorded
-  // via setSupabaseState() below so /health reflects real connectivity,
-  // not just "the credentials looked like non-blank strings."
-  const supabaseState = await checkSupabaseReadiness();
-  setSupabaseState(supabaseState);
+  // until a future webhook handler first tries to use it. This populates
+  // supabase.ts's own connectivity cache, so the very first /health hits
+  // right after boot don't need a fresh probe — later ones do, once the
+  // cache's short TTL expires (see src/lib/supabase.ts).
+  const supabaseState = await getSupabaseReadiness();
 
   // A deployed (staging/production) or ambiguous environment — anything
   // that isn't confidently local, same fail-closed split classifyEnvironment()
@@ -220,7 +219,7 @@ async function main(): Promise<void> {
     }
     if (supabaseState.status === "error") {
       console.error(
-        `Supabase credentials failed validation in a deployed (or unrecognized, treated as deployed) environment — refusing to start.\n${supabaseState.message}`
+        `Supabase readiness check failed in a deployed (or unrecognized, treated as deployed) environment — refusing to start.\n${supabaseState.message}`
       );
     }
     process.exit(1);
@@ -243,11 +242,12 @@ async function main(): Promise<void> {
     const pathname = request.url.split("?")[0];
     if (state.status === "error" && pathname !== "/health") {
       // Blocking is still keyed only on config state, unchanged — Supabase
-      // connectivity alone doesn't block other routes. getSupabaseState()
-      // is passed through only so the body this renders (a blocked
-      // request still gets a health-shaped response) stays consistent
-      // with what a direct /health hit would show.
-      const { statusCode, body } = getHealthResponse(state, getSupabaseState(), {
+      // connectivity alone doesn't block other routes. Fetching current
+      // Supabase state here (cached, so this rarely triggers a fresh
+      // probe) only so the body this renders (a blocked request still
+      // gets a health-shaped response) stays consistent with what a
+      // direct /health hit would show.
+      const { statusCode, body } = getHealthResponse(state, await getSupabaseReadiness(), {
         exposeDetailedErrors: isLocalEnvironment,
       });
       // Must explicitly .send() and return the reply here — merely setting
@@ -263,8 +263,9 @@ async function main(): Promise<void> {
 
   // /health is always registered, valid config or not, so a broken local
   // configuration is reachable and diagnosable instead of just refusing the
-  // connection. Its response reflects configState directly — see
-  // src/routes/health.ts.
+  // connection. Its response reflects configState AND a freshly re-probed
+  // (cached, short TTL) Supabase connectivity check on every request, not
+  // just startup-time state — see src/routes/health.ts.
   server.register(healthRoutes);
 
   if (configState.status === "error") {
@@ -284,8 +285,12 @@ async function main(): Promise<void> {
     // the first thing that does), so this doesn't block /health or force
     // degraded mode by itself; it's logged so the failure is visible
     // before Phase 7 code hits it as a confusing runtime error instead.
+    // This reflects the startup-time check only — /health re-probes on
+    // its own short TTL afterward (src/lib/supabase.ts), so this log line
+    // can go stale the moment connectivity changes; it's a startup record,
+    // not an ongoing status.
     server.log.error(
-      `Supabase credentials failed validation — continuing without a working database client (local environment only).\n${supabaseState.message}`
+      `Supabase readiness check failed — continuing without a working database client (local environment only).\n${supabaseState.message}`
     );
   }
   // Future application routes that depend on `config` can register here —
