@@ -1,7 +1,8 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 // ---------------------------------------------------------------------------
-// Row types — kept in exact sync with supabase/migrations/20260805000000_initial_schema.sql.
+// Row types — kept in exact sync with supabase/migrations/20260805000000_initial_schema.sql
+// and supabase/migrations/20260805100000_multi_tenant_foundation.sql.
 // No live Supabase project exists yet to codegen these from (`supabase gen
 // types typescript`), so they're hand-written here; regenerate/replace once
 // a real project is available, rather than letting these drift from the
@@ -46,8 +47,12 @@ export type DeliveryStatus = "pending" | "sent" | "failed";
 export type WebhookEventType = "post_call_transcription" | "post_call_audio" | "call_initiation_failure";
 export type WebhookProcessingStatus = "received" | "processed" | "failed";
 
+// Matches the migration's businesses_operating_days_valid CHECK constraint.
+export type OperatingDay = "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
+
 export interface CallsRow {
   call_id: string;
+  business_id: string;
   elevenlabs_conversation_id: string;
   elevenlabs_call_sid: string | null;
   start_time: string;
@@ -64,11 +69,19 @@ export interface CallsRow {
   summary: string | null;
   created_at: string;
 }
-export type CallsInsert = Omit<CallsRow, "call_id" | "call_outcome" | "review_status" | "created_at"> &
-  Partial<Pick<CallsRow, "call_id" | "call_outcome" | "review_status" | "created_at">>;
+export type CallsInsert = Omit<
+  CallsRow,
+  "call_id" | "business_id" | "call_outcome" | "review_status" | "created_at"
+> &
+  Partial<Pick<CallsRow, "call_id" | "business_id" | "call_outcome" | "review_status" | "created_at">>;
 export type CallsUpdate = Partial<CallsInsert>;
 
+// Primary key is (business_id, phone), not phone alone — the same phone
+// number can call two different businesses and must resolve to two
+// separate caller profiles, never one shared row (see the migration's
+// callers_pkey comment).
 export interface CallersRow {
+  business_id: string;
   phone: string;
   name: string | null;
   email: string | null;
@@ -76,11 +89,13 @@ export interface CallersRow {
   existing_or_new: ExistingOrNew | null;
   created_at: string;
 }
-export type CallersInsert = Omit<CallersRow, "created_at"> & Partial<Pick<CallersRow, "created_at">>;
+export type CallersInsert = Omit<CallersRow, "business_id" | "created_at"> &
+  Partial<Pick<CallersRow, "business_id" | "created_at">>;
 export type CallersUpdate = Partial<CallersInsert>;
 
 export interface LeadsRow {
   lead_id: string;
+  business_id: string;
   call_id: string;
   lead_type: LeadType;
   areas_of_interest: string | null;
@@ -94,12 +109,13 @@ export interface LeadsRow {
   follow_up_action: string | null;
   created_at: string;
 }
-export type LeadsInsert = Omit<LeadsRow, "lead_id" | "created_at"> &
-  Partial<Pick<LeadsRow, "lead_id" | "created_at">>;
+export type LeadsInsert = Omit<LeadsRow, "lead_id" | "business_id" | "created_at"> &
+  Partial<Pick<LeadsRow, "lead_id" | "business_id" | "created_at">>;
 export type LeadsUpdate = Partial<LeadsInsert>;
 
 export interface NotificationsRow {
   notification_id: string;
+  business_id: string;
   call_id: string;
   type: NotificationType;
   recipient: string;
@@ -110,13 +126,16 @@ export interface NotificationsRow {
 }
 export type NotificationsInsert = Omit<
   NotificationsRow,
-  "notification_id" | "delivery_status" | "created_at"
+  "notification_id" | "business_id" | "delivery_status" | "created_at"
 > &
-  Partial<Pick<NotificationsRow, "notification_id" | "delivery_status" | "created_at">>;
+  Partial<
+    Pick<NotificationsRow, "notification_id" | "business_id" | "delivery_status" | "created_at">
+  >;
 export type NotificationsUpdate = Partial<NotificationsInsert>;
 
 export interface WebhookEventsRow {
   webhook_event_id: string;
+  business_id: string;
   event_type: WebhookEventType;
   elevenlabs_conversation_id: string;
   received_at: string;
@@ -126,10 +145,84 @@ export interface WebhookEventsRow {
 }
 export type WebhookEventsInsert = Omit<
   WebhookEventsRow,
-  "webhook_event_id" | "received_at" | "processing_status"
+  "webhook_event_id" | "business_id" | "received_at" | "processing_status"
 > &
-  Partial<Pick<WebhookEventsRow, "webhook_event_id" | "received_at" | "processing_status">>;
+  Partial<
+    Pick<WebhookEventsRow, "webhook_event_id" | "business_id" | "received_at" | "processing_status">
+  >;
 export type WebhookEventsUpdate = Partial<WebhookEventsInsert>;
+
+// One row per client business — see the multi-tenant foundation migration.
+// faq_content mirrors config.ts's faq.approvedAnswers shape (topic ->
+// {approved, text}); the topic allowlist itself is still fixed, code-level
+// (config.ts's APPROVED_FAQ_TOPICS), not typed as a closed set of keys
+// here, since per-business topic customization isn't built yet.
+export interface BusinessesRow {
+  business_id: string;
+  name: string;
+  greeting: string;
+  identifies_as_automated_assistant: boolean;
+  required_automated_disclosure_phrase: string;
+  time_zone: string;
+  operating_days: OperatingDay[];
+  operating_hours_start: string;
+  operating_hours_end: string;
+  operating_hours_overnight: boolean;
+  faq_content: Record<string, { approved: boolean; text: string | null }>;
+  notification_channels: NotificationType[];
+  notification_recipient_phone: string;
+  notification_recipient_email: string;
+  calls_recorded: boolean;
+  store_recordings: boolean;
+  store_transcripts: boolean;
+  store_summaries: boolean;
+  data_retention_days: number;
+  created_at: string;
+}
+// name, greeting, notification_recipient_phone, and notification_recipient_email
+// have no database default and must be supplied — every other column does
+// (see the migration) and is optional here.
+export type BusinessesInsert = Omit<
+  BusinessesRow,
+  | "business_id"
+  | "identifies_as_automated_assistant"
+  | "required_automated_disclosure_phrase"
+  | "time_zone"
+  | "operating_days"
+  | "operating_hours_start"
+  | "operating_hours_end"
+  | "operating_hours_overnight"
+  | "faq_content"
+  | "notification_channels"
+  | "calls_recorded"
+  | "store_recordings"
+  | "store_transcripts"
+  | "store_summaries"
+  | "data_retention_days"
+  | "created_at"
+> &
+  Partial<
+    Pick<
+      BusinessesRow,
+      | "business_id"
+      | "identifies_as_automated_assistant"
+      | "required_automated_disclosure_phrase"
+      | "time_zone"
+      | "operating_days"
+      | "operating_hours_start"
+      | "operating_hours_end"
+      | "operating_hours_overnight"
+      | "faq_content"
+      | "notification_channels"
+      | "calls_recorded"
+      | "store_recordings"
+      | "store_transcripts"
+      | "store_summaries"
+      | "data_retention_days"
+      | "created_at"
+    >
+  >;
+export type BusinessesUpdate = Partial<BusinessesInsert>;
 
 // Matches the shape @supabase/supabase-js expects from `supabase gen types
 // typescript`, so createClient<Database>() gives real `.from("calls")`
@@ -138,6 +231,7 @@ export type WebhookEventsUpdate = Partial<WebhookEventsInsert>;
 export interface Database {
   public: {
     Tables: {
+      businesses: { Row: BusinessesRow; Insert: BusinessesInsert; Update: BusinessesUpdate };
       calls: { Row: CallsRow; Insert: CallsInsert; Update: CallsUpdate };
       callers: { Row: CallersRow; Insert: CallersInsert; Update: CallersUpdate };
       leads: { Row: LeadsRow; Insert: LeadsInsert; Update: LeadsUpdate };
