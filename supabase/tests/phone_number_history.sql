@@ -141,4 +141,37 @@ exception
 end;
 $$;
 
+-- ---------------------------------------------------------------------
+-- Test 7 (the start_time-only-update gap, fixed by 20260805174000): a
+-- call is inserted VALID under the current number, then updated to move
+-- ONLY its start_time back to before that number was ever assigned —
+-- without touching called_phone at all. Before the fix, the trigger
+-- never fired on a start_time-only UPDATE and this silently succeeded;
+-- it must now be rejected.
+-- ---------------------------------------------------------------------
+do $$
+begin
+  insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_category)
+  values (
+    '00000000-0000-0000-0000-000000002c4',
+    '00000000-0000-0000-0000-000000002b1',
+    'test-phone-history-start-time-bypass',
+    now(),                -- valid right now, under the CURRENT number
+    '+15555550002',
+    'buyer'
+  );
+
+  begin
+    update calls set start_time = now() - interval '1 day' where call_id = '00000000-0000-0000-0000-000000002c4';
+    raise exception 'TEST FAILED: moving start_time (alone, called_phone untouched) to before the current number was ever assigned should have been rejected — this is the exact bypass the start_time trigger-scope fix closes';
+  exception
+    when others then
+      if sqlerrm not like '%was not assigned to business%' then
+        raise exception 'TEST FAILED: expected a "was not assigned to business" rejection from the start_time-only update, got: %', sqlerrm;
+      end if;
+      -- expected — swallow and continue.
+  end;
+end;
+$$;
+
 rollback;

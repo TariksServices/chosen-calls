@@ -1,55 +1,107 @@
 -- Invariant tests for purge_disabled_storage_for_business()
--- (supabase/migrations/20260805171000_storage_preference_purge_workflow.sql)
+-- (supabase/migrations/20260805171000_storage_preference_purge_workflow.sql,
+-- extended by 20260805175000_purge_disabled_storage_webhook_events.sql to
+-- also cover webhook_events.raw_payload).
 --
 -- Everything below runs inside one transaction and is rolled back
 -- unconditionally at the end — see supabase/tests/README.md.
+--
+-- Setup deliberately creates businesses with storage flags ENABLED
+-- first, inserts content while they're enabled (satisfying
+-- calls_storage_preference_check, which would otherwise reject writing
+-- non-null transcript/recording_url/summary against a disabled flag —
+-- content can only ever legitimately exist in this schema because it was
+-- written while the corresponding flag was still true), THEN disables
+-- the flags via a plain settings UPDATE — which does NOT retroactively
+-- touch existing rows, the exact realistic scenario
+-- purge_disabled_storage_for_business exists to clean up afterward.
 
 begin;
 
 -- Two businesses, so cross-tenant isolation can be checked directly, not
--- just asserted in prose. Both start with store_transcripts/recordings/
--- summaries at their table default (false).
-insert into businesses (business_id, name, greeting, notification_recipient_phone, notification_recipient_email)
+-- just asserted in prose. Both start with every storage flag ENABLED —
+-- required for the calls/webhook_events inserts below to be legal at
+-- all under calls_storage_preference_check.
+insert into businesses (
+  business_id, name, greeting, notification_recipient_phone, notification_recipient_email,
+  calls_recorded, store_recordings, store_transcripts, store_summaries,
+  recording_legal_review_confirmed, recording_legal_review_approved_fingerprint
+)
 values
-  ('00000000-0000-0000-0000-0000000000a1', 'Test Business A', 'Hi, this is an automated assistant.', '+15555550100', 'a@example.com'),
-  ('00000000-0000-0000-0000-0000000000a2', 'Test Business B', 'Hi, this is an automated assistant.', '+15555550100', 'b@example.com');
+  ('00000000-0000-0000-0000-0000000000a1', 'Test Business A', 'Hi, this is an automated assistant.', '+15555550100', 'a@example.com',
+   true, true, true, true, true,
+   encode(digest(concat_ws('|', 'calls_recorded=true', 'store_recordings=true', 'store_transcripts=true', 'store_summaries=true', 'data_retention_days=90'), 'sha256'), 'hex')),
+  ('00000000-0000-0000-0000-0000000000a2', 'Test Business B', 'Hi, this is an automated assistant.', '+15555550100', 'b@example.com',
+   true, true, true, true, true,
+   encode(digest(concat_ws('|', 'calls_recorded=true', 'store_recordings=true', 'store_transcripts=true', 'store_summaries=true', 'data_retention_days=90'), 'sha256'), 'hex'));
 
--- One call each, inserted with service_role-equivalent privileges (this
--- script is assumed to run as a role that bypasses RLS / has full table
--- access, e.g. the Postgres superuser or service_role — the same
--- assumption every migration in this project already makes about who
--- writes to these tables).
+-- One call each, WITH content — legal at insert time since every flag is
+-- currently enabled.
 insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_category, transcript, recording_url, summary)
 values
   ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000a1', 'test-purge-a', now(), '+15555550100', 'buyer', 'call A transcript', 'https://example.com/a.mp3', 'call A summary'),
   ('00000000-0000-0000-0000-0000000000c2', '00000000-0000-0000-0000-0000000000a2', 'test-purge-b', now(), '+15555550100', 'buyer', 'call B transcript', 'https://example.com/b.mp3', 'call B summary');
 
+-- One webhook_events row each, WITH content at all three redaction-target
+-- paths — also legal/untouched at insert time since every flag is
+-- currently enabled (redact_disabled_webhook_content has nothing to
+-- strip when the flags say the content is allowed).
+insert into webhook_events (webhook_event_id, business_id, event_type, elevenlabs_conversation_id, raw_payload)
+values
+  ('00000000-0000-0000-0000-0000000000w1', '00000000-0000-0000-0000-0000000000a1', 'post_call_transcription', 'test-purge-webhook-a',
+   '{"data": {"transcript": ["a"], "analysis": {"transcript_summary": "sum a"}}, "full_audio": "audio-a"}'::jsonb),
+  ('00000000-0000-0000-0000-0000000000w2', '00000000-0000-0000-0000-0000000000a2', 'post_call_transcription', 'test-purge-webhook-b',
+   '{"data": {"transcript": ["b"], "analysis": {"transcript_summary": "sum b"}}, "full_audio": "audio-b"}'::jsonb);
+
+-- Now disable every storage flag for business A only — a plain settings
+-- UPDATE, which does NOT retroactively touch the rows just inserted
+-- above. This is the realistic "prohibited data left behind" state
+-- purge_disabled_storage_for_business exists to clean up.
+update businesses
+  set calls_recorded = false, store_recordings = false, store_transcripts = false, store_summaries = false
+  where business_id = '00000000-0000-0000-0000-0000000000a1';
+
 -- ---------------------------------------------------------------------
--- Test 1: dry_run = true reports counts but does NOT mutate anything.
+-- Test 1: dry_run = true reports counts but does NOT mutate anything —
+-- for both calls and webhook_events.
 -- ---------------------------------------------------------------------
 do $$
 declare
-  v_rows_reported integer;
+  v_calls_rows_reported integer;
+  v_webhook_rows_reported integer;
   v_transcript_after text;
+  v_webhook_payload_after jsonb;
 begin
-  select rows_affected into v_rows_reported
+  select rows_affected into v_calls_rows_reported
     from purge_disabled_storage_for_business('00000000-0000-0000-0000-0000000000a1', true)
-    where purged_column_name = 'transcript';
+    where purged_table_name = 'calls' and purged_column_name = 'transcript';
+  if v_calls_rows_reported is distinct from 1 then
+    raise exception 'TEST FAILED: dry run should report 1 affected row for calls.transcript, got %', v_calls_rows_reported;
+  end if;
 
-  if v_rows_reported is distinct from 1 then
-    raise exception 'TEST FAILED: dry run should report 1 affected row for calls.transcript, got %', v_rows_reported;
+  select rows_affected into v_webhook_rows_reported
+    from purge_disabled_storage_for_business('00000000-0000-0000-0000-0000000000a1', true)
+    where purged_table_name = 'webhook_events' and purged_column_name = 'raw_payload.data.transcript';
+  if v_webhook_rows_reported is distinct from 1 then
+    raise exception 'TEST FAILED: dry run should report 1 affected row for webhook_events.raw_payload.data.transcript, got %', v_webhook_rows_reported;
   end if;
 
   select transcript into v_transcript_after from calls where call_id = '00000000-0000-0000-0000-0000000000c1';
   if v_transcript_after is distinct from 'call A transcript' then
-    raise exception 'TEST FAILED: dry run must not mutate data — transcript changed to %', v_transcript_after;
+    raise exception 'TEST FAILED: dry run must not mutate calls data — transcript changed to %', v_transcript_after;
+  end if;
+
+  select raw_payload into v_webhook_payload_after from webhook_events where webhook_event_id = '00000000-0000-0000-0000-0000000000w1';
+  if v_webhook_payload_after #> '{data,transcript}' is null then
+    raise exception 'TEST FAILED: dry run must not mutate webhook_events data — transcript path was removed';
   end if;
 end;
 $$;
 
 -- ---------------------------------------------------------------------
--- Test 2: a real (non-dry-run) purge nulls exactly the disabled columns,
--- and only for the targeted business — cross-tenant isolation.
+-- Test 2: a real (non-dry-run) purge redacts exactly the disabled
+-- columns in BOTH calls and webhook_events, only for the targeted
+-- business — cross-tenant isolation across both tables.
 -- ---------------------------------------------------------------------
 do $$
 declare
@@ -57,26 +109,42 @@ declare
   v_a_recording text;
   v_a_summary text;
   v_b_transcript text;
+  v_a_payload jsonb;
+  v_b_payload jsonb;
 begin
   perform * from purge_disabled_storage_for_business('00000000-0000-0000-0000-0000000000a1', false);
 
   select transcript, recording_url, summary into v_a_transcript, v_a_recording, v_a_summary
     from calls where call_id = '00000000-0000-0000-0000-0000000000c1';
-
   if v_a_transcript is not null or v_a_recording is not null or v_a_summary is not null then
-    raise exception 'TEST FAILED: business A call should have all three columns nulled (store_transcripts/recordings/summaries all default false), got transcript=%, recording_url=%, summary=%',
+    raise exception 'TEST FAILED: business A call should have all three columns nulled, got transcript=%, recording_url=%, summary=%',
       v_a_transcript, v_a_recording, v_a_summary;
   end if;
 
   select transcript into v_b_transcript from calls where call_id = '00000000-0000-0000-0000-0000000000c2';
   if v_b_transcript is distinct from 'call B transcript' then
-    raise exception 'TEST FAILED (cross-tenant isolation): purging business A must not touch business B — transcript changed to %', v_b_transcript;
+    raise exception 'TEST FAILED (cross-tenant isolation): purging business A must not touch business B calls — transcript changed to %', v_b_transcript;
+  end if;
+
+  select raw_payload into v_a_payload from webhook_events where webhook_event_id = '00000000-0000-0000-0000-0000000000w1';
+  if v_a_payload #> '{data,transcript}' is not null
+    or v_a_payload #> '{data,analysis,transcript_summary}' is not null
+    or v_a_payload #> '{full_audio}' is not null
+  then
+    raise exception 'TEST FAILED: business A webhook_events.raw_payload should have all three paths stripped, got %', v_a_payload;
+  end if;
+
+  select raw_payload into v_b_payload from webhook_events where webhook_event_id = '00000000-0000-0000-0000-0000000000w2';
+  if v_b_payload #> '{data,transcript}' is null then
+    raise exception 'TEST FAILED (cross-tenant isolation): purging business A must not touch business B webhook_events — transcript path was removed';
   end if;
 end;
 $$;
 
 -- ---------------------------------------------------------------------
--- Test 3: the real purge wrote exactly the expected audit log rows.
+-- Test 3: the real purge wrote exactly the expected audit log rows — 3
+-- for calls (transcript/recording_url/summary) + 3 for webhook_events
+-- (the same three, prefixed with raw_payload.*).
 -- ---------------------------------------------------------------------
 do $$
 declare
@@ -87,32 +155,23 @@ begin
     where business_id = '00000000-0000-0000-0000-0000000000a1'
       and purge_type = 'storage_preference_redaction';
 
-  if v_audit_count is distinct from 3 then
-    raise exception 'TEST FAILED: expected exactly 3 audit rows (transcript, recording_url, summary), got %', v_audit_count;
+  if v_audit_count is distinct from 6 then
+    raise exception 'TEST FAILED: expected exactly 6 audit rows (3 calls columns + 3 webhook_events paths), got %', v_audit_count;
   end if;
 end;
 $$;
 
 -- ---------------------------------------------------------------------
--- Test 4: purging a business whose settings are already all-enabled (no
+-- Test 4: purging a business whose settings are still all-enabled (no
 -- disabled column) reports and mutates nothing.
 -- ---------------------------------------------------------------------
 do $$
 declare
   v_row_count integer;
 begin
-  update businesses
-    set calls_recorded = true, store_recordings = true, store_transcripts = true, store_summaries = true,
-        recording_legal_review_confirmed = true,
-        recording_legal_review_approved_fingerprint = encode(
-          digest(concat_ws('|', 'calls_recorded=true', 'store_recordings=true', 'store_transcripts=true', 'store_summaries=true', 'data_retention_days=90'), 'sha256'),
-          'hex'
-        )
-    where business_id = '00000000-0000-0000-0000-0000000000a2';
-
   select count(*) into v_row_count from purge_disabled_storage_for_business('00000000-0000-0000-0000-0000000000a2', false);
   if v_row_count is distinct from 0 then
-    raise exception 'TEST FAILED: a business with everything enabled should have nothing to purge, got % rows reported', v_row_count;
+    raise exception 'TEST FAILED: a business with everything still enabled should have nothing to purge, got % rows reported', v_row_count;
   end if;
 end;
 $$;

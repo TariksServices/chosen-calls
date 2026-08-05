@@ -16,11 +16,13 @@ values
   ('00000000-0000-0000-0000-0000000000d1', 'Retention Test A', 'Hi, this is an automated assistant.', '+15555550100', 'a@example.com', 1),
   ('00000000-0000-0000-0000-0000000000d2', 'Retention Test B', 'Hi, this is an automated assistant.', '+15555550100', 'b@example.com', 365);
 
--- Business A: one expired call (2 days old), one fresh call (today).
-insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_category)
+-- Business A: one expired call (2 days old, from a caller who has NO
+-- other calls — their profile should be swept), one fresh call (today,
+-- from a DIFFERENT caller who should survive because this call does).
+insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_phone, caller_category)
 values
-  ('00000000-0000-0000-0000-0000000000f1', '00000000-0000-0000-0000-0000000000d1', 'test-retention-expired', now() - interval '2 days', '+15555550100', 'buyer'),
-  ('00000000-0000-0000-0000-0000000000f2', '00000000-0000-0000-0000-0000000000d1', 'test-retention-fresh', now(), '+15555550100', 'buyer');
+  ('00000000-0000-0000-0000-0000000000f1', '00000000-0000-0000-0000-0000000000d1', 'test-retention-expired', now() - interval '2 days', '+15555550100', '+15555559999', 'buyer'),
+  ('00000000-0000-0000-0000-0000000000f2', '00000000-0000-0000-0000-0000000000d1', 'test-retention-fresh', now(), '+15555550100', '+15555557777', 'buyer');
 
 -- Business B: a call that LOOKS old by absolute age (2 days) but is well
 -- within B's own 365-day retention window — must survive. This is the
@@ -38,10 +40,16 @@ values ('00000000-0000-0000-0000-000000001a1', '00000000-0000-0000-0000-00000000
 insert into notifications (notification_id, business_id, call_id, type, recipient)
 values ('00000000-0000-0000-0000-000000001a2', '00000000-0000-0000-0000-0000000000d1', '00000000-0000-0000-0000-0000000000f1', 'sms', '+15555550100');
 
--- A caller profile, to confirm this table is genuinely untouched (no
--- expiry logic exists for it — see the migration's comment on why).
+-- Two caller profiles, both "old" by created_at alone (400 days) — the
+-- point of this pair is that created_at age is NOT what decides their
+-- fate. caller-9999 is only ever linked to the EXPIRED call (f1) and
+-- should be swept once that call is gone. caller-7777 is linked to the
+-- FRESH call (f2) and must survive even though their own created_at
+-- looks just as old — because they still have a call on file.
 insert into callers (business_id, phone, created_at)
-values ('00000000-0000-0000-0000-0000000000d1', '+15555559999', now() - interval '400 days');
+values
+  ('00000000-0000-0000-0000-0000000000d1', '+15555559999', now() - interval '400 days'),
+  ('00000000-0000-0000-0000-0000000000d1', '+15555557777', now() - interval '400 days');
 
 -- An expired webhook_events row on business A.
 insert into webhook_events (webhook_event_id, business_id, event_type, elevenlabs_conversation_id, received_at, raw_payload)
@@ -108,15 +116,30 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------
--- Test 4: callers is never touched — no expiry logic exists for it.
+-- Test 4: callers is swept based on "any remaining calls," not
+-- created_at age. Both profiles here are equally "old" by created_at —
+-- only their relationship to a surviving call determines the outcome.
 -- ---------------------------------------------------------------------
 do $$
 declare
-  v_caller_exists boolean;
+  v_orphaned_caller_exists boolean;
+  v_linked_caller_exists boolean;
+  v_audit_callers_count integer;
 begin
-  select exists(select 1 from callers where business_id = '00000000-0000-0000-0000-0000000000d1' and phone = '+15555559999') into v_caller_exists;
-  if not v_caller_exists then
-    raise exception 'TEST FAILED: callers must never be purged by this function (see the migration''s comment on why) — the 400-day-old caller profile was deleted anyway';
+  select exists(select 1 from callers where business_id = '00000000-0000-0000-0000-0000000000d1' and phone = '+15555559999') into v_orphaned_caller_exists;
+  if v_orphaned_caller_exists then
+    raise exception 'TEST FAILED: caller +15555559999 was only ever linked to the now-expired call (f1) and should have been swept — created_at age alone (400 days) is not the deciding signal, "no remaining calls" is';
+  end if;
+
+  select exists(select 1 from callers where business_id = '00000000-0000-0000-0000-0000000000d1' and phone = '+15555557777') into v_linked_caller_exists;
+  if not v_linked_caller_exists then
+    raise exception 'TEST FAILED: caller +15555557777 is linked to the FRESH call (f2), which survives — their profile must survive too, despite an equally "old" created_at';
+  end if;
+
+  select count(*) into v_audit_callers_count from data_purge_audit_log
+    where business_id = '00000000-0000-0000-0000-0000000000d1' and purge_type = 'retention_expiry' and table_name = 'callers';
+  if v_audit_callers_count is distinct from 1 then
+    raise exception 'TEST FAILED: expected exactly 1 audit row for the callers sweep, got %', v_audit_callers_count;
   end if;
 end;
 $$;

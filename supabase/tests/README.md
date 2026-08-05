@@ -50,9 +50,14 @@ DATABASE_URL="postgres://..." ./supabase/tests/concurrent_settings_race.sh
 
 - `storage_preference_purge.sql` — `purge_disabled_storage_for_business()`:
   dry-run doesn't mutate, real run only touches columns whose flag is
-  actually disabled, audit log gets exactly the rows a real purge should
-  produce, and a business A purge never touches business B's `calls` rows
-  (cross-tenant isolation).
+  actually disabled — in BOTH `calls` (transcript/recording_url/summary)
+  and `webhook_events.raw_payload` (the same three paths, added by
+  `20260805175000`) — audit log gets exactly the rows a real purge should
+  produce, and a business A purge never touches business B's rows in
+  either table (cross-tenant isolation). Setup deliberately writes content
+  while storage flags are enabled, then disables them afterward, matching
+  the only way this schema allows prohibited content to exist in the
+  first place.
 - `webhook_payload_redaction.sql` — `redact_disabled_webhook_content()`:
   disabled-flag paths are stripped before the row is ever readable,
   enabled-flag content survives untouched, and a payload missing an
@@ -60,16 +65,24 @@ DATABASE_URL="postgres://..." ./supabase/tests/concurrent_settings_race.sh
   comment describes).
 - `retention_purge.sql` — `purge_expired_data()`: an expired call is
   deleted and cascades to its lead/notification, a call within the
-  retention window survives, `callers` is never touched, and business A's
-  retention window purging never touches business B's still-fresh data
-  even when B's `data_retention_days` is longer (cross-tenant isolation).
+  retention window survives, and business A's retention window purging
+  never touches business B's still-fresh data even when B's
+  `data_retention_days` is longer (cross-tenant isolation). `callers` is
+  swept based on whether they have any remaining `calls` row after the
+  same run's calls purge (added by `20260805176000`) — asserted with two
+  equally-"old" caller profiles that resolve oppositely depending only on
+  whether their own call survived, proving `created_at` age isn't what's
+  actually deciding the outcome.
 - `phone_number_history.sql` — the history table and rewritten
   `calls_called_phone_check`: a number reassignment closes the old
   assignment and opens a new one automatically, a call timestamped during
   the FORMER assignment period still validates correctly (the actual bug
   this feature fixes), a call timestamped outside any assignment period is
-  rejected, and the EXCLUDE constraint rejects an attempt to assign the
-  same number to two businesses over an overlapping period.
+  rejected, the EXCLUDE constraint rejects an attempt to assign the same
+  number to two businesses over an overlapping period, and an UPDATE that
+  changes ONLY `start_time` (never touching `called_phone`) is now also
+  re-validated and rejected when it moves outside the assignment period —
+  the trigger-scope gap closed by `20260805174000`.
 - `concurrent_settings_race.sh` — the `FOR SHARE` locking added across
   `calls_storage_preference_check`, `calls_called_phone_check`, and
   `notifications_recipient_check`: a concurrent business-settings UPDATE
