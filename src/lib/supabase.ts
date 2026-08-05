@@ -419,8 +419,16 @@ const CONNECTIVITY_CHECK_TIMEOUT_MS = 5000;
 // same migration, so business_id serves this table too without touching
 // `phone` (caller PII) at all — no more need for a table-specific
 // exception here.
+//
+// `business_members` is included for the same "catch a partially-applied
+// migration" reason: it's created by the auth_rls_policies migration
+// alongside the actual per-business RLS policies (see that migration's
+// comment) — without this entry, a deployment where that migration never
+// ran, or errored out before creating this table, would still report
+// itself healthy, right up until the first real auth-scoped read fails.
 const EXPECTED_TABLES = [
   { table: "businesses", existenceCheckColumn: "business_id" },
+  { table: "business_members", existenceCheckColumn: "business_id" },
   { table: "calls", existenceCheckColumn: "business_id" },
   { table: "callers", existenceCheckColumn: "business_id" },
   { table: "leads", existenceCheckColumn: "business_id" },
@@ -464,9 +472,10 @@ async function verifyTableReachable(entry: (typeof EXPECTED_TABLES)[number]): Pr
 // Verifies every table this codebase depends on exists and is queryable —
 // not just `calls` — so a partially-applied migration (e.g. the SQL file
 // was run but errored out partway through) is caught before a real call
-// tries to write to a table that was never actually created. Runs all six
-// checks concurrently: they're independent, and this keeps the overall
-// wall-clock cost close to one query's worth, not six.
+// tries to write to a table that was never actually created. Runs all
+// EXPECTED_TABLES.length checks concurrently: they're independent, and
+// this keeps the overall wall-clock cost close to one query's worth, not
+// one per table.
 export async function verifySupabaseConnectivity(): Promise<void> {
   const results = await Promise.allSettled(
     EXPECTED_TABLES.map((entry) => verifyTableReachable(entry))
