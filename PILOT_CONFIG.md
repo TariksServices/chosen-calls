@@ -687,8 +687,33 @@ than silently assumed to be handled:
   exposes raw response headers at all — research not done, and not
   justified for this pilot's risk level given how contrived the scenario
   is (a misconfigured URL that coincidentally points at a real,
-  array-returning JSON API across all six expected table paths).
+  array-returning JSON API across every expected table path).
   Accepted as-is, not a gap chased further right now.
+- **Known limitation: `businesses` table validation is intentionally
+  partial — one rule enforced in SQL, the rest deliberately deferred to
+  Phase 16.** The `businesses_disclosure_phrase_in_greeting` CHECK
+  constraint (`supabase/migrations/20260805120000_businesses_disclosure_check.sql`)
+  requires `greeting` to contain `required_automated_disclosure_phrase`
+  (case-insensitive substring) whenever `identifies_as_automated_assistant`
+  is true — mirroring config.ts's `IDENTIFIES_AS_AUTOMATED`/
+  `CALL_GREETING`/`REQUIRED_AUTOMATED_DISCLOSURE_PHRASE` consistency check
+  above, and the one rule judged cheap and unambiguous enough to enforce
+  exactly at the database layer. Everything else config.ts validates today
+  is deliberately NOT replicated as `businesses` CHECK constraints:
+  time-zone/operating-hours internal consistency, notification recipient
+  phone/email format, the *reverse* disclosure-phrase direction (a greeting
+  must NOT contain the phrase when `identifies_as_automated_assistant` is
+  false — see the true-case/false-case gaps discussed above, which apply
+  here too), FAQ content/fingerprint rules, qualification-rule approval,
+  and the recording/retention fingerprint beyond what the multi-tenant
+  foundation migration's own CHECK constraints already cover. Two
+  independently-maintained copies of the same validation logic is real
+  drift risk, not free redundancy — and `businesses` isn't the live
+  runtime config source yet; config.ts's env vars still are, until Phase 16
+  wires up a real per-business settings write path (see
+  `AUTH_ARCHITECTURE.md` §4) that reuses config.ts's actual validation
+  logic instead of re-deriving it as SQL. Accepted as a standing gap until
+  that phase, not a config bug or an oversight in this migration.
 - **Calendar and CRM identifiers are informational-only free text.**
   `CALENDAR_SYSTEM` and `CRM_PROVIDER` are read and exposed so a value can
   be pre-configured ahead of Phase 6, but — since

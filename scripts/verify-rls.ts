@@ -209,21 +209,61 @@ async function cleanupBusiness(seeded: SeededBusiness): Promise<void> {
   // -> businesses is ON DELETE CASCADE), so deleting the business alone
   // would suffice, but being explicit here means a partial failure doesn't
   // silently leave orphaned rows in other tables.
-  await adminClient.from("notifications").delete().eq("notification_id", seeded.notificationId);
-  await adminClient.from("leads").delete().eq("lead_id", seeded.leadId);
-  await adminClient
+  //
+  // Every deletion below is attempted regardless of earlier ones failing
+  // (best-effort cleanup — one failed delete shouldn't stop the rest from
+  // being attempted), but every error is collected and thrown at the end.
+  // Silently discarding these (the previous behavior) meant a real
+  // deletion failure against a real project would still print "Cleanup
+  // complete" — indistinguishable from an actually-clean run.
+  const failures: string[] = [];
+
+  const { error: notificationError } = await adminClient
+    .from("notifications")
+    .delete()
+    .eq("notification_id", seeded.notificationId);
+  if (notificationError) failures.push(`notifications: ${notificationError.message}`);
+
+  const { error: leadError } = await adminClient
+    .from("leads")
+    .delete()
+    .eq("lead_id", seeded.leadId);
+  if (leadError) failures.push(`leads: ${leadError.message}`);
+
+  const { error: callerError } = await adminClient
     .from("callers")
     .delete()
     .eq("business_id", seeded.businessId)
     .eq("phone", seeded.callerPhone);
-  await adminClient.from("calls").delete().eq("call_id", seeded.callId);
-  await adminClient
+  if (callerError) failures.push(`callers: ${callerError.message}`);
+
+  const { error: callError } = await adminClient
+    .from("calls")
+    .delete()
+    .eq("call_id", seeded.callId);
+  if (callError) failures.push(`calls: ${callError.message}`);
+
+  const { error: memberError } = await adminClient
     .from("business_members")
     .delete()
     .eq("user_id", seeded.userId)
     .eq("business_id", seeded.businessId);
-  await adminClient.from("businesses").delete().eq("business_id", seeded.businessId);
-  await adminClient.auth.admin.deleteUser(seeded.userId);
+  if (memberError) failures.push(`business_members: ${memberError.message}`);
+
+  const { error: businessError } = await adminClient
+    .from("businesses")
+    .delete()
+    .eq("business_id", seeded.businessId);
+  if (businessError) failures.push(`businesses: ${businessError.message}`);
+
+  const { error: userError } = await adminClient.auth.admin.deleteUser(seeded.userId);
+  if (userError) failures.push(`auth user ${seeded.userId}: ${userError.message}`);
+
+  if (failures.length > 0) {
+    throw new Error(
+      `cleanup for business ${seeded.label} (${seeded.businessId}) left ${failures.length} row(s)/resource(s) behind: ${failures.join("; ")}`
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -231,16 +271,32 @@ async function cleanupBusiness(seeded: SeededBusiness): Promise<void> {
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  console.log(
-    "Seeding two test businesses (A, B) with one row in every client-scoped table each..."
-  );
-  const businessA = await seedBusiness("A");
-  const businessB = await seedBusiness("B");
-  console.log(
-    `Seeded business A (${businessA.businessId}) and business B (${businessB.businessId}).\n`
-  );
+  // Declared outside the try so the finally block can clean up whatever
+  // was actually created even if seeding itself fails partway through
+  // (e.g. business A seeds fine but business B's insert fails) — seeding
+  // used to run before the try/finally entirely, which meant a failure
+  // there left business A's rows and auth user permanently orphaned in a
+  // real project with no cleanup attempt at all.
+  let businessA: SeededBusiness | undefined;
+  let businessB: SeededBusiness | undefined;
 
   try {
+    console.log(
+      "Seeding two test businesses (A, B) with one row in every client-scoped table each..."
+    );
+    businessA = await seedBusiness("A");
+    businessB = await seedBusiness("B");
+    // Local consts, narrowed to SeededBusiness (not | undefined), for
+    // every read below. TypeScript can't carry the outer `let` variables'
+    // narrowing into the closures further down (writeAttempts' `run`
+    // functions, the `.every` callback) since it can't prove they run
+    // before some later reassignment — these consts sidestep that.
+    const seededA = businessA;
+    const seededB = businessB;
+    console.log(
+      `Seeded business A (${seededA.businessId}) and business B (${seededB.businessId}).\n`
+    );
+
     // -----------------------------------------------------------------
     // Step 3/4: sign in as user A via the real client-side codepath, then
     // for every client-scoped table run an unfiltered select * and assert
@@ -248,8 +304,8 @@ async function main(): Promise<void> {
     // -----------------------------------------------------------------
     const clientA = newAnonClient();
     const { error: signInAError } = await clientA.auth.signInWithPassword({
-      email: businessA.userEmail,
-      password: businessA.userPassword,
+      email: seededA.userEmail,
+      password: seededA.userPassword,
     });
     record(
       "step 3",
@@ -262,7 +318,7 @@ async function main(): Promise<void> {
       const { data, error } = await clientA.from(table).select("*");
       const ids = (data ?? []).map((r) => (r as { business_id: string }).business_id);
       const onlyBusinessA =
-        !error && ids.length > 0 && ids.every((id) => id === businessA.businessId);
+        !error && ids.length > 0 && ids.every((id) => id === seededA.businessId);
       record(
         "step 4",
         `user A's unfiltered select on "${table}" returns only business A's row(s)`,
@@ -282,9 +338,9 @@ async function main(): Promise<void> {
       column: string;
       value: string;
     }[] = [
-      { table: "calls", column: "call_id", value: businessB.callId },
-      { table: "leads", column: "lead_id", value: businessB.leadId },
-      { table: "notifications", column: "notification_id", value: businessB.notificationId },
+      { table: "calls", column: "call_id", value: seededB.callId },
+      { table: "leads", column: "lead_id", value: seededB.leadId },
+      { table: "notifications", column: "notification_id", value: seededB.notificationId },
     ];
     for (const probe of crossTenantProbes) {
       const { data, error } = await clientA
@@ -303,8 +359,8 @@ async function main(): Promise<void> {
       const { data, error } = await clientA
         .from("callers")
         .select("*")
-        .eq("business_id", businessB.businessId)
-        .eq("phone", businessB.callerPhone);
+        .eq("business_id", seededB.businessId)
+        .eq("phone", seededB.callerPhone);
       const passed = !error && Array.isArray(data) && data.length === 0;
       record(
         "step 5",
@@ -343,7 +399,7 @@ async function main(): Promise<void> {
           const { error } = await clientA
             .from("businesses")
             .update({ name: "hijacked" })
-            .eq("business_id", businessA.businessId);
+            .eq("business_id", seededA.businessId);
           return { error };
         },
       },
@@ -354,7 +410,7 @@ async function main(): Promise<void> {
           const { error } = await clientA
             .from("businesses")
             .delete()
-            .eq("business_id", businessB.businessId);
+            .eq("business_id", seededB.businessId);
           return { error };
         },
       },
@@ -364,7 +420,7 @@ async function main(): Promise<void> {
         run: async () => {
           const { error } = await clientA
             .from("business_members")
-            .insert({ user_id: businessA.userId, business_id: businessB.businessId });
+            .insert({ user_id: seededA.userId, business_id: seededB.businessId });
           return { error };
         },
       },
@@ -373,7 +429,7 @@ async function main(): Promise<void> {
         op: "insert",
         run: async () => {
           const { error } = await clientA.from("calls").insert({
-            business_id: businessA.businessId,
+            business_id: seededA.businessId,
             elevenlabs_conversation_id: `should-not-insert-${randomUUID()}`,
             elevenlabs_call_sid: null,
             start_time: new Date().toISOString(),
@@ -397,7 +453,7 @@ async function main(): Promise<void> {
           const { error } = await clientA
             .from("calls")
             .update({ summary: "hijacked" })
-            .eq("call_id", businessA.callId);
+            .eq("call_id", seededA.callId);
           return { error };
         },
       },
@@ -405,7 +461,7 @@ async function main(): Promise<void> {
         table: "calls",
         op: "delete",
         run: async () => {
-          const { error } = await clientA.from("calls").delete().eq("call_id", businessB.callId);
+          const { error } = await clientA.from("calls").delete().eq("call_id", seededB.callId);
           return { error };
         },
       },
@@ -416,7 +472,7 @@ async function main(): Promise<void> {
           const { error } = await clientA
             .from("leads")
             .update({ budget: "hijacked" })
-            .eq("lead_id", businessA.leadId);
+            .eq("lead_id", seededA.leadId);
           return { error };
         },
       },
@@ -427,7 +483,7 @@ async function main(): Promise<void> {
           const { error } = await clientA
             .from("notifications")
             .update({ delivery_status: "sent" })
-            .eq("notification_id", businessA.notificationId);
+            .eq("notification_id", seededA.notificationId);
           return { error };
         },
       },
@@ -438,8 +494,8 @@ async function main(): Promise<void> {
           const { error } = await clientA
             .from("callers")
             .update({ name: "hijacked" })
-            .eq("business_id", businessA.businessId)
-            .eq("phone", businessA.callerPhone);
+            .eq("business_id", seededA.businessId)
+            .eq("phone", seededA.callerPhone);
           return { error };
         },
       },
@@ -469,10 +525,14 @@ async function main(): Promise<void> {
         error ? error.message : "no error — table was reachable"
       );
     }
-  } finally {
+
     // -----------------------------------------------------------------
     // Step 7: repeat the read tests fully logged out (anon key, no
-    // session) — assert zero rows everywhere, including businesses.
+    // session) — assert zero rows everywhere, including businesses. This
+    // is a real assertion, not cleanup, so it belongs in the try block —
+    // it previously lived in `finally`, which meant it silently ran even
+    // after an earlier step threw, muddying what "cleanup" vs
+    // "verification" actually means in this script.
     // -----------------------------------------------------------------
     const loggedOutClient = newAnonClient();
     for (const table of ["businesses", "business_members", ...CLIENT_SCOPED_TABLES] as const) {
@@ -485,11 +545,42 @@ async function main(): Promise<void> {
         error ? `rejected outright: ${error.message}` : `${data?.length ?? "?"} row(s) returned`
       );
     }
-
+  } finally {
+    // -----------------------------------------------------------------
+    // Cleanup — runs whether the try block passed, failed an assertion,
+    // or threw. Only cleans up whichever of businessA/businessB actually
+    // got seeded. Each cleanup's outcome is recorded as a real PASS/FAIL
+    // result (not just logged), and a failure here does NOT abort before
+    // attempting the other business's cleanup — best-effort, both
+    // attempted, both outcomes surfaced.
+    // -----------------------------------------------------------------
     console.log("\nCleaning up seeded test data and auth users...");
-    await cleanupBusiness(businessA);
-    await cleanupBusiness(businessB);
-    console.log("Cleanup complete.\n");
+    if (businessA) {
+      try {
+        await cleanupBusiness(businessA);
+        record("cleanup", "business A cleanup left no residual test data", true);
+      } catch (err) {
+        record(
+          "cleanup",
+          "business A cleanup left no residual test data",
+          false,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+    if (businessB) {
+      try {
+        await cleanupBusiness(businessB);
+        record("cleanup", "business B cleanup left no residual test data", true);
+      } catch (err) {
+        record(
+          "cleanup",
+          "business B cleanup left no residual test data",
+          false,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
   }
 }
 

@@ -142,7 +142,7 @@ type InfraCheckState = { status: "ok" } | { status: "error"; message: string };
 // rather than crashing before main() ever runs (which a static top-level
 // import would do). Beyond the credential presence check, this awaits
 // src/lib/supabase.ts's own cached getSupabaseConnectivityState(), which
-// performs a real per-table query (all five expected tables, not just
+// performs a real per-table query (every expected table, not just
 // `calls`) — so a revoked key, wrong project, an anon key mistakenly used
 // in place of the service role key, or a partially-applied migration is
 // caught here too, not just "two strings were non-blank." Caching lives
@@ -227,27 +227,40 @@ async function main(): Promise<void> {
 
   const server = Fastify({ logger: true });
 
-  // Enforced guard, not a comment: while configuration is invalid, no route
-  // other than /health may run — this hook runs before any route handler,
-  // on every request, regardless of what gets registered below (now or in
-  // the future). A developer who adds `server.register(someNewRoute)`
-  // without ever reading this file still can't bypass it, because nothing
-  // here depends on them noticing a comment. In practice this guard is only
-  // ever reachable in a confidently-local environment now — a deployed or
+  // Enforced guard, not a comment: while configuration is invalid OR
+  // Supabase is unreachable, no route other than /health may run — this
+  // hook runs before any route handler, on every request, regardless of
+  // what gets registered below (now or in the future). A developer who
+  // adds `server.register(someNewRoute)` without ever reading this file
+  // still can't bypass it, because nothing here depends on them noticing a
+  // comment. In practice the config half of this guard is only ever
+  // reachable in a confidently-local environment now — a deployed or
   // ambiguous one with invalid config already exited above — but it stays
   // enforced unconditionally rather than relying on that exit as the only
   // line of defense.
+  //
+  // The Supabase half is the part that matters post-startup, not just at
+  // boot: connectivity was fine when main() checked it above, but nothing
+  // stops the database from becoming unreachable afterward (network
+  // partition, revoked key, project paused) — startup.ts's own exit-on-
+  // invalid-infra logic only ever runs once, before the server starts
+  // listening. Re-checking here, on every request, via
+  // getSupabaseReadiness()'s cached-with-short-TTL state (src/lib/
+  // supabase.ts) is what actually keeps that promise alive for the whole
+  // process lifetime, not just the first few seconds. No route in this
+  // codebase depends on Supabase yet (Phase 7 builds the first one), so
+  // this can't yet be observed failing anything real — but the guard
+  // needs to be correct before that phase starts, not retrofitted once a
+  // request silently hits a dead database client.
   server.addHook("onRequest", async (request, reply) => {
     const state = getConfigState();
+    const supabaseReadiness = await getSupabaseReadiness();
     const pathname = request.url.split("?")[0];
-    if (state.status === "error" && pathname !== "/health") {
-      // Blocking is still keyed only on config state, unchanged — Supabase
-      // connectivity alone doesn't block other routes. Fetching current
-      // Supabase state here (cached, so this rarely triggers a fresh
-      // probe) only so the body this renders (a blocked request still
-      // gets a health-shaped response) stays consistent with what a
-      // direct /health hit would show.
-      const { statusCode, body } = getHealthResponse(state, await getSupabaseReadiness(), {
+    if (
+      (state.status === "error" || supabaseReadiness.status === "error") &&
+      pathname !== "/health"
+    ) {
+      const { statusCode, body } = getHealthResponse(state, supabaseReadiness, {
         exposeDetailedErrors: isLocalEnvironment,
       });
       // Must explicitly .send() and return the reply here — merely setting
