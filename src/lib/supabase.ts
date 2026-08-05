@@ -7,16 +7,23 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 // types typescript`), so they're hand-written here; regenerate/replace once
 // a real project is available, rather than letting these drift from the
 // migration silently.
+//
+// Deliberately `type`, not `interface`, for every one of these (confirmed
+// against the currently installed @supabase/supabase-js@2.112.0 +
+// typescript@6.0.3): declaring a table's Row/Insert/Update as a named
+// `interface` breaks generic inference on `.from(table).insert(...)` —
+// TypeScript silently resolves the accepted argument type to `never[]`
+// instead of the real Insert shape, with no error at the type's own
+// declaration site, only at every future call site. An identically-shaped
+// `type` alias does not have this problem. Verified directly by bisecting a
+// minimal reproduction against this project's exact dependency versions
+// before writing scripts/verify-rls.ts, which is the first code in this
+// project to actually call `.insert()`/`.update()` through this typed
+// client. Do not "clean up" these back to `interface`.
 // ---------------------------------------------------------------------------
 
 export type CallerCategory =
-  | "buyer"
-  | "seller"
-  | "existing_client"
-  | "vendor"
-  | "wrong_number"
-  | "spam"
-  | "unclear";
+  "buyer" | "seller" | "existing_client" | "vendor" | "wrong_number" | "spam" | "unclear";
 
 export type CallOutcome = "message_taken" | "no_action_needed" | "incomplete" | "error";
 
@@ -44,13 +51,14 @@ export type CallbackReason =
 export type NotificationType = "sms" | "email";
 export type DeliveryStatus = "pending" | "sent" | "failed";
 
-export type WebhookEventType = "post_call_transcription" | "post_call_audio" | "call_initiation_failure";
+export type WebhookEventType =
+  "post_call_transcription" | "post_call_audio" | "call_initiation_failure";
 export type WebhookProcessingStatus = "received" | "processed" | "failed";
 
 // Matches the migration's businesses_operating_days_valid CHECK constraint.
 export type OperatingDay = "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
 
-export interface CallsRow {
+export type CallsRow = {
   call_id: string;
   business_id: string;
   elevenlabs_conversation_id: string;
@@ -68,13 +76,16 @@ export interface CallsRow {
   transcript: unknown | null;
   summary: string | null;
   created_at: string;
-}
+};
 // business_id is deliberately required here, not optional — the migration
 // gives it no database default (see the multi-tenant foundation
 // migration's fix removing the earlier Bo-business default), so omitting
 // it must be a TypeScript compile error, not something that silently
 // falls through to a runtime NOT NULL violation.
-export type CallsInsert = Omit<CallsRow, "call_id" | "call_outcome" | "review_status" | "created_at"> &
+export type CallsInsert = Omit<
+  CallsRow,
+  "call_id" | "call_outcome" | "review_status" | "created_at"
+> &
   Partial<Pick<CallsRow, "call_id" | "call_outcome" | "review_status" | "created_at">>;
 export type CallsUpdate = Partial<CallsInsert>;
 
@@ -82,7 +93,7 @@ export type CallsUpdate = Partial<CallsInsert>;
 // number can call two different businesses and must resolve to two
 // separate caller profiles, never one shared row (see the migration's
 // callers_pkey comment).
-export interface CallersRow {
+export type CallersRow = {
   business_id: string;
   phone: string;
   name: string | null;
@@ -90,12 +101,13 @@ export interface CallersRow {
   preferred_contact_time: string | null;
   existing_or_new: ExistingOrNew | null;
   created_at: string;
-}
+};
 // business_id required — see the comment on CallsInsert above.
-export type CallersInsert = Omit<CallersRow, "created_at"> & Partial<Pick<CallersRow, "created_at">>;
+export type CallersInsert = Omit<CallersRow, "created_at"> &
+  Partial<Pick<CallersRow, "created_at">>;
 export type CallersUpdate = Partial<CallersInsert>;
 
-export interface LeadsRow {
+export type LeadsRow = {
   lead_id: string;
   business_id: string;
   call_id: string;
@@ -110,7 +122,7 @@ export interface LeadsRow {
   callback_reason: CallbackReason | null;
   follow_up_action: string | null;
   created_at: string;
-}
+};
 // business_id required — see the comment on CallsInsert above. Also must
 // match the referenced call's business_id at the database level (the
 // composite foreign key added in the multi-tenant foundation migration) —
@@ -120,7 +132,7 @@ export type LeadsInsert = Omit<LeadsRow, "lead_id" | "created_at"> &
   Partial<Pick<LeadsRow, "lead_id" | "created_at">>;
 export type LeadsUpdate = Partial<LeadsInsert>;
 
-export interface NotificationsRow {
+export type NotificationsRow = {
   notification_id: string;
   business_id: string;
   call_id: string;
@@ -130,7 +142,7 @@ export interface NotificationsRow {
   delivery_status: DeliveryStatus;
   failure_reason: string | null;
   created_at: string;
-}
+};
 // business_id required — see the comment on CallsInsert above, and the
 // same composite-foreign-key caveat as LeadsInsert (must match the
 // referenced call's business_id; enforced by the database, not this type).
@@ -141,7 +153,7 @@ export type NotificationsInsert = Omit<
   Partial<Pick<NotificationsRow, "notification_id" | "delivery_status" | "created_at">>;
 export type NotificationsUpdate = Partial<NotificationsInsert>;
 
-export interface WebhookEventsRow {
+export type WebhookEventsRow = {
   webhook_event_id: string;
   business_id: string;
   event_type: WebhookEventType;
@@ -150,7 +162,7 @@ export interface WebhookEventsRow {
   processed_at: string | null;
   raw_payload: unknown;
   processing_status: WebhookProcessingStatus;
-}
+};
 // business_id required — see the comment on CallsInsert above.
 export type WebhookEventsInsert = Omit<
   WebhookEventsRow,
@@ -164,7 +176,7 @@ export type WebhookEventsUpdate = Partial<WebhookEventsInsert>;
 // {approved, text}); the topic allowlist itself is still fixed, code-level
 // (config.ts's APPROVED_FAQ_TOPICS), not typed as a closed set of keys
 // here, since per-business topic customization isn't built yet.
-export interface BusinessesRow {
+export type BusinessesRow = {
   business_id: string;
   name: string;
   // ElevenLabs provisioning — nullable, still entirely manual (see
@@ -201,7 +213,7 @@ export interface BusinessesRow {
   recording_legal_review_approved_fingerprint: string | null;
   data_retention_days: number;
   created_at: string;
-}
+};
 // name, greeting, notification_recipient_phone, and notification_recipient_email
 // have no database default and must be supplied — every other column does
 // (see the migration) and is optional here.
@@ -255,28 +267,66 @@ export type BusinessesInsert = Omit<
   >;
 export type BusinessesUpdate = Partial<BusinessesInsert>;
 
+// Links a Supabase Auth user (auth.users, not owned/migrated by us) to the
+// business/businesses they belong to — see AUTH_ARCHITECTURE.md §2 and the
+// auth_rls_policies migration. user_id isn't typed as a foreign key to a
+// local table since auth.users isn't part of this Database type.
+export type BusinessMembersRow = {
+  user_id: string;
+  business_id: string;
+  role: "owner" | "member";
+  created_at: string;
+};
+// role defaults to 'member' and created_at defaults to now() at the
+// database level — both optional here, matching the migration's defaults.
+export type BusinessMembersInsert = Omit<BusinessMembersRow, "role" | "created_at"> &
+  Partial<Pick<BusinessMembersRow, "role" | "created_at">>;
+export type BusinessMembersUpdate = Partial<BusinessMembersInsert>;
+
 // Matches the shape @supabase/supabase-js expects from `supabase gen types
 // typescript`, so createClient<Database>() gives real `.from("calls")`
 // autocomplete and type-checking without needing a live project to
-// generate from.
+// generate from. `Relationships: []` on every table and empty `Views`/
+// `Functions` at the schema level are required by this package's own
+// GenericTable/GenericSchema constraints (see its shipped .d.ts) — without
+// them, TypeScript can't match this Database type against those generics
+// and silently resolves every table's Insert/Update to `never`. That went
+// unnoticed until now because no code had called `.insert()`/`.update()`
+// through this typed client yet; `.select()`-only usage doesn't hit the
+// same resolution path.
 export interface Database {
   public: {
     Tables: {
-      businesses: { Row: BusinessesRow; Insert: BusinessesInsert; Update: BusinessesUpdate };
-      calls: { Row: CallsRow; Insert: CallsInsert; Update: CallsUpdate };
-      callers: { Row: CallersRow; Insert: CallersInsert; Update: CallersUpdate };
-      leads: { Row: LeadsRow; Insert: LeadsInsert; Update: LeadsUpdate };
+      businesses: {
+        Row: BusinessesRow;
+        Insert: BusinessesInsert;
+        Update: BusinessesUpdate;
+        Relationships: [];
+      };
+      business_members: {
+        Row: BusinessMembersRow;
+        Insert: BusinessMembersInsert;
+        Update: BusinessMembersUpdate;
+        Relationships: [];
+      };
+      calls: { Row: CallsRow; Insert: CallsInsert; Update: CallsUpdate; Relationships: [] };
+      callers: { Row: CallersRow; Insert: CallersInsert; Update: CallersUpdate; Relationships: [] };
+      leads: { Row: LeadsRow; Insert: LeadsInsert; Update: LeadsUpdate; Relationships: [] };
       notifications: {
         Row: NotificationsRow;
         Insert: NotificationsInsert;
         Update: NotificationsUpdate;
+        Relationships: [];
       };
       webhook_events: {
         Row: WebhookEventsRow;
         Insert: WebhookEventsInsert;
         Update: WebhookEventsUpdate;
+        Relationships: [];
       };
     };
+    Views: Record<string, never>;
+    Functions: Record<string, never>;
   };
 }
 
@@ -389,9 +439,7 @@ const EXPECTED_TABLES = [
 // table) regardless of how large the table eventually gets, and never
 // touches a sensitive column at all — this is the actual point of a
 // "lightweight" check.
-async function verifyTableReachable(
-  entry: (typeof EXPECTED_TABLES)[number]
-): Promise<void> {
+async function verifyTableReachable(entry: (typeof EXPECTED_TABLES)[number]): Promise<void> {
   const { data, error } = await supabase
     .from(entry.table)
     .select(entry.existenceCheckColumn)
@@ -420,10 +468,14 @@ async function verifyTableReachable(
 // checks concurrently: they're independent, and this keeps the overall
 // wall-clock cost close to one query's worth, not six.
 export async function verifySupabaseConnectivity(): Promise<void> {
-  const results = await Promise.allSettled(EXPECTED_TABLES.map((entry) => verifyTableReachable(entry)));
+  const results = await Promise.allSettled(
+    EXPECTED_TABLES.map((entry) => verifyTableReachable(entry))
+  );
   const failures = results
     .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-    .map((result) => (result.reason instanceof Error ? result.reason.message : String(result.reason)));
+    .map((result) =>
+      result.reason instanceof Error ? result.reason.message : String(result.reason)
+    );
 
   if (failures.length > 0) {
     throw new Error(
