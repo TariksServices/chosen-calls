@@ -46,20 +46,30 @@
 -- fresh-insert sidesteps that entirely: there is no new insert to be
 -- blocked, because there is no new row.
 --
--- A THIRD case exists for the same reason case 1 does: case 2's
--- cancellation is not actually permanent-by-design either. Disabling a
--- channel and later re-enabling it (a plausible real operator action —
--- "pause SMS notifications for a while," not just "never use SMS again")
--- must not leave every notification that was queued during the pause
--- silently dead forever. Case 3 below resurrects exactly those rows: back
--- to 'pending', with the recipient recomputed in case it also changed
--- while the channel was off. It's scoped tightly to rows THIS trigger
--- itself cancelled (matched by the exact failure_reason text case 2
--- writes, held in v_channel_disabled_failure_reason so both cases can
--- never drift out of sync with each other) — never a row that failed for
--- a real, unrelated reason (e.g. a future Phase 11 sending worker's own
--- delivery failure), which must stay failed and not be silently retried
--- by a config change that has nothing to do with why it actually failed.
+-- Case 2's cancellation is intentionally PERMANENT, not a pause — an
+-- earlier version of this migration also auto-resurrected case-2 rows
+-- when their channel was later re-enabled, on the theory that disabling a
+-- channel is often a temporary "pause SMS for a while," not "never use
+-- SMS again." That reasoning had a real flaw: notifications_recipient_check
+-- (20260805150000) fires on INSERT too, so no notification can ever be
+-- QUEUED while its channel is disabled — every row case 2 cancels was
+-- necessarily queued BEFORE the disable, while the channel was still on,
+-- not "during the pause." A channel can stay disabled for an arbitrary
+-- length of time before being re-enabled — hours, or months — and
+-- resurrection had no age awareness at all: re-enabling a channel would
+-- silently flip every notification it had ever cancelled back to
+-- 'pending', regardless of how stale the underlying call/lead context
+-- had become by then, with no cutoff and no operator confirmation.
+-- Sending months-old "you have a new buyer lead" information as if it
+-- just happened is a real correctness problem, not just a technical one
+-- — and there's no confirmed requirement anywhere in this project for
+-- what "too stale to resurrect" means, so picking an arbitrary threshold
+-- here would be inventing a product rule, not implementing one. Removed
+-- rather than guessed at: re-enabling a channel today does nothing
+-- automatic to previously cancelled notifications. If a resurrect-with-
+-- staleness-awareness (or an explicit operator-approval flow) is ever
+-- wanted, that's a deliberate future feature to design against a real
+-- requirement — see PILOT_CONFIG.md's "Known limitations" note on this.
 --
 -- AFTER, not BEFORE: this is a side effect on a DIFFERENT table
 -- (notifications), not a validation of the businesses row being written —
@@ -70,15 +80,13 @@
 create function public.invalidate_stale_pending_notifications() returns trigger
 language plpgsql
 as $$
-declare
-  v_channel_disabled_failure_reason constant text :=
-    'business disabled this notification channel after this notification was queued';
 begin
   -- Case 2 (disabled channel): no valid recipient exists to correct to,
-  -- so this is unconditionally a cancellation.
+  -- so this is unconditionally a cancellation — and, per the comment
+  -- above, a permanent one. Nothing in this trigger ever reverses it.
   update public.notifications
   set delivery_status = 'failed',
-      failure_reason = v_channel_disabled_failure_reason
+      failure_reason = 'business disabled this notification channel after this notification was queued'
   where business_id = new.business_id
     and delivery_status = 'pending'
     and not (type = any(new.notification_channels));
@@ -107,24 +115,6 @@ begin
         when 'email' then new.notification_recipient_email
       end
     );
-
-  -- Case 3 (channel re-enabled): resurrect rows THIS trigger previously
-  -- cancelled for a now-re-enabled type — back to 'pending', with
-  -- failure_reason cleared and recipient brought current. Matched only by
-  -- the exact marker failure_reason written by case 2 above, never by
-  -- delivery_status = 'failed' alone — a row that failed for any other
-  -- reason must never be touched here.
-  update public.notifications
-  set delivery_status = 'pending',
-      failure_reason = null,
-      recipient = case type
-        when 'sms' then new.notification_recipient_phone
-        when 'email' then new.notification_recipient_email
-      end
-  where business_id = new.business_id
-    and delivery_status = 'failed'
-    and failure_reason = v_channel_disabled_failure_reason
-    and type = any(new.notification_channels);
 
   return new;
 end;
