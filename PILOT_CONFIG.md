@@ -798,17 +798,23 @@ than silently assumed to be handled:
   external worker specifically because it needs zero new infrastructure
   this project doesn't already have — noted as the resolution to the
   previously-open "pg_cron vs. external worker" build-vs-buy question.
-  **What's still open, deliberately**: `callers` is **not** purged by this
-  function. The table has no last-contact timestamp (`created_at` is set
-  once at first contact and never bumped on repeat calls), so purging by
-  age would delete an actively relevant caller's entire profile just
-  because their first-ever call happened to be old — a real correctness
-  bug, not a conservative default. Correctly expiring `callers` needs a
-  last-contact column that Phase 7's (not yet built) caller-upsert logic
-  would have to actually maintain; adding the column now with nothing
-  keeping it correct would be worse than the current gap. Also open:
-  recordings that eventually live in external storage (not yet
-  represented in this schema — `recording_url` is just a text column)
+  **`callers` — RESOLVED differently than first planned**: rather than
+  needing a last-contact timestamp Phase 7 doesn't exist yet to maintain,
+  `purge_expired_data` (`supabase/migrations/20260805176000_retention_purge_orphaned_callers.sql`)
+  sweeps a caller's profile once they have **zero remaining `calls` rows**
+  for that business, checked immediately after that same run's `calls`
+  purge — `callers` isn't foreign-keyed from `calls` (see the initial
+  schema migration's comment on why), but `calls.caller_phone` still
+  identifies which caller a call came from, which is enough to ask "does
+  this caller have anything left on file" without ever needing to know
+  *when* their most recent call was. A repeat caller's profile survives as
+  long as at least one of their calls is still within the business's
+  retention window; once all of them have aged out, so does the profile —
+  meaning a caller's name/email/contact-time preference is not retained
+  independently of their call history in this schema, which is a real,
+  deliberate consequence worth stating plainly, not an accident. Also
+  still open: recordings that eventually live in external storage (not
+  yet represented in this schema — `recording_url` is just a text column)
   aren't reachable by a Postgres-only purge job; that needs its own
   handling once external storage is actually wired up.
 - **Re-enabling a disabled notification channel does not restore the
