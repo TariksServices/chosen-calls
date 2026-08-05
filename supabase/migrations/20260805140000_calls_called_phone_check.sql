@@ -12,6 +12,15 @@
 -- "should never happen" into "structurally can't happen," the same
 -- backstop role calls_storage_preference_check plays for the storage-
 -- preference settings.
+--
+-- `for share` on the businesses lookup below closes the same check-then-
+-- act race calls_storage_preference_check's identical comment describes:
+-- without it, a call insert can validate against the business's CURRENT
+-- phone_number while a concurrent `UPDATE businesses SET phone_number =
+-- ...` commits first, leaving a call permanently attributed to a number
+-- the business no longer has on file — both transactions can succeed
+-- under READ COMMITTED with no lock forcing them to serialize. See that
+-- migration's comment for the full mechanics; identical reasoning here.
 
 -- Shared by every trigger error message in this and later migrations that
 -- would otherwise put a full phone number or email address into a raised
@@ -46,7 +55,8 @@ begin
   select phone_number
     into v_phone_number
     from public.businesses
-    where business_id = new.business_id;
+    where business_id = new.business_id
+    for share;
 
   -- Same reasoning as calls_storage_preference_check's "not found" guard:
   -- FK enforcement runs AFTER before-row triggers, not before, so a

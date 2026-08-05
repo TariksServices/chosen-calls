@@ -23,6 +23,22 @@
 -- redact_last_2() (defined in 20260805140000_calls_called_phone_check.sql)
 -- keeps recipient values out of raised/logged exception text — see that
 -- migration's comment on it.
+--
+-- `for share` on the businesses lookup below closes the same check-then-
+-- act race calls_storage_preference_check's comment describes in full,
+-- with one extra consequence specific to this table: without the lock, a
+-- notification insert can validate against the OLD recipient while a
+-- concurrent business-config UPDATE (and its AFTER trigger,
+-- invalidate_stale_pending_notifications, 20260805160000) runs and
+-- completes first — that AFTER trigger cannot see this transaction's
+-- still-uncommitted row, so it has nothing to correct/cancel, and once
+-- THIS transaction commits afterward, the stale-recipient row is
+-- permanently in the table with no later event that will ever reconcile
+-- it. `for share` forces the ordering: either the config change commits
+-- first and this insert (once unblocked) validates against the NEW
+-- config, or this insert commits first and the config-change transaction
+-- — now free to proceed — runs its AFTER trigger against a database state
+-- that already includes this row, exactly as that trigger assumes.
 
 create function public.reject_notification_recipient_mismatch() returns trigger
 language plpgsql
@@ -36,7 +52,8 @@ begin
   select notification_recipient_phone, notification_recipient_email, notification_channels
     into v_notification_recipient_phone, v_notification_recipient_email, v_notification_channels
     from public.businesses
-    where business_id = new.business_id;
+    where business_id = new.business_id
+    for share;
 
   -- Same reasoning as the calls triggers' "not found" guard: FK
   -- enforcement runs AFTER before-row triggers, not before, so a
