@@ -117,7 +117,14 @@ async function seedBusiness(
     .from("businesses")
     .insert({
       name: `RLS Verify Business ${label} (${suffix})`,
-      greeting: `Thanks for calling test business ${label}.`,
+      // Must contain the default required_automated_disclosure_phrase
+      // ("automated assistant") — identifies_as_automated_assistant has
+      // no explicit value here, so it takes the column's own default,
+      // which is `true`. businesses_disclosure_phrase_in_greeting
+      // (20260805120000) rejects any insert where a true
+      // identifies_as_automated_assistant's greeting doesn't contain the
+      // phrase, seed data included.
+      greeting: `Thanks for calling test business ${label}, this is an automated assistant.`,
       phone_number: businessPhoneNumber,
       notification_recipient_phone: "+15555550100",
       notification_recipient_email: `rls-verify-${label.toLowerCase()}@example.com`,
