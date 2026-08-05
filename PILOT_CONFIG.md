@@ -771,14 +771,43 @@ than silently assumed to be handled:
   call time — but there's currently no way to query "which business did
   this call belong to, given the number in use at the time" versus "which
   business currently owns this exact number," since only the single
-  current value is stored, not a history. Deliberately not solved now: it
+  current value is stored, not a history. The same gap cuts the other way
+  too: Phase 7's reconciliation worker (not built yet) is expected to
+  retry/recover calls after a delay — if that delay spans a legitimate
+  number change, a genuinely valid call that came in on the *former*
+  number would be rejected by this trigger on (re)insert, since by then
+  `businesses.phone_number` reflects the new number, not the one that was
+  current when the call actually happened. Deliberately not solved now: it
   depends on a requirement that doesn't exist yet — whether a business's
   phone number can ever legitimately change post-provisioning at all
   (nothing in `CLAUDE.md`, `ARCHITECTURE.md`, or this project's
-  decisions-still-open list addresses that). Building change-history
-  tracking (e.g. a separate history table, or making `phone_number`
-  append-only) before that requirement is actually confirmed would be
-  guessing at a shape nobody has asked for yet.
+  decisions-still-open list addresses that) — and Phase 7's reconciliation
+  worker, the other half of this specific scenario, doesn't exist yet
+  either. Building change-history tracking (e.g. a separate history table,
+  or making `phone_number` append-only) before that requirement is
+  actually confirmed would be guessing at a shape nobody has asked for yet.
+- **`data_retention_days` is validated and fingerprinted but has no
+  enforcement — nothing ever deletes or expires anything.** `config.ts`
+  requires a sane whole-number value (1–3650 days, see the "Data" section
+  above) and binds it into `computedRecordingPolicyFingerprint`, so a
+  wrong or unreviewed retention value is caught at startup — but that's
+  the entire extent of what exists today. There is no scheduled job, no
+  `pg_cron` entry, no application worker, and no manual runbook that
+  actually deletes or expires anything once it's older than
+  `data_retention_days` — not `calls`, not `callers`, not `leads`, not
+  `notifications`, not `webhook_events.raw_payload`. Every row this
+  project writes stays indefinitely regardless of what the approved
+  retention policy says, for every business. Deliberately not built now:
+  a real implementation means deciding a scheduling mechanism
+  (`pg_cron` vs. an external worker — the exact kind of build-vs-buy call
+  this project's own rules require asking about, not deciding
+  unilaterally), exact per-table deletion/cascade semantics (does
+  `calls` age off `start_time` or `created_at`; do `callers` profiles
+  share the same clock as the `calls` that reference them, or their own;
+  does `webhook_events` purge on the same schedule), and how it would
+  eventually need to reach into external storage for recordings, which
+  isn't represented in this schema at all yet (`recording_url` is just a
+  text column). None of that is decided, so nothing is built.
 
 ### Accepted limitations (not config bugs — future application code or operational practice, not more validation)
 
