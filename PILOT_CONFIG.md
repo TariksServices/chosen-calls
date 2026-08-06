@@ -756,23 +756,46 @@ than silently assumed to be handled:
   deliberately (`dry_run = true` to preview row counts first), transactional
   by construction (one function call is one transaction), and every
   non-zero purge is logged to `data_purge_audit_log`. Execution is
-  restricted to `service_role`. **What's still open**: (1) this is a
-  function to be called, not a UI or an automated trigger tied to
-  anything — no admin surface calls it yet, so it requires a direct
-  `service_role` invocation today; (2) nulling `calls.recording_url` (and
-  `webhook_events.raw_payload`'s audio/transcript paths) only removes
-  this project's own reference to the content — it performs no deletion
-  against whatever storage actually holds the underlying recording, since
-  no storage provider is wired into this codebase yet. If a real audio
-  file exists at that URL, nulling the column doesn't touch the file
-  itself; it actively makes that file *harder* to find and delete later,
-  since the one place this project kept a pointer to it is now gone.
-  `data_purge_audit_log` deliberately never records the purged value
-  itself (see that table's own migration comment), so an operator who
-  wants to delete the underlying file first must capture `recording_url`
-  themselves before calling this function — nothing here does it for
-  them. Real deletion requires a storage provider to actually be chosen
-  and integrated — a build-vs-buy decision not yet made.
+  restricted to `service_role`. **What's still open**: this is a function
+  to be called, not a UI or an automated trigger tied to anything — no
+  admin surface calls it yet, so it requires a direct `service_role`
+  invocation today. Two follow-up gaps in this same area, both now
+  addressed at the schema layer:
+  - **RESOLVED — recording-purge orphans the underlying audio file with
+    no record of where it was.** Nulling `calls.recording_url` (and
+    `webhook_events.raw_payload`'s `full_audio` path) only ever removes
+    this project's own reference to the content — it performs no deletion
+    against whatever storage actually holds the underlying recording,
+    since no storage provider is wired into this codebase yet. Left
+    as-is, that makes an already-orphaned file *harder* to find and
+    delete later, since the one place this project kept a pointer to it
+    is now gone. `20260805177000_purge_dry_run_preview_values.sql` adds a
+    `preview_values text[]` output column to
+    `purge_disabled_storage_for_business`, populated only in `dry_run =
+    true` mode and only for the two external-storage-pointer targets
+    (`calls.recording_url`, `webhook_events.raw_payload`'s `full_audio`)
+    — an operator runs the dry run first, captures the real values, then
+    runs the real purge. `data_purge_audit_log` still deliberately never
+    records the purged value itself (unchanged, see that table's own
+    migration comment) — the preview is a same-transaction-adjacent,
+    caller-only return value, not a persisted copy. Still open: actually
+    deleting the file at that URL requires a storage provider to be
+    chosen and integrated — a build-vs-buy decision not yet made; this
+    only makes sure the pointer isn't destroyed before that happens.
+  - **RESOLVED — a forgotten or failed purge call was previously
+    invisible.** Deliberately not auto-wiring purge to the settings
+    `UPDATE` (above) means a business can end up with a flag disabled and
+    matching content still present, with nothing surfacing that state.
+    `20260805178000_list_unpurged_disabled_storage.sql` adds
+    `list_unpurged_disabled_storage()`, which loops every business and
+    reuses `purge_disabled_storage_for_business`'s own dry-run path (so
+    "what counts as pending" is defined in exactly one place) to return a
+    fleet-wide list of every business currently sitting on unpurged,
+    now-disabled content. It changes nothing about the no-auto-delete
+    decision — it only makes the "forgotten" state queryable. Still open:
+    nothing polls or alerts on this function's output yet; that needs
+    real notification-channel infrastructure this project doesn't have at
+    the application layer yet (see "Notifications" above).
 - **RESOLVED — `businesses.phone_number` now has real change history, and
   `calls_called_phone_check` validates against it.**
   `business_phone_number_history`
@@ -829,20 +852,23 @@ than silently assumed to be handled:
   still open: recordings that eventually live in external storage (not
   yet represented in this schema — `recording_url` is just a text column)
   aren't reachable by a Postgres-only purge job; that needs its own
-  handling once external storage is actually wired up. One more caveat on
-  the "zero remaining calls" signal itself: `callers`'s own comment in the
-  initial schema migration says the row is upserted "each time a call
-  from that number completes," implying the call row exists at or before
-  the caller upsert. Phase 7's webhook handler doesn't exist yet, so
-  nothing currently writes `callers` or `calls` outside test/seed
-  scripts, and this can't happen today — but once Phase 7 is built, if it
-  ever upserts a caller before, or without, writing the matching call in
-  the same transaction, a caller row could briefly exist with zero calls
-  and be swept by this purge before its call is ever recorded. Phase 7
-  needs to write both atomically (or write the call first) for this
-  purge's "zero remaining calls" signal to stay correct — this migration
-  can't guarantee that on its own, since the writer it depends on doesn't
-  exist yet.
+  handling once external storage is actually wired up. **RESOLVED —
+  age-floor guard on the "zero remaining calls" signal.** `callers`'s own
+  comment in the initial schema migration says the row is upserted "each
+  time a call from that number completes," implying the call row exists
+  at or before the caller upsert — but the sweep predicate itself didn't
+  depend on that being true to behave correctly, only to be *observed* as
+  wrong: Phase 7's webhook handler doesn't exist yet, so nothing currently
+  writes `callers` or `calls` outside test/seed scripts, and this couldn't
+  be exercised today. Rather than trust not-yet-written Phase 7 code to
+  always upsert the caller and insert the call atomically,
+  `20260805179000_retention_purge_callers_age_floor.sql` adds a `created_at
+  < now() - interval '1 day'` floor to the sweep — one full
+  `purge-expired-data-daily` cycle of headroom, comfortably wider than any
+  realistic ingestion delay. A caller created moments ago with zero calls
+  now survives regardless of how Phase 7 ends up sequencing its writes;
+  only a profile that's both call-less *and* at least a day old is ever
+  swept.
 - **Re-enabling a disabled notification channel does not restore the
   notifications it cancelled.** The
   `businesses_invalidate_stale_pending_notifications` trigger
