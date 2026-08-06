@@ -184,6 +184,11 @@ export type BusinessesRow = {
   // phone_number for what these are for.
   agent_id: string | null;
   phone_number: string | null;
+  // The ElevenLabs agent config version approved to send this business
+  // events — see 20260805192000's comment. null means "nothing approved
+  // yet"; src/routes/webhooks.ts treats that the same as a mismatch
+  // (fails closed), not as "skip the check."
+  approved_agent_version_id: string | null;
   greeting: string;
   identifies_as_automated_assistant: boolean;
   required_automated_disclosure_phrase: string;
@@ -222,6 +227,7 @@ export type BusinessesInsert = Omit<
   | "business_id"
   | "agent_id"
   | "phone_number"
+  | "approved_agent_version_id"
   | "identifies_as_automated_assistant"
   | "required_automated_disclosure_phrase"
   | "time_zone"
@@ -246,6 +252,7 @@ export type BusinessesInsert = Omit<
       | "business_id"
       | "agent_id"
       | "phone_number"
+      | "approved_agent_version_id"
       | "identifies_as_automated_assistant"
       | "required_automated_disclosure_phrase"
       | "time_zone"
@@ -402,6 +409,17 @@ export type RenewPendingRecordingDeletionClaimsArgs = {
   p_claimant: string;
 };
 
+// Args/Returns for record_webhook_event (20260805193000) — atomic
+// insert-or-reclaim on webhook_events' unique constraint, called from
+// src/routes/webhooks.ts. An empty array back means "already processed,
+// this is a duplicate delivery" — see that migration's comment.
+export type RecordWebhookEventArgs = {
+  p_business_id: string;
+  p_event_type: string;
+  p_conversation_id: string;
+  p_raw_payload: object;
+};
+
 // Matches the shape @supabase/supabase-js expects from `supabase gen types
 // typescript`, so createClient<Database>() gives real `.from("calls")`
 // autocomplete and type-checking without needing a live project to
@@ -471,6 +489,10 @@ export interface Database {
       renew_pending_recording_deletion_claims: {
         Args: RenewPendingRecordingDeletionClaimsArgs;
         Returns: number;
+      };
+      record_webhook_event: {
+        Args: RecordWebhookEventArgs;
+        Returns: WebhookEventsRow[];
       };
     };
   };

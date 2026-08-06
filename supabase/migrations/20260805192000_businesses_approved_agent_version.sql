@@ -1,0 +1,40 @@
+-- Checkmate AI Receptionist — the approved ElevenLabs agent config version
+-- for each business, so the webhook handler can validate more than "a
+-- valid signature arrived"
+--
+-- ARCHITECTURE.md's "Requirements carried into implementation" (Phase 7,
+-- item 1) requires the webhook handler to validate the payload's
+-- `agent_id`/`version_id` against an approved deployment before trusting
+-- it — a correct HMAC signature proves ElevenLabs sent the request, not
+-- that it came from our approved agent config version. That requirement
+-- was deliberately left undesigned ("not designed or solved now, just
+-- captured plainly for whoever implements this phase") — there was
+-- previously no column anywhere to hold an "approved" value to check
+-- against.
+--
+-- `businesses.agent_id` (20260805100000) already lets the handler resolve
+-- WHICH business a `data.agent_id` belongs to. This adds the missing
+-- other half: WHICH version of that agent's config is currently approved
+-- to send us events. Nullable, and deliberately fail-closed at the
+-- application layer (not enforced here as a CHECK, since there's nothing
+-- for SQL to check it against — see src/routes/webhooks.ts): a business
+-- with no approved_agent_version_id set has not yet been through the
+-- (manual, operator-performed) approval step, and the webhook handler
+-- must treat every event for that business as unapproved until an
+-- operator explicitly sets one, not process events from a not-yet-
+-- reviewed agent config by default.
+--
+-- `environment` is deliberately NOT added here alongside version_id, even
+-- though the same requirement bullet names it. §5a's own documented
+-- payload fields for post_call_transcription (`agent_id`, `agent_name`,
+-- `conversation_id`, `user_id`, `version_id`) don't include an
+-- `environment` field anywhere — the requirement's claim that it's
+-- "already present in the post-call payload" doesn't match this
+-- document's own payload documentation. Adding a column and a check
+-- against a field that may not actually arrive would be validating
+-- something invented, not something real — flagged in
+-- src/routes/webhooks.ts's own comment rather than silently worked
+-- around here.
+
+alter table public.businesses
+  add column approved_agent_version_id text;

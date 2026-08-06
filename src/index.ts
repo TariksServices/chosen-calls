@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import dotenv from "dotenv";
 import Fastify from "fastify";
 import { getConfigState, getHealthResponse, healthRoutes, initializeConfig } from "./routes/health";
+import { webhookRoutes } from "./routes/webhooks";
 
 const DEFAULT_PORT = 3000;
 const MIN_PORT = 1;
@@ -280,6 +281,13 @@ async function main(): Promise<void> {
   // (cached, short TTL) Supabase connectivity check on every request, not
   // just startup-time state — see src/routes/health.ts.
   server.register(healthRoutes);
+
+  // Guarded by the same onRequest hook above — every route registered
+  // here, now or in the future, is already blocked from handling a
+  // request while config is invalid or Supabase is unreachable,
+  // regardless of what it does internally. See src/routes/webhooks.ts's
+  // own header comment for what this route validates beyond that.
+  server.register(webhookRoutes);
 
   if (configState.status === "error") {
     // Only reachable when isLocalEnvironment is true — a deployed or

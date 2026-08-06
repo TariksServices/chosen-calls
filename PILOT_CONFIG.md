@@ -597,6 +597,75 @@ value's length. The known fake placeholder constants (`+15555550100`,
 (documented here and in source), so gate messages that reference "still
 the fake placeholder" print them in full — that's not real contact info.
 
+## Webhook ingestion (Phase 7)
+
+`POST /webhooks/elevenlabs/post-call` (`src/routes/webhooks.ts`) is the
+first webhook handler in this codebase, implementing the contract
+ARCHITECTURE.md §5a documents. Only the post-call webhook exists — mid-call
+tool calls are explicitly eliminated from this design (ARCHITECTURE.md §3:
+no documented mechanism for ElevenLabs to cryptographically sign a
+mid-call tool-call request, an unresolved auth gap that no longer needs
+solving once live transfer is gone and nothing mid-call needs a tool
+call).
+
+Per request, in order — each step only runs if the previous one passed:
+
+1. **HMAC signature verification** (`src/lib/elevenlabsWebhookAuth.ts`):
+   `ElevenLabs-Signature` header (`t={timestamp},v0={hex_signature}`),
+   HMAC-SHA256 over `{timestamp}.{rawBody}`, plus a 300-second replay
+   tolerance on the timestamp. Requires `ELEVENLABS_WEBHOOK_SECRET` (see
+   `.env.example`) — the webhook-specific signing secret from ElevenLabs'
+   dashboard, not `ELEVENLABS_API_KEY`.
+2. **business_id resolution**: `data.agent_id` looked up against
+   `businesses.agent_id`. No match → rejected (404), never guessed or
+   defaulted to any business.
+3. **Agent config version approval** (`businesses.approved_agent_version_id`,
+   `supabase/migrations/20260805192000_businesses_approved_agent_version.sql`):
+   a valid signature proves ElevenLabs sent the request, not that it's
+   from the agent config version this project has actually reviewed and
+   approved. Checked only for `post_call_transcription` (the only event
+   type §5a documents as carrying `version_id`). **Fails closed**: a
+   business with `approved_agent_version_id` still `null` — true for
+   every business until an operator explicitly sets one — rejects every
+   `post_call_transcription` event (403), the same "nothing is approved
+   by default" posture as `recording_legal_review_confirmed` elsewhere in
+   this schema. **Operationally**, this means an operator must set this
+   column (currently a direct `service_role` `UPDATE`, no admin UI) to
+   the agent's actual current `version_id` before this webhook will ever
+   accept a real transcript — there is no automated discovery of "the
+   current version" from ElevenLabs' side built here.
+4. **Idempotent recording**: `record_webhook_event()` RPC
+   (`supabase/migrations/20260805193000_record_webhook_event.sql`) —
+   atomic insert-or-reclaim on `webhook_events`' unique constraint, so a
+   retried delivery whose existing row is `received`/`failed` gets
+   reclaimed and reprocessed rather than silently treated as "already
+   done" (a plain `ON CONFLICT DO NOTHING` would have gotten this wrong —
+   see that migration's comment).
+5. **Log and return 200** — resolved `business_id`, event type,
+   `conversation_id`, and the `webhook_event_id` (never the full raw
+   payload, which carries the transcript and caller PII).
+
+**Deliberately stops there for now.** No `calls`/`leads`/`notifications`
+writes yet — this phase's explicit scope was signature verification,
+business resolution, version approval, and durable idempotent recording;
+real downstream processing (transcript parsing, classification,
+qualification extraction) is later work, picking up from the durably
+recorded `webhook_events` row.
+
+**A discrepancy in ARCHITECTURE.md itself, surfaced rather than silently
+worked around**: its "Requirements carried into implementation" (Phase 7,
+item 1) requires validating `agent_id`/`version_id`/`environment` and
+states "these fields are already present in the post-call payload." That
+document's own §5a payload documentation for `post_call_transcription`
+lists only `agent_id`, `agent_name`, `conversation_id`, `user_id`,
+`version_id` — no `environment` field anywhere. `environment` validation
+is **not implemented** here as a result — validating against a field not
+documented as actually arriving would mean inventing a check against
+something that may not exist. Revisit once a real captured ElevenLabs
+payload confirms whether `environment` (or some equivalent) is actually
+present anywhere in it — the same standing "no real payload has ever been
+captured" limitation already noted below for webhook redaction.
+
 ## Known limitations (deferred, not fixed)
 
 These are known gaps in the current validation, documented honestly rather
