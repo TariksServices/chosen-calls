@@ -99,6 +99,77 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------
+-- Test 1b (20260805177000): dry-run preview_values carries the actual
+-- external-storage pointer values for recording_url/full_audio — the
+-- exact thing an operator needs to capture before those pointers are
+-- destroyed — but stays null for transcript/summary, which have nothing
+-- external left to clean up once redacted.
+-- ---------------------------------------------------------------------
+do $$
+declare
+  v_recording_preview text[];
+  v_audio_preview text[];
+  v_transcript_preview text[];
+  v_summary_preview text[];
+begin
+  select preview_values into v_recording_preview
+    from purge_disabled_storage_for_business('00000000-0000-0000-0000-0000000000a1', true)
+    where purged_table_name = 'calls' and purged_column_name = 'recording_url';
+  if v_recording_preview is distinct from array['https://example.com/a.mp3'] then
+    raise exception 'TEST FAILED: dry run preview_values for calls.recording_url should be the actual pending URL, got %', v_recording_preview;
+  end if;
+
+  select preview_values into v_audio_preview
+    from purge_disabled_storage_for_business('00000000-0000-0000-0000-0000000000a1', true)
+    where purged_table_name = 'webhook_events' and purged_column_name = 'raw_payload.full_audio';
+  if v_audio_preview is distinct from array['audio-a'] then
+    raise exception 'TEST FAILED: dry run preview_values for webhook_events.raw_payload.full_audio should be the actual pending audio field, got %', v_audio_preview;
+  end if;
+
+  select preview_values into v_transcript_preview
+    from purge_disabled_storage_for_business('00000000-0000-0000-0000-0000000000a1', true)
+    where purged_table_name = 'calls' and purged_column_name = 'transcript';
+  if v_transcript_preview is not null then
+    raise exception 'TEST FAILED: dry run preview_values for calls.transcript should stay null (nulling is the complete redaction), got %', v_transcript_preview;
+  end if;
+
+  select preview_values into v_summary_preview
+    from purge_disabled_storage_for_business('00000000-0000-0000-0000-0000000000a1', true)
+    where purged_table_name = 'calls' and purged_column_name = 'summary';
+  if v_summary_preview is not null then
+    raise exception 'TEST FAILED: dry run preview_values for calls.summary should stay null (nulling is the complete redaction), got %', v_summary_preview;
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- Test 1c (20260805178000): list_unpurged_disabled_storage() surfaces
+-- business A's 6 still-pending rows fleet-wide (no per-business call
+-- needed), and does NOT surface business B at all — B's flags are still
+-- all enabled, so it has nothing pending.
+-- ---------------------------------------------------------------------
+do $$
+declare
+  v_a_pending_count integer;
+  v_b_pending_count integer;
+begin
+  select count(*) into v_a_pending_count
+    from list_unpurged_disabled_storage()
+    where business_id = '00000000-0000-0000-0000-0000000000a1';
+  if v_a_pending_count is distinct from 6 then
+    raise exception 'TEST FAILED: list_unpurged_disabled_storage() should surface all 6 pending rows for business A, got %', v_a_pending_count;
+  end if;
+
+  select count(*) into v_b_pending_count
+    from list_unpurged_disabled_storage()
+    where business_id = '00000000-0000-0000-0000-0000000000a2';
+  if v_b_pending_count is distinct from 0 then
+    raise exception 'TEST FAILED: list_unpurged_disabled_storage() should not surface business B (still fully enabled), got % rows', v_b_pending_count;
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
 -- Test 2: a real (non-dry-run) purge redacts exactly the disabled
 -- columns in BOTH calls and webhook_events, only for the targeted
 -- business — cross-tenant isolation across both tables.
@@ -137,6 +208,24 @@ begin
   select raw_payload into v_b_payload from webhook_events where webhook_event_id = '00000000-0000-0000-0000-0000000000w2';
   if v_b_payload #> '{data,transcript}' is null then
     raise exception 'TEST FAILED (cross-tenant isolation): purging business A must not touch business B webhook_events — transcript path was removed';
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- Test 2b (20260805178000): after the real purge, business A no longer
+-- appears in list_unpurged_disabled_storage() at all — confirming the
+-- fleet-wide view reflects post-purge state, not a stale snapshot.
+-- ---------------------------------------------------------------------
+do $$
+declare
+  v_a_pending_count integer;
+begin
+  select count(*) into v_a_pending_count
+    from list_unpurged_disabled_storage()
+    where business_id = '00000000-0000-0000-0000-0000000000a1';
+  if v_a_pending_count is distinct from 0 then
+    raise exception 'TEST FAILED: business A should have nothing pending in list_unpurged_disabled_storage() after the real purge, got % rows', v_a_pending_count;
   end if;
 end;
 $$;

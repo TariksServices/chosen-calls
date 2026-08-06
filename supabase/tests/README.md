@@ -57,7 +57,14 @@ DATABASE_URL="postgres://..." ./supabase/tests/concurrent_settings_race.sh
   either table (cross-tenant isolation). Setup deliberately writes content
   while storage flags are enabled, then disables them afterward, matching
   the only way this schema allows prohibited content to exist in the
-  first place.
+  first place. Also covers `20260805177000`'s dry-run `preview_values`
+  (populated with the real pending URL/audio-field values for
+  `recording_url`/`full_audio`, the two external-storage pointers, and
+  left null for `transcript`/`summary`, which have nothing external left
+  to clean up once redacted), and `20260805178000`'s
+  `list_unpurged_disabled_storage()`, which must surface business A's
+  full pending set fleet-wide before the real purge and nothing at all
+  for business A after it or for business B at any point.
 - `webhook_payload_redaction.sql` — `redact_disabled_webhook_content()`:
   disabled-flag paths are stripped before the row is ever readable,
   enabled-flag content survives untouched, and a payload missing an
@@ -72,7 +79,10 @@ DATABASE_URL="postgres://..." ./supabase/tests/concurrent_settings_race.sh
   same run's calls purge (added by `20260805176000`) — asserted with two
   equally-"old" caller profiles that resolve oppositely depending only on
   whether their own call survived, proving `created_at` age isn't what's
-  actually deciding the outcome.
+  actually deciding the outcome. A third profile, created moments before
+  the purge runs with zero calls at all, must survive thanks to
+  `20260805179000`'s 1-day age floor on the sweep — the mid-ingestion
+  race the floor exists to protect against.
 - `phone_number_history.sql` — the history table and rewritten
   `calls_called_phone_check`: a number reassignment closes the old
   assignment and opens a new one automatically, a call timestamped during

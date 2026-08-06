@@ -46,10 +46,15 @@ values ('00000000-0000-0000-0000-000000001a2', '00000000-0000-0000-0000-00000000
 -- should be swept once that call is gone. caller-7777 is linked to the
 -- FRESH call (f2) and must survive even though their own created_at
 -- looks just as old — because they still have a call on file.
+-- A third profile (20260805179000): freshly created, zero calls at all —
+-- the mid-ingestion race the age-floor guard exists to protect against.
+-- Without the floor, this caller would be swept by the same "zero
+-- remaining calls" logic as caller-9999 above despite being seconds old.
 insert into callers (business_id, phone, created_at)
 values
   ('00000000-0000-0000-0000-0000000000d1', '+15555559999', now() - interval '400 days'),
-  ('00000000-0000-0000-0000-0000000000d1', '+15555557777', now() - interval '400 days');
+  ('00000000-0000-0000-0000-0000000000d1', '+15555557777', now() - interval '400 days'),
+  ('00000000-0000-0000-0000-0000000000d1', '+15555558888', now());
 
 -- An expired webhook_events row on business A.
 insert into webhook_events (webhook_event_id, business_id, event_type, elevenlabs_conversation_id, received_at, raw_payload)
@@ -166,6 +171,24 @@ begin
 
   if v_audit_calls_count is distinct from 1 or v_audit_webhook_count is distinct from 1 then
     raise exception 'TEST FAILED: expected exactly one audit row each for calls and webhook_events, got % and %', v_audit_calls_count, v_audit_webhook_count;
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- Test 6 (20260805179000, the age-floor guard): a caller created moments
+-- ago with zero calls at all must survive this run, even though "zero
+-- remaining calls" is exactly the predicate that swept caller +15555559999
+-- above. Only their age differs — this is the mid-ingestion race the
+-- floor exists to protect against.
+-- ---------------------------------------------------------------------
+do $$
+declare
+  v_fresh_caller_exists boolean;
+begin
+  select exists(select 1 from callers where business_id = '00000000-0000-0000-0000-0000000000d1' and phone = '+15555558888') into v_fresh_caller_exists;
+  if not v_fresh_caller_exists then
+    raise exception 'TEST FAILED: a caller created moments ago with zero calls should NOT be swept — the 1-day age floor exists precisely to protect a profile that hasn''t had time to get its call row written yet';
   end if;
 end;
 $$;
