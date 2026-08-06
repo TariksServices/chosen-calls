@@ -329,6 +329,40 @@ export type DataPurgeAuditLogInsert = Omit<DataPurgeAuditLogRow, "audit_id" | "p
   Partial<Pick<DataPurgeAuditLogRow, "audit_id" | "performed_at">>;
 export type DataPurgeAuditLogUpdate = Partial<DataPurgeAuditLogInsert>;
 
+// A durable queue of real Supabase Storage object deletions still owed —
+// see pending_recording_deletions (20260805181000). Written by
+// purge_disabled_storage_for_business and purge_expired_data (pure SQL,
+// cannot call the Storage API itself); drained by
+// scripts/drain-recording-deletions.ts, the first code in this project to
+// actually read/write this table via the typed client.
+export type PendingRecordingDeletionType = "storage_preference_redaction" | "retention_expiry";
+export type PendingRecordingDeletionsRow = {
+  pending_deletion_id: string;
+  business_id: string;
+  call_id: string | null;
+  storage_object_path: string;
+  reason: PendingRecordingDeletionType;
+  created_at: string;
+  deleted_at: string | null;
+  delete_attempts: number;
+  last_attempt_error: string | null;
+};
+// Only the drain script updates deleted_at/delete_attempts/
+// last_attempt_error after the fact — inserts (from the SQL purge
+// functions, not this client) never set them, but the type still needs an
+// Insert/Update shape for consistency with every other table here.
+export type PendingRecordingDeletionsInsert = Omit<
+  PendingRecordingDeletionsRow,
+  "pending_deletion_id" | "created_at" | "deleted_at" | "delete_attempts" | "last_attempt_error"
+> &
+  Partial<
+    Pick<
+      PendingRecordingDeletionsRow,
+      "pending_deletion_id" | "created_at" | "deleted_at" | "delete_attempts" | "last_attempt_error"
+    >
+  >;
+export type PendingRecordingDeletionsUpdate = Partial<PendingRecordingDeletionsInsert>;
+
 // Matches the shape @supabase/supabase-js expects from `supabase gen types
 // typescript`, so createClient<Database>() gives real `.from("calls")`
 // autocomplete and type-checking without needing a live project to
@@ -380,6 +414,12 @@ export interface Database {
         Row: DataPurgeAuditLogRow;
         Insert: DataPurgeAuditLogInsert;
         Update: DataPurgeAuditLogUpdate;
+        Relationships: [];
+      };
+      pending_recording_deletions: {
+        Row: PendingRecordingDeletionsRow;
+        Insert: PendingRecordingDeletionsInsert;
+        Update: PendingRecordingDeletionsUpdate;
         Relationships: [];
       };
     };
@@ -494,6 +534,7 @@ const EXPECTED_TABLES = [
   { table: "notifications", existenceCheckColumn: "business_id" },
   { table: "webhook_events", existenceCheckColumn: "business_id" },
   { table: "data_purge_audit_log", existenceCheckColumn: "business_id" },
+  { table: "pending_recording_deletions", existenceCheckColumn: "business_id" },
 ] as const;
 
 // select(<existence-check column>).limit(1) instead of select("*") or an

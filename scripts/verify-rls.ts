@@ -582,15 +582,16 @@ async function main(): Promise<void> {
     }
 
     // -----------------------------------------------------------------
-    // Extra: webhook_events, business_phone_number_history, and
-    // data_purge_audit_log are all deliberately not exposed to
-    // authenticated at all (see each migration's comment) — confirm that
-    // holds for all three.
+    // Extra: webhook_events, business_phone_number_history,
+    // data_purge_audit_log, and pending_recording_deletions are all
+    // deliberately not exposed to authenticated at all (see each
+    // migration's comment) — confirm that holds for all four.
     // -----------------------------------------------------------------
     for (const table of [
       "webhook_events",
       "business_phone_number_history",
       "data_purge_audit_log",
+      "pending_recording_deletions",
     ] as const) {
       const { error } = await clientA.from(table).select("*");
       record(

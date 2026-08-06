@@ -46,6 +46,22 @@ own header comment for the exact mechanics and what a pass/fail looks like.
 DATABASE_URL="postgres://..." ./supabase/tests/concurrent_settings_race.sh
 ```
 
+## Verifying the whole migration chain applies cleanly
+
+`verify_migrations_apply_cleanly.sh` is different again: it doesn't test
+any single invariant, it tests that `supabase/migrations/*.sql` can be
+applied *in order, from empty*, at all. This is the only way to catch a
+migration that's individually well-formed but fails against the state the
+previous migrations left behind (see that script's header comment for the
+CREATE OR REPLACE / return-type bug this caught).
+
+```bash
+DATABASE_URL="postgres://..." ./supabase/tests/verify_migrations_apply_cleanly.sh
+```
+
+Run this first, against a scratch/throwaway database, before running any
+of the tests above — they all assume the schema already exists.
+
 ## What's covered where
 
 - `storage_preference_purge.sql` — `purge_disabled_storage_for_business()`:
@@ -64,7 +80,12 @@ DATABASE_URL="postgres://..." ./supabase/tests/concurrent_settings_race.sh
   to clean up once redacted), and `20260805178000`'s
   `list_unpurged_disabled_storage()`, which must surface business A's
   full pending set fleet-wide before the real purge and nothing at all
-  for business A after it or for business B at any point.
+  for business A after it or for business B at any point. Also covers
+  `20260805182000`: the real purge enqueues the actual pre-purge
+  `recording_url` into `pending_recording_deletions` (reason
+  `storage_preference_redaction`) before nulling it, and no dry run —
+  including the several run in this same file before the real purge —
+  ever writes to that queue.
 - `webhook_payload_redaction.sql` — `redact_disabled_webhook_content()`:
   disabled-flag paths are stripped before the row is ever readable,
   enabled-flag content survives untouched, and a payload missing an
@@ -81,8 +102,15 @@ DATABASE_URL="postgres://..." ./supabase/tests/concurrent_settings_race.sh
   whether their own call survived, proving `created_at` age isn't what's
   actually deciding the outcome. A third profile, created moments before
   the purge runs with zero calls at all, must survive thanks to
-  `20260805179000`'s 1-day age floor on the sweep — the mid-ingestion
-  race the floor exists to protect against.
+  `20260805179000`'s age floor on the sweep — the mid-ingestion race the
+  floor exists to protect against. A fourth profile, 100 days old with
+  zero calls on a business with 365-day retention, must also survive —
+  proving `20260805180000`'s fix actually ties that floor to each
+  business's own `data_retention_days` rather than a fixed value that
+  would have swept it. Also covers `20260805183000`: an expiring call's
+  `recording_url` is enqueued into `pending_recording_deletions` (reason
+  `retention_expiry`) before the calls row carrying it is deleted, so
+  retention expiry never silently drops the pointer either.
 - `phone_number_history.sql` — the history table and rewritten
   `calls_called_phone_check`: a number reassignment closes the old
   assignment and opens a new one automatically, a call timestamped during
@@ -98,3 +126,16 @@ DATABASE_URL="postgres://..." ./supabase/tests/concurrent_settings_race.sh
   `notifications_recipient_check`: a concurrent business-settings UPDATE
   genuinely blocks while a validating transaction holds the lock, rather
   than racing past it.
+
+## What's deliberately NOT covered here
+
+`scripts/drain-recording-deletions.ts` (the script that actually calls
+Supabase Storage to delete a `pending_recording_deletions` row's object)
+has no SQL test, and can't: it makes a real HTTP call to the Storage API,
+which is outside what a `psql`-only test can exercise. What these SQL
+tests verify is the half that's actually theirs to verify — that the
+right row lands in the queue, with the right path and reason, at the
+right time relative to the DB mutation that would otherwise have lost it.
+Whether the script itself correctly drains that queue against a real
+Storage bucket is unverified here, same standing limitation as
+everything else in this project that needs a live Supabase project.

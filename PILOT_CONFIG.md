@@ -761,27 +761,44 @@ than silently assumed to be handled:
   admin surface calls it yet, so it requires a direct `service_role`
   invocation today. Two follow-up gaps in this same area, both now
   addressed at the schema layer:
-  - **RESOLVED — recording-purge orphans the underlying audio file with
-    no record of where it was.** Nulling `calls.recording_url` (and
-    `webhook_events.raw_payload`'s `full_audio` path) only ever removes
-    this project's own reference to the content — it performs no deletion
-    against whatever storage actually holds the underlying recording,
-    since no storage provider is wired into this codebase yet. Left
-    as-is, that makes an already-orphaned file *harder* to find and
-    delete later, since the one place this project kept a pointer to it
-    is now gone. `20260805177000_purge_dry_run_preview_values.sql` adds a
-    `preview_values text[]` output column to
-    `purge_disabled_storage_for_business`, populated only in `dry_run =
-    true` mode and only for the two external-storage-pointer targets
-    (`calls.recording_url`, `webhook_events.raw_payload`'s `full_audio`)
-    — an operator runs the dry run first, captures the real values, then
-    runs the real purge. `data_purge_audit_log` still deliberately never
-    records the purged value itself (unchanged, see that table's own
-    migration comment) — the preview is a same-transaction-adjacent,
-    caller-only return value, not a persisted copy. Still open: actually
-    deleting the file at that URL requires a storage provider to be
-    chosen and integrated — a build-vs-buy decision not yet made; this
-    only makes sure the pointer isn't destroyed before that happens.
+  - **RESOLVED — recordings now live in real Supabase Storage, with a
+    durable queue that actually deletes them, not just the DB pointer.**
+    Previously flagged here: nulling `calls.recording_url` only ever
+    removed this project's own reference to the content, with no storage
+    provider wired in to delete the underlying file — an
+    already-orphaned recording would become *harder* to find once its
+    only pointer was gone. Closed properly, not just mitigated, once a
+    storage provider was actually decided (Supabase Storage — see
+    `supabase/migrations/20260805181000_recordings_storage_bucket.sql`'s
+    comment for the tradeoffs against ElevenLabs-hosted and a
+    third-party bucket): `calls.recording_url` now holds a path within a
+    private `recordings` bucket, and both
+    `purge_disabled_storage_for_business`
+    (`supabase/migrations/20260805182000_purge_enqueues_recording_deletion.sql`)
+    and the retention purge
+    (`supabase/migrations/20260805183000_retention_purge_enqueues_recording_deletion.sql`)
+    now enqueue that path into `pending_recording_deletions` in the same
+    transaction, before they null the column or delete the row that
+    carried it. `scripts/drain-recording-deletions.ts`
+    (`npm run purge:recordings`) is what actually calls Storage to
+    delete the object — plain SQL/plpgsql cannot make that HTTP call, see
+    `20260805181000`'s comment — and only marks a row done once Storage
+    confirms it; a failed attempt stays pending and is retried the next
+    run, with `delete_attempts`/`last_attempt_error` making failures
+    visible rather than silent. `20260805177000`'s dry-run
+    `preview_values` (still present, unchanged) remains useful as a
+    before-the-fact preview independent of this queue. **Still open**:
+    nothing schedules `npm run purge:recordings` yet — this project's
+    hosting is still TBD (see "Decisions Already Made" above), so there's
+    no decided place to run it on a recurring basis; it must be run
+    manually until that's chosen, the same operational posture already
+    accepted for `purge_disabled_storage_for_business` itself. Also still
+    open: `webhook_events.raw_payload`'s `full_audio` path is
+    deliberately NOT enqueued into this same queue — whether it's a
+    storage pointer or embedded audio bytes is still unverified against a
+    real ElevenLabs payload (see the webhook-redaction bullet above), so
+    treating it as a `recordings`-bucket path would be a guess this
+    migration isn't willing to make.
   - **RESOLVED — a forgotten or failed purge call was previously
     invisible.** Deliberately not auto-wiring purge to the settings
     `UPDATE` (above) means a business can end up with a flag disabled and
@@ -862,13 +879,24 @@ than silently assumed to be handled:
   writes `callers` or `calls` outside test/seed scripts, and this couldn't
   be exercised today. Rather than trust not-yet-written Phase 7 code to
   always upsert the caller and insert the call atomically,
-  `20260805179000_retention_purge_callers_age_floor.sql` adds a `created_at
-  < now() - interval '1 day'` floor to the sweep — one full
-  `purge-expired-data-daily` cycle of headroom, comfortably wider than any
-  realistic ingestion delay. A caller created moments ago with zero calls
-  now survives regardless of how Phase 7 ends up sequencing its writes;
-  only a profile that's both call-less *and* at least a day old is ever
-  swept.
+  `20260805179000_retention_purge_callers_age_floor.sql` added a
+  `created_at < now() - interval '1 day'` floor to the sweep. A caller
+  created moments ago with zero calls now survives regardless of how
+  Phase 7 ends up sequencing its writes; only a profile that's both
+  call-less *and* old enough is ever swept.
+  **RESOLVED further — the floor now tracks each business's own
+  retention setting, not a fixed 1 day.** A fixed 1-day floor protects
+  against the mid-ingestion race, but is disconnected from what a
+  business actually configured: a business with `data_retention_days =
+  90` has said, in effect, "keep this data 90 days," and sweeping a
+  call-less caller after just 1 day contradicts that even though it
+  isn't the race the floor was built for.
+  `20260805180000_retention_purge_callers_tenant_floor.sql` reuses the
+  same `(data_retention_days || ' days')::interval` expression already
+  applied to the `calls`/`webhook_events` retention window, for this
+  exact check — one tenant-scoped cutoff doing both jobs (mid-ingestion
+  guard and the business's own stated retention intent) instead of two
+  different, occasionally-disagreeing ones.
 - **Re-enabling a disabled notification channel does not restore the
   notifications it cancelled.** The
   `businesses_invalidate_stale_pending_notifications` trigger

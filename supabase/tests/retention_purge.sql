@@ -11,18 +11,31 @@ begin;
 -- days), used purely for cross-tenant isolation — its old-looking call
 -- must survive even though business A's purge runs in the same
 -- statement.
-insert into businesses (business_id, name, greeting, notification_recipient_phone, notification_recipient_email, data_retention_days)
+-- Business A also has calls_recorded/store_recordings enabled (with the
+-- matching legal-review fingerprint, same pattern as
+-- storage_preference_purge.sql) so its expired call below can legally
+-- carry a recording_url — needed to exercise the retention purge's
+-- recording-deletion enqueue (20260805183000).
+insert into businesses (
+  business_id, name, greeting, notification_recipient_phone, notification_recipient_email, data_retention_days,
+  calls_recorded, store_recordings, recording_legal_review_confirmed, recording_legal_review_approved_fingerprint
+)
 values
-  ('00000000-0000-0000-0000-0000000000d1', 'Retention Test A', 'Hi, this is an automated assistant.', '+15555550100', 'a@example.com', 1),
-  ('00000000-0000-0000-0000-0000000000d2', 'Retention Test B', 'Hi, this is an automated assistant.', '+15555550100', 'b@example.com', 365);
+  ('00000000-0000-0000-0000-0000000000d1', 'Retention Test A', 'Hi, this is an automated assistant.', '+15555550100', 'a@example.com', 1,
+   true, true, true,
+   encode(digest(concat_ws('|', 'calls_recorded=true', 'store_recordings=true', 'store_transcripts=false', 'store_summaries=false', 'data_retention_days=1'), 'sha256'), 'hex')),
+  ('00000000-0000-0000-0000-0000000000d2', 'Retention Test B', 'Hi, this is an automated assistant.', '+15555550100', 'b@example.com', 365,
+   false, false, false, null);
 
 -- Business A: one expired call (2 days old, from a caller who has NO
 -- other calls — their profile should be swept), one fresh call (today,
 -- from a DIFFERENT caller who should survive because this call does).
-insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_phone, caller_category)
+-- The expired call carries a recording_url — the pointer the retention
+-- purge must enqueue for real deletion before it deletes this row.
+insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_phone, caller_category, recording_url)
 values
-  ('00000000-0000-0000-0000-0000000000f1', '00000000-0000-0000-0000-0000000000d1', 'test-retention-expired', now() - interval '2 days', '+15555550100', '+15555559999', 'buyer'),
-  ('00000000-0000-0000-0000-0000000000f2', '00000000-0000-0000-0000-0000000000d1', 'test-retention-fresh', now(), '+15555550100', '+15555557777', 'buyer');
+  ('00000000-0000-0000-0000-0000000000f1', '00000000-0000-0000-0000-0000000000d1', 'test-retention-expired', now() - interval '2 days', '+15555550100', '+15555559999', 'buyer', 'd1/f1.mp3'),
+  ('00000000-0000-0000-0000-0000000000f2', '00000000-0000-0000-0000-0000000000d1', 'test-retention-fresh', now(), '+15555550100', '+15555557777', 'buyer', null);
 
 -- Business B: a call that LOOKS old by absolute age (2 days) but is well
 -- within B's own 365-day retention window — must survive. This is the
@@ -31,6 +44,17 @@ values
 insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_category)
 values
   ('00000000-0000-0000-0000-0000000000f3', '00000000-0000-0000-0000-0000000000d2', 'test-retention-b-old-but-fresh', now() - interval '2 days', '+15555550100', 'buyer');
+
+-- A caller on business B (20260805180000, the tenant-scoped floor fix):
+-- 100 days old, zero remaining calls. Under the OLD fixed 1-day floor
+-- this would have been swept (100 days > 1 day). Under B's own 365-day
+-- retention, it must survive — this is the exact case the fix exists
+-- for, distinct from Test 4's age-doesn't-matter point below (which uses
+-- business A, whose 1-day retention happens to equal the old fixed
+-- floor's value and so can't distinguish the two).
+insert into callers (business_id, phone, created_at)
+values
+  ('00000000-0000-0000-0000-0000000000d2', '+15555556666', now() - interval '100 days');
 
 -- A lead and a notification on the expired call, to confirm cascade
 -- deletion actually happens rather than leaving orphaned rows.
@@ -176,6 +200,38 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------
+-- Test 5b (20260805181000/20260805183000): the expired call's
+-- recording_url was enqueued into pending_recording_deletions BEFORE the
+-- calls row that carried it was deleted — proving the retention purge
+-- doesn't lose the pointer the way a bare DELETE would. The fresh call
+-- (f2, recording_url null) contributes nothing to the queue.
+-- ---------------------------------------------------------------------
+do $$
+declare
+  v_pending_count integer;
+  v_pending_path text;
+  v_pending_reason text;
+begin
+  select count(*) into v_pending_count
+    from pending_recording_deletions
+    where business_id = '00000000-0000-0000-0000-0000000000d1';
+  if v_pending_count is distinct from 1 then
+    raise exception 'TEST FAILED: expected exactly 1 pending_recording_deletions row (the expired call''s recording), got %', v_pending_count;
+  end if;
+
+  select storage_object_path, reason into v_pending_path, v_pending_reason
+    from pending_recording_deletions
+    where business_id = '00000000-0000-0000-0000-0000000000d1';
+  if v_pending_path is distinct from 'd1/f1.mp3' then
+    raise exception 'TEST FAILED: pending_recording_deletions.storage_object_path should be the expired call''s real recording_url, got %', v_pending_path;
+  end if;
+  if v_pending_reason is distinct from 'retention_expiry' then
+    raise exception 'TEST FAILED: pending_recording_deletions.reason should be retention_expiry, got %', v_pending_reason;
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
 -- Test 6 (20260805179000, the age-floor guard): a caller created moments
 -- ago with zero calls at all must survive this run, even though "zero
 -- remaining calls" is exactly the predicate that swept caller +15555559999
@@ -188,7 +244,24 @@ declare
 begin
   select exists(select 1 from callers where business_id = '00000000-0000-0000-0000-0000000000d1' and phone = '+15555558888') into v_fresh_caller_exists;
   if not v_fresh_caller_exists then
-    raise exception 'TEST FAILED: a caller created moments ago with zero calls should NOT be swept — the 1-day age floor exists precisely to protect a profile that hasn''t had time to get its call row written yet';
+    raise exception 'TEST FAILED: a caller created moments ago with zero calls should NOT be swept — the age floor exists precisely to protect a profile that hasn''t had time to get its call row written yet';
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- Test 7 (20260805180000, the tenant-scoped floor fix): a 100-day-old,
+-- call-less caller on business B (365-day retention) must survive —
+-- proving the floor now tracks each business's own data_retention_days,
+-- not a fixed global value that would have swept this caller at 1 day.
+-- ---------------------------------------------------------------------
+do $$
+declare
+  v_b_caller_exists boolean;
+begin
+  select exists(select 1 from callers where business_id = '00000000-0000-0000-0000-0000000000d2' and phone = '+15555556666') into v_b_caller_exists;
+  if not v_b_caller_exists then
+    raise exception 'TEST FAILED: a 100-day-old, call-less caller on a business with 365-day retention should NOT be swept — the floor must track the business''s own data_retention_days, not a fixed value shorter than that';
   end if;
 end;
 $$;

@@ -170,6 +170,23 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------
+-- Test 1d (20260805182000): every dry run so far (Test 1, 1b, 1c all
+-- called purge_disabled_storage_for_business with dry_run=true) must
+-- never have written to pending_recording_deletions — a preview must
+-- stay a preview.
+-- ---------------------------------------------------------------------
+do $$
+declare
+  v_pending_count integer;
+begin
+  select count(*) into v_pending_count from pending_recording_deletions;
+  if v_pending_count is distinct from 0 then
+    raise exception 'TEST FAILED: no dry run should ever write to pending_recording_deletions, got % row(s) before any real purge ran', v_pending_count;
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
 -- Test 2: a real (non-dry-run) purge redacts exactly the disabled
 -- columns in BOTH calls and webhook_events, only for the targeted
 -- business — cross-tenant isolation across both tables.
@@ -226,6 +243,47 @@ begin
     where business_id = '00000000-0000-0000-0000-0000000000a1';
   if v_a_pending_count is distinct from 0 then
     raise exception 'TEST FAILED: business A should have nothing pending in list_unpurged_disabled_storage() after the real purge, got % rows', v_a_pending_count;
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- Test 2c (20260805181000/20260805182000): the real purge enqueued the
+-- actual recording_url into pending_recording_deletions BEFORE nulling
+-- it — this is what scripts/drain-recording-deletions.ts later drains to
+-- perform real Storage deletion. Exactly one row, for business A, with
+-- the real path and reason='storage_preference_redaction'; business B
+-- (never purged) has none.
+-- ---------------------------------------------------------------------
+do $$
+declare
+  v_a_pending_deletion_count integer;
+  v_a_pending_path text;
+  v_a_pending_reason text;
+  v_b_pending_deletion_count integer;
+begin
+  select count(*) into v_a_pending_deletion_count
+    from pending_recording_deletions
+    where business_id = '00000000-0000-0000-0000-0000000000a1';
+  if v_a_pending_deletion_count is distinct from 1 then
+    raise exception 'TEST FAILED: expected exactly 1 pending_recording_deletions row for business A, got %', v_a_pending_deletion_count;
+  end if;
+
+  select storage_object_path, reason into v_a_pending_path, v_a_pending_reason
+    from pending_recording_deletions
+    where business_id = '00000000-0000-0000-0000-0000000000a1';
+  if v_a_pending_path is distinct from 'https://example.com/a.mp3' then
+    raise exception 'TEST FAILED: pending_recording_deletions.storage_object_path should be the real pre-purge recording_url, got %', v_a_pending_path;
+  end if;
+  if v_a_pending_reason is distinct from 'storage_preference_redaction' then
+    raise exception 'TEST FAILED: pending_recording_deletions.reason should be storage_preference_redaction, got %', v_a_pending_reason;
+  end if;
+
+  select count(*) into v_b_pending_deletion_count
+    from pending_recording_deletions
+    where business_id = '00000000-0000-0000-0000-0000000000a2';
+  if v_b_pending_deletion_count is distinct from 0 then
+    raise exception 'TEST FAILED (cross-tenant isolation): business B was never purged, should have 0 pending_recording_deletions rows, got %', v_b_pending_deletion_count;
   end if;
 end;
 $$;
