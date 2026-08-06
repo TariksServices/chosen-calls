@@ -27,8 +27,34 @@
 -- New migration altering a previously-created function (again), not an
 -- edit to 20260805171000/20260805175000's files — established policy,
 -- see 20260805174000's comment.
+--
+-- CORRECTION (caught before this ever ran anywhere — see the second
+-- paragraph below): the first version of this migration used `create or
+-- replace function`. Postgres does not allow CREATE OR REPLACE to change
+-- a function's return type, and adding a column to a RETURNS TABLE list
+-- is a return-type change — it would have failed with "cannot change
+-- return type of existing function" the moment anyone tried to apply it,
+-- taking every later migration down with it since none would ever run.
+-- Fixed by dropping the old signature first, then creating the new one,
+-- same pattern 20260805174000 already uses for a trigger it couldn't
+-- ALTER in place.
+--
+-- Editing this file directly (rather than adding yet another migration
+-- on top) is a deliberate, narrow exception to the "never edit an
+-- already-created migration" policy from 20260805174000: that policy
+-- exists to protect against silent drift on a migration that could have
+-- been genuinely, successfully applied to some database somewhere. A
+-- migration that cannot execute at all — Postgres would reject the
+-- CREATE OR REPLACE statement outright, atomically, before any of its
+-- side effects landed — could never have been "applied" by that
+-- definition; there is no state to drift from. Nothing in this project
+-- has ever been deployed anywhere (same standing fact restated in every
+-- migration that says so), so this file, as originally written, is
+-- provably something no live database has ever run successfully.
 
-create or replace function public.purge_disabled_storage_for_business(
+drop function if exists public.purge_disabled_storage_for_business(uuid, boolean);
+
+create function public.purge_disabled_storage_for_business(
   p_business_id uuid,
   p_dry_run boolean default false
 ) returns table (
