@@ -28,17 +28,11 @@
  *      until an operator explicitly sets one) — see
  *      20260805192000_businesses_approved_agent_version.sql.
  *
- *      NOT implemented: `environment` validation, even though
- *      ARCHITECTURE.md's "Requirements carried into implementation" names
- *      it alongside agent_id/version_id. That same document's own §5a
- *      payload documentation for post_call_transcription lists only
- *      `agent_id`, `agent_name`, `conversation_id`, `user_id`,
- *      `version_id` — no `environment` field anywhere. Validating against
- *      a field not documented as actually arriving would mean inventing
- *      a check against something that may not exist; flagged here rather
- *      than silently worked around. Revisit once a real captured payload
- *      confirms whether `environment` (or some equivalent) is actually
- *      present anywhere in it.
+ *      For post_call_transcription, `data.environment` is also required and
+ *      compared with the business's explicitly approved environment.
+ *      Missing either approval value, or either transcription payload value,
+ *      fails closed. The other two event contracts do not carry these
+ *      fields, so they are authenticated by signature + recognized agent_id.
  *   4. Atomically record the event (src/lib/supabase.ts's
  *      record_webhook_event RPC — see that migration's comment for why a
  *      uniqueness conflict on retried delivery must NOT always mean
@@ -63,6 +57,7 @@
  * parsing, notification composition) exists to defer.
  */
 
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 // Type-only imports — erased entirely at compile time, so importing this
 // file never triggers src/lib/supabase.ts's or src/lib/
@@ -114,6 +109,7 @@ type ParsedWebhookPayload = {
   agentId: string;
   conversationId: string;
   versionId: string | null;
+  environment: string | null;
 };
 
 function parseWebhookPayload(body: unknown): ParsedWebhookPayload | { error: string } {
@@ -148,9 +144,16 @@ function parseWebhookPayload(body: unknown): ParsedWebhookPayload | { error: str
   // (§5a) — treated as optional here; the caller decides whether its
   // absence matters for a given event type.
   const versionIdRaw = dataRecord.version_id;
-  const versionId = typeof versionIdRaw === "string" && versionIdRaw.trim() !== "" ? versionIdRaw : null;
+  const versionId =
+    typeof versionIdRaw === "string" && versionIdRaw.trim() !== "" ? versionIdRaw : null;
 
-  return { type: record.type, agentId, conversationId, versionId };
+  const environmentRaw = dataRecord.environment;
+  const environment =
+    typeof environmentRaw === "string" && environmentRaw.trim() !== ""
+      ? environmentRaw.trim()
+      : null;
+
+  return { type: record.type, agentId, conversationId, versionId, environment };
 }
 
 export async function webhookRoutes(app: FastifyInstance): Promise<void> {
@@ -185,8 +188,11 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
     let elevenLabsWebhookSecret: string;
     let supabase: typeof SupabaseClientInstance;
     try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      ({ verifyElevenLabsSignature, elevenLabsWebhookSecret } = require("../lib/elevenlabsWebhookAuth"));
+      ({
+        verifyElevenLabsSignature,
+        elevenLabsWebhookSecret,
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+      } = require("../lib/elevenlabsWebhookAuth"));
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       ({ supabase } = require("../lib/supabase"));
     } catch (err) {
@@ -206,7 +212,10 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
       // Never log rawBody, the signature header, or the secret — only the
       // reason, which is a fixed, non-sensitive classification string
       // (see elevenlabsWebhookAuth.ts's SignatureVerificationResult).
-      log.warn({ reason: signatureResult.reason }, "rejected webhook: signature verification failed");
+      log.warn(
+        { reason: signatureResult.reason },
+        "rejected webhook: signature verification failed"
+      );
       return reply.code(401).send({ error: "signature verification failed" });
     }
 
@@ -218,7 +227,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
 
     const { data: business, error: businessLookupError } = await supabase
       .from("businesses")
-      .select("business_id, approved_agent_version_id")
+      .select("business_id, approved_agent_version_id, approved_agent_environment")
       .eq("agent_id", parsed.agentId)
       .maybeSingle();
 
@@ -229,39 +238,46 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
     if (!business) {
       // agent_id is an ElevenLabs identifier, not caller PII — safe to
       // log directly, unlike the payload body.
-      log.warn({ agentId: parsed.agentId }, "rejected webhook: no business recognizes this agent_id");
+      log.warn(
+        { agentId: parsed.agentId },
+        "rejected webhook: no business recognizes this agent_id"
+      );
       return reply.code(404).send({ error: "unrecognized agent" });
     }
 
-    // Only checked when the event actually carries a version_id
-    // (post_call_transcription) — see this file's header comment on why
-    // the other two event types aren't held to a check against a field
-    // they're never documented as sending. Fails closed either way: no
-    // approved_agent_version_id configured is treated the same as a
-    // mismatch, not skipped.
-    if (parsed.type === "post_call_transcription") {
-      if (
-        business.approved_agent_version_id === null ||
+    // ARCHITECTURE.md §5a documents version_id/environment only on the
+    // transcription payload. Audio and initiation-failure events still
+    // authenticate their agent_id above, but must not be rejected for
+    // omitting fields their provider contract does not include.
+    if (
+      parsed.type === "post_call_transcription" &&
+      (business.approved_agent_version_id === null ||
         parsed.versionId === null ||
-        parsed.versionId !== business.approved_agent_version_id
-      ) {
-        log.warn(
-          {
-            businessId: business.business_id,
-            agentId: parsed.agentId,
-            approvedVersionConfigured: business.approved_agent_version_id !== null,
-          },
-          "rejected webhook: agent config version not approved for this business"
-        );
-        return reply.code(403).send({ error: "agent config version not approved" });
-      }
+        parsed.versionId !== business.approved_agent_version_id ||
+        business.approved_agent_environment === null ||
+        parsed.environment === null ||
+        parsed.environment !== business.approved_agent_environment)
+    ) {
+      log.warn(
+        {
+          businessId: business.business_id,
+          agentId: parsed.agentId,
+          approvedVersionConfigured: business.approved_agent_version_id !== null,
+          approvedEnvironmentConfigured: business.approved_agent_environment !== null,
+        },
+        "rejected webhook: agent deployment not approved for this business"
+      );
+      return reply.code(403).send({ error: "agent deployment not approved" });
     }
 
+    const claimant = randomUUID();
     const { data: recorded, error: recordError } = await supabase.rpc("record_webhook_event", {
       p_business_id: business.business_id,
       p_event_type: parsed.type,
       p_conversation_id: parsed.conversationId,
       p_raw_payload: request.body as object,
+      p_claimant: claimant,
+      p_received_lease_seconds: 300,
     });
 
     if (recordError) {
@@ -271,8 +287,12 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
 
     if (!recorded || recorded.length === 0) {
       log.info(
-        { businessId: business.business_id, eventType: parsed.type, conversationId: parsed.conversationId },
-        "webhook event already processed — duplicate delivery, skipping"
+        {
+          businessId: business.business_id,
+          eventType: parsed.type,
+          conversationId: parsed.conversationId,
+        },
+        "webhook event is already processed or has an active processing claim — duplicate delivery, skipping"
       );
       return reply.code(200).send({ received: true, duplicate: true });
     }

@@ -726,24 +726,36 @@ than silently assumed to be handled:
   config-layer validator can do, and isn't attempted here. Accepted the
   same way the business-hours substring gap is: caught by a human
   reviewing the actual configured text, not by more validation code.
-- **The FAQ approval fingerprint binds our own records, not what the
-  deployed agent actually says.** `FAQ_APPROVED_FINGERPRINT`/
-  `FAQ_FINGERPRINT_APPROVED_BY_BO` prove that `config.ts`'s approved
-  answer text hasn't silently changed since Bo signed off on it — that's
-  a real, meaningful guarantee. What it does **not** prove: that the
-  ElevenLabs agent's actual system prompt contains that exact approved
-  text, quotes it faithfully, or is even the same prompt version that was
-  reviewed. FAQ answers are designed to be "referenced by the prompt"
-  (`ARCHITECTURE.md` §1), but there is no runtime FAQ lookup mechanism and
-  no confirmed way to bind the deployed prompt itself to this fingerprint
-  — whoever writes the ElevenLabs prompt has to manually keep it in sync
-  with the approved text, and nothing in this codebase can detect if they
-  don't. This is the same underlying gap `ARCHITECTURE.md` already flags
-  for Data Collection/Success Evaluation config (§1's CLI-export
-  uncertainty, and the "what lives where" table's drift-detection row),
-  extended to the FAQ prompt content specifically — accepted as requiring
-  manual review of the actual deployed prompt, not something this
-  fingerprint mechanism can close on its own.
+- **RESOLVED, partially — a FAQ approval fingerprint now binds the actual
+  agent prompt file, and a mismatch with the backend's copy fails
+  startup, but neither proves what's live in ElevenLabs.**
+  `/agent/checkmate-group/system-prompt.md` §6 is where an ElevenLabs
+  agent's approved FAQ wording actually lives (that file's own note
+  explains why `config.ts`'s `FAQ_ANSWER_<TOPIC>` copy can't reach the
+  live agent at all — no mid-call tool-call channel exists,
+  `ARCHITECTURE.md` §3). `config.ts` now reads that file at startup,
+  hashes its spoken portion (Sections 1–8 only, bracketed by explicit
+  markers so editing the dashboard-reference/checklist sections doesn't
+  spuriously invalidate a prior sign-off) into the readiness fingerprint,
+  and separately parses its FAQ block to compare against its own
+  `FAQ_ANSWER_<TOPIC>`/`FAQ_ANSWER_APPROVED_<TOPIC>` values — refusing to
+  start if they disagree on any topic (`parseAgentPromptFaqAnswers`,
+  `src/config/config.ts`). That closes two real gaps: the fingerprint no
+  longer only covers a backend copy nobody was checking against the real
+  prompt, and the two copies can no longer silently diverge. **What
+  neither one can do — structurally, not as an oversight**: prove the
+  text actually pasted into ElevenLabs' agent configuration matches this
+  file. Deploying today still means a human copies Section 1–8 into
+  ElevenLabs' dashboard by hand; nothing checks the pasted text is
+  byte-for-byte identical to what was approved, and nothing catches a
+  stray edit made directly in the ElevenLabs dashboard afterward either —
+  a local hash cannot inspect a remote configuration. Tracked as an
+  explicit pre-launch checklist item in that file (§10) requiring manual
+  side-by-side verification until this is closed properly — which needs
+  Phase 8's actual deployment step to become a deterministic script that
+  reads the approved prompt file directly and pushes it via ElevenLabs'
+  API, removing the manual copy-paste step (and the drift risk it
+  creates) entirely, rather than trying to detect drift after the fact.
 - **The Supabase connectivity check's proof-of-PostgREST is a response
   shape, not a cryptographic identity check.** `verifyTableReachable()`
   (`src/lib/supabase.ts`) treats `Array.isArray(data)` with no error as

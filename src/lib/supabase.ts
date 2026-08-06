@@ -162,13 +162,28 @@ export type WebhookEventsRow = {
   processed_at: string | null;
   raw_payload: unknown;
   processing_status: WebhookProcessingStatus;
+  processing_claimed_at: string | null;
+  processing_claimed_by: string | null;
 };
 // business_id required — see the comment on CallsInsert above.
 export type WebhookEventsInsert = Omit<
   WebhookEventsRow,
-  "webhook_event_id" | "received_at" | "processing_status"
+  | "webhook_event_id"
+  | "received_at"
+  | "processing_status"
+  | "processing_claimed_at"
+  | "processing_claimed_by"
 > &
-  Partial<Pick<WebhookEventsRow, "webhook_event_id" | "received_at" | "processing_status">>;
+  Partial<
+    Pick<
+      WebhookEventsRow,
+      | "webhook_event_id"
+      | "received_at"
+      | "processing_status"
+      | "processing_claimed_at"
+      | "processing_claimed_by"
+    >
+  >;
 export type WebhookEventsUpdate = Partial<WebhookEventsInsert>;
 
 // One row per client business — see the multi-tenant foundation migration.
@@ -189,6 +204,7 @@ export type BusinessesRow = {
   // yet"; src/routes/webhooks.ts treats that the same as a mismatch
   // (fails closed), not as "skip the check."
   approved_agent_version_id: string | null;
+  approved_agent_environment: string | null;
   greeting: string;
   identifies_as_automated_assistant: boolean;
   required_automated_disclosure_phrase: string;
@@ -228,6 +244,7 @@ export type BusinessesInsert = Omit<
   | "agent_id"
   | "phone_number"
   | "approved_agent_version_id"
+  | "approved_agent_environment"
   | "identifies_as_automated_assistant"
   | "required_automated_disclosure_phrase"
   | "time_zone"
@@ -253,6 +270,7 @@ export type BusinessesInsert = Omit<
       | "agent_id"
       | "phone_number"
       | "approved_agent_version_id"
+      | "approved_agent_environment"
       | "identifies_as_automated_assistant"
       | "required_automated_disclosure_phrase"
       | "time_zone"
@@ -409,7 +427,7 @@ export type RenewPendingRecordingDeletionClaimsArgs = {
   p_claimant: string;
 };
 
-// Args/Returns for record_webhook_event (20260805193000) — atomic
+// Args/Returns for record_webhook_event (replaced by 20260805194000) — atomic
 // insert-or-reclaim on webhook_events' unique constraint, called from
 // src/routes/webhooks.ts. An empty array back means "already processed,
 // this is a duplicate delivery" — see that migration's comment.
@@ -418,6 +436,8 @@ export type RecordWebhookEventArgs = {
   p_event_type: string;
   p_conversation_id: string;
   p_raw_payload: object;
+  p_claimant: string;
+  p_received_lease_seconds?: number;
 };
 
 // Matches the shape @supabase/supabase-js expects from `supabase gen types

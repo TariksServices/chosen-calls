@@ -23,6 +23,70 @@
  */
 
 import { createHash, createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+// The deployed voice agent cannot read config.ts or environment variables
+// during a call. Its version-controlled prompt is therefore itself a
+// safety-critical approval input. Hashing it binds readiness signoff to
+// the exact embedded FAQ wording and all other spoken rules.
+//
+// Resolved relative to __dirname (this file's own location at runtime),
+// NOT process.cwd() — cwd depends entirely on the directory a process
+// happens to be launched from, which is not a reliable way to find a file
+// that lives at a fixed position in this repo. `tsx src/config/config.ts`
+// (dev; __dirname = <repo>/src/config) and the compiled
+// dist/config/config.js (prod; __dirname = <repo>/dist/config) are both
+// exactly two directories below the repo root, so the same
+// "../../agent/..." resolves correctly in either case — AS LONG AS a
+// deployment ships the agent/ directory alongside dist/, not dist/ alone.
+// That's a real deployment requirement, not automatic — see this file's
+// own checklist item about agent/ being committed to version control, and
+// PILOT_CONFIG.md's Known limitations.
+const CHECKMATE_AGENT_PROMPT_PATH = resolve(
+  __dirname,
+  "../../agent/checkmate-group/system-prompt.md"
+);
+
+function readCheckmateAgentPrompt(): string {
+  try {
+    return readFileSync(CHECKMATE_AGENT_PROMPT_PATH, "utf8");
+  } catch (err) {
+    throw new Error(
+      `Invalid deployment: could not read the Checkmate Group agent prompt at "${CHECKMATE_AGENT_PROMPT_PATH}". ` +
+        "This file is safety-critical — it's hashed into the readiness fingerprint below and is the source of truth for FAQ approval — and must ship as part of every deployment, alongside dist/, not just the compiled TypeScript output. " +
+        `Original error: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err }
+    );
+  }
+}
+
+const checkmateAgentPromptRaw = readCheckmateAgentPrompt();
+
+// Only Sections 1–8 (the part actually copied into ElevenLabs' system
+// prompt field) are hashed for readiness purposes — bracketed by these
+// exact HTML-comment markers in the prompt file itself. Editing Section 9
+// (dashboard config reference) or Section 10 (pre-launch checklist) must
+// not spuriously invalidate a prior sign-off, since neither one reaches
+// the live agent's actual behavior.
+const SPOKEN_PROMPT_START_MARKER = "<!-- spoken-prompt:start -->";
+const SPOKEN_PROMPT_END_MARKER = "<!-- spoken-prompt:end -->";
+
+function extractSpokenPrompt(fullPromptText: string): string {
+  const startIdx = fullPromptText.indexOf(SPOKEN_PROMPT_START_MARKER);
+  const endIdx = fullPromptText.indexOf(SPOKEN_PROMPT_END_MARKER);
+  if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) {
+    throw new Error(
+      `Invalid Checkmate Group agent prompt: could not find both "${SPOKEN_PROMPT_START_MARKER}" and "${SPOKEN_PROMPT_END_MARKER}" markers, in order. The readiness fingerprint cannot be computed without them.`
+    );
+  }
+  return fullPromptText.slice(startIdx + SPOKEN_PROMPT_START_MARKER.length, endIdx).trim();
+}
+
+const checkmateAgentSpokenPrompt = extractSpokenPrompt(checkmateAgentPromptRaw);
+const checkmateAgentPromptFingerprint = createHash("sha256")
+  .update(checkmateAgentSpokenPrompt, "utf8")
+  .digest("hex");
 
 function getEnvString(name: string, fallback: string): string {
   const value = process.env[name];
@@ -675,6 +739,98 @@ const notificationRecipientEmail = getValidatedEmail(
 const faqApprovedAnswers = buildApprovedFaqAnswers();
 const faqFingerprint = computeFaqFingerprint(faqApprovedAnswers);
 
+// The agent prompt file (agent/checkmate-group/system-prompt.md) is the
+// only thing that actually reaches the live ElevenLabs agent — this
+// backend's own FAQ_ANSWER_<TOPIC>/FAQ_ANSWER_APPROVED_<TOPIC> env vars
+// cannot (no mid-call tool-call channel exists; see that file's Section 6
+// note). The two are otherwise independent copies of the same
+// information with nothing stopping them from silently disagreeing.
+// Parsing the prompt file's own approved-answers block and comparing it
+// against this backend's copy, failing closed on any mismatch, is what
+// actually closes that gap — a startup crash instead of a silent,
+// undetectable drift.
+//
+// The placeholder text below must match agent/checkmate-group/
+// system-prompt.md's own topic-block placeholder exactly.
+const FAQ_TOPIC_PLACEHOLDER_TEXT = "*(none yet — use the fallback line)*";
+
+function parseAgentPromptFaqAnswers(
+  fullPromptText: string
+): Record<FaqTopic, FaqAnswerState> {
+  const result = {} as Record<FaqTopic, FaqAnswerState>;
+  for (const topic of APPROVED_FAQ_TOPICS) {
+    const startMarker = `<!-- faq-topic: ${topic} -->`;
+    const endMarker = "<!-- /faq-topic -->";
+    const startIdx = fullPromptText.indexOf(startMarker);
+    if (startIdx === -1) {
+      throw new Error(
+        `Invalid Checkmate Group agent prompt: could not find the FAQ block for topic "${topic}" (expected marker "${startMarker}"). The prompt file and config.ts's APPROVED_FAQ_TOPICS have drifted out of sync.`
+      );
+    }
+    const endIdx = fullPromptText.indexOf(endMarker, startIdx);
+    if (endIdx === -1) {
+      throw new Error(
+        `Invalid Checkmate Group agent prompt: found the start of topic "${topic}"'s FAQ block but no matching "${endMarker}" after it.`
+      );
+    }
+    const block = fullPromptText.slice(startIdx, endIdx);
+
+    const statusMatch = /Status:\s*(.+)/.exec(block);
+    if (!statusMatch) {
+      throw new Error(
+        `Invalid Checkmate Group agent prompt: topic "${topic}"'s FAQ block has no "Status:" line.`
+      );
+    }
+    const statusLine = statusMatch[1];
+    const isApproved = statusLine.includes("✅ APPROVED");
+    const isPending = statusLine.includes("⏳ PENDING");
+    if (!isApproved && !isPending) {
+      throw new Error(
+        `Invalid Checkmate Group agent prompt: topic "${topic}"'s Status line ("${statusLine.trim()}") is neither "✅ APPROVED" nor "⏳ PENDING".`
+      );
+    }
+
+    const wordingLabel = "Approved wording to speak verbatim:";
+    const wordingIdx = block.indexOf(wordingLabel);
+    if (wordingIdx === -1) {
+      throw new Error(
+        `Invalid Checkmate Group agent prompt: topic "${topic}"'s FAQ block has no "${wordingLabel}" line.`
+      );
+    }
+    const wordingText = block.slice(wordingIdx + wordingLabel.length).trim();
+
+    if (isApproved) {
+      if (wordingText === "" || wordingText === FAQ_TOPIC_PLACEHOLDER_TEXT) {
+        throw new Error(
+          `Invalid Checkmate Group agent prompt: topic "${topic}" is marked "✅ APPROVED" but has no real wording (still the placeholder, or blank).`
+        );
+      }
+      result[topic] = { approved: true, text: wordingText };
+    } else {
+      result[topic] = { approved: false, text: null };
+    }
+  }
+  return result;
+}
+
+const checkmateAgentPromptFaqAnswers = parseAgentPromptFaqAnswers(checkmateAgentPromptRaw);
+
+for (const topic of APPROVED_FAQ_TOPICS) {
+  const backend = faqApprovedAnswers[topic];
+  const prompt = checkmateAgentPromptFaqAnswers[topic];
+  if (backend.approved !== prompt.approved || backend.text !== prompt.text) {
+    const envKey = topic.toUpperCase();
+    throw new Error(
+      `FAQ configuration mismatch for topic "${topic}": config.ts ` +
+        `(FAQ_ANSWER_APPROVED_${envKey}/FAQ_ANSWER_${envKey}) says ` +
+        `approved=${backend.approved}, but agent/checkmate-group/system-prompt.md's ` +
+        `Section 6 says approved=${prompt.approved}. These must be identical — ` +
+        "the prompt file is what the live agent actually speaks; config.ts's " +
+        "copy is meaningless if it disagrees. Update whichever one is stale."
+    );
+  }
+}
+
 const operatingDays = getValidatedDays("OPERATING_DAYS", ["Mon", "Tue", "Wed", "Thu", "Fri"]);
 const operatingHoursInterval = getValidatedHoursInterval(
   "OPERATING_HOURS_START",
@@ -1218,6 +1374,7 @@ function computeReadinessFingerprint(): string {
     ["leadsAutoEnterCrm", String(config.appointmentsAndCrm.leadsAutoEnterCrm)],
     ["recordingPolicyFingerprint", recordingPolicyFingerprint],
     ["faqFingerprint", config.faq.fingerprint],
+    ["checkmateAgentPromptFingerprint", checkmateAgentPromptFingerprint],
   ];
   const canonical = JSON.stringify(parts);
   return createHmac("sha256", readinessFingerprintKey)
