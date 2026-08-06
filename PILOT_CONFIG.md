@@ -771,33 +771,75 @@ than silently assumed to be handled:
     storage provider was actually decided (Supabase Storage — see
     `supabase/migrations/20260805181000_recordings_storage_bucket.sql`'s
     comment for the tradeoffs against ElevenLabs-hosted and a
-    third-party bucket): `calls.recording_url` now holds a path within a
-    private `recordings` bucket, and both
-    `purge_disabled_storage_for_business`
-    (`supabase/migrations/20260805182000_purge_enqueues_recording_deletion.sql`)
-    and the retention purge
-    (`supabase/migrations/20260805183000_retention_purge_enqueues_recording_deletion.sql`)
-    now enqueue that path into `pending_recording_deletions` in the same
-    transaction, before they null the column or delete the row that
-    carried it. `scripts/drain-recording-deletions.ts`
-    (`npm run purge:recordings`) is what actually calls Storage to
-    delete the object — plain SQL/plpgsql cannot make that HTTP call, see
-    `20260805181000`'s comment — and only marks a row done once Storage
-    confirms it; a failed attempt stays pending and is retried the next
-    run, with `delete_attempts`/`last_attempt_error` making failures
-    visible rather than silent. `20260805177000`'s dry-run
-    `preview_values` (still present, unchanged) remains useful as a
-    before-the-fact preview independent of this queue. **Still open**:
-    nothing schedules `npm run purge:recordings` yet — this project's
-    hosting is still TBD (see "Decisions Already Made" above), so there's
-    no decided place to run it on a recurring basis; it must be run
-    manually until that's chosen, the same operational posture already
-    accepted for `purge_disabled_storage_for_business` itself. Also still
-    open: `webhook_events.raw_payload`'s `full_audio` path is
+    third-party bucket): `calls.recording_url` now holds a **flat object
+    key** within a private `recordings` bucket — not a path, and
+    critically, not a business-id-prefixed path either. That
+    reclassification (`supabase/migrations/20260805184000_recording_paths_tenant_scoped.sql`)
+    closes a real cross-tenant risk an earlier version of this design
+    had: if the stored value had been trusted to carry its own tenant
+    prefix, a corrupted or malformed value could have pointed
+    `scripts/drain-recording-deletions.ts` at another business's object.
+    Now the tenant prefix is never read from stored data at all — it's
+    always constructed as `{business_id}/{key}` from the row's own,
+    already-trusted `business_id` column, both when enqueueing and when
+    deleting; a bad key can at worst cause a wrong delete within its own
+    business's prefix, never another's. CHECK constraints on both
+    `calls.recording_url` and `pending_recording_deletions.
+    storage_object_key` reject anything containing `/` or `..` outright,
+    and the drain script repeats that check itself before acting,
+    independent of the database. Both `purge_disabled_storage_for_business`
+    (`supabase/migrations/20260805182000_purge_enqueues_recording_deletion.sql`,
+    key-renamed by `20260805185000`) and the retention purge
+    (`supabase/migrations/20260805183000_retention_purge_enqueues_recording_deletion.sql`,
+    key-renamed by `20260805186000`) enqueue that key into
+    `pending_recording_deletions` in the same transaction, before they
+    null the column or delete the row that carried it.
+    `scripts/drain-recording-deletions.ts` (`npm run purge:recordings`)
+    is what actually calls Storage to delete the object — plain
+    SQL/plpgsql cannot make that HTTP call, see `20260805181000`'s
+    comment — and only marks a row done once Storage confirms it; a
+    failed attempt stays pending and is retried the next run, with
+    `delete_attempts`/`last_attempt_error` making failures visible rather
+    than silent. It claims its batch atomically via
+    `claim_pending_recording_deletions()`
+    (`supabase/migrations/20260805188000_claim_pending_recording_deletions.sql`,
+    `FOR UPDATE SKIP LOCKED` with a lease timeout) rather than a plain
+    SELECT, so two concurrent runs divide the queue instead of both
+    processing — and both potentially double-reporting failures on — the
+    same rows. `20260805177000`'s dry-run `preview_values` (still
+    present, unchanged) remains useful as a before-the-fact preview
+    independent of this queue.
+
+    A business can no longer be deleted while it still has an unresolved
+    (`deleted_at is null`) `pending_recording_deletions` row
+    (`supabase/migrations/20260805187000_block_business_deletion_with_pending_recordings.sql`)
+    — closing a real gap in the original design: that table's FK to
+    `businesses` is `on delete cascade`, which is correct for *resolved*
+    rows (pure historical record, same reasoning as `data_purge_audit_log`)
+    but would have silently discarded *unresolved* ones — the only
+    reference anywhere in this system to a Storage object that still
+    needed deleting — permanently orphaning it. No currently-built path
+    ever deletes a business, so this trigger has no effect today; it
+    exists so the first real business-deletion path can't reintroduce
+    this by construction.
+
+    **Still open**: nothing schedules `npm run purge:recordings` yet —
+    this project's hosting is still TBD (see "Decisions Already Made"
+    above), so there's no decided place to run it on a recurring basis;
+    it must be run manually until that's chosen, the same operational
+    posture already accepted for `purge_disabled_storage_for_business`
+    itself. `recording_deletion_queue_health()`
+    (`supabase/migrations/20260805189000_recording_deletion_queue_health.sql`)
+    exposes oldest-pending-age and failure counts for whatever monitoring
+    eventually polls it, mirroring `list_unpurged_disabled_storage()`'s
+    role for the other purge path — but nothing polls or alerts on it
+    yet, since alerting also needs a notification channel this project
+    doesn't have at the application layer (see "Notifications" above).
+    Also still open: `webhook_events.raw_payload`'s `full_audio` path is
     deliberately NOT enqueued into this same queue — whether it's a
     storage pointer or embedded audio bytes is still unverified against a
     real ElevenLabs payload (see the webhook-redaction bullet above), so
-    treating it as a `recordings`-bucket path would be a guess this
+    treating it as a `recordings`-bucket key would be a guess this
     migration isn't willing to make.
   - **RESOLVED — a forgotten or failed purge call was previously
     invisible.** Deliberately not auto-wiring purge to the settings

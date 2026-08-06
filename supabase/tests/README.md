@@ -85,7 +85,19 @@ of the tests above — they all assume the schema already exists.
   `recording_url` into `pending_recording_deletions` (reason
   `storage_preference_redaction`) before nulling it, and no dry run —
   including the several run in this same file before the real purge —
-  ever writes to that queue.
+  ever writes to that queue. `recording_url`/`storage_object_key` values
+  throughout this file are flat keys (e.g. `c1-recording.mp3`), not
+  paths, matching `20260805184000`'s convention change. Also covers, all
+  added this round: `20260805184000`'s flat-key CHECK constraints (both
+  `calls.recording_url` and `pending_recording_deletions.
+  storage_object_key` reject a value containing `/` or `..`);
+  `20260805188000`'s `claim_pending_recording_deletions()` (a second
+  claimant gets nothing while a claim's lease is live, and can reclaim
+  once it's forced to look expired); `20260805189000`'s
+  `recording_deletion_queue_health()` (reflects the one still-unresolved
+  row from the real purge); and `20260805187000`'s trigger blocking a
+  business from being deleted while it still has an unresolved
+  `pending_recording_deletions` row.
 - `webhook_payload_redaction.sql` — `redact_disabled_webhook_content()`:
   disabled-flag paths are stripped before the row is ever readable,
   enabled-flag content survives untouched, and a payload missing an
@@ -110,7 +122,8 @@ of the tests above — they all assume the schema already exists.
   would have swept it. Also covers `20260805183000`: an expiring call's
   `recording_url` is enqueued into `pending_recording_deletions` (reason
   `retention_expiry`) before the calls row carrying it is deleted, so
-  retention expiry never silently drops the pointer either.
+  retention expiry never silently drops the pointer either — the enqueued
+  `storage_object_key` is a flat key (`20260805184000`), not a path.
 - `phone_number_history.sql` — the history table and rewritten
   `calls_called_phone_check`: a number reassignment closes the old
   assignment and opens a new one automatically, a call timestamped during
