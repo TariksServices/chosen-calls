@@ -397,6 +397,11 @@ export type ClaimPendingRecordingDeletionsArgs = {
   p_lease_seconds?: number;
 };
 
+// Args for renew_pending_recording_deletion_claims (20260805191000).
+export type RenewPendingRecordingDeletionClaimsArgs = {
+  p_claimant: string;
+};
+
 // Matches the shape @supabase/supabase-js expects from `supabase gen types
 // typescript`, so createClient<Database>() gives real `.from("calls")`
 // autocomplete and type-checking without needing a live project to
@@ -462,6 +467,10 @@ export interface Database {
       claim_pending_recording_deletions: {
         Args: ClaimPendingRecordingDeletionsArgs;
         Returns: PendingRecordingDeletionsRow[];
+      };
+      renew_pending_recording_deletion_claims: {
+        Args: RenewPendingRecordingDeletionClaimsArgs;
+        Returns: number;
       };
     };
   };

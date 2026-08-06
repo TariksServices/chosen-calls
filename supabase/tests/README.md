@@ -86,14 +86,21 @@ of the tests above — they all assume the schema already exists.
   `storage_preference_redaction`) before nulling it, and no dry run —
   including the several run in this same file before the real purge —
   ever writes to that queue. `recording_url`/`storage_object_key` values
-  throughout this file are flat keys (e.g. `c1-recording.mp3`), not
-  paths, matching `20260805184000`'s convention change. Also covers, all
-  added this round: `20260805184000`'s flat-key CHECK constraints (both
-  `calls.recording_url` and `pending_recording_deletions.
-  storage_object_key` reject a value containing `/` or `..`);
+  throughout this file are flat keys derived from their own call's
+  `call_id` (e.g. `00000000-0000-0000-0000-0000000000c1.mp3`), matching
+  `20260805184000`/`20260805190000`'s convention. Also covers, all added
+  this round or the previous one: `20260805184000`'s flat-key CHECK
+  constraints (both `calls.recording_url` and `pending_recording_
+  deletions.storage_object_key` reject a value containing `/` or `..`);
+  `20260805190000`'s call_id-derivation CHECK (a value that's perfectly
+  flat but doesn't match the row's own `call_id` is still rejected — flat
+  alone isn't enough to prevent two calls from sharing a key);
   `20260805188000`'s `claim_pending_recording_deletions()` (a second
   claimant gets nothing while a claim's lease is live, and can reclaim
-  once it's forced to look expired); `20260805189000`'s
+  once it's forced to look expired); `20260805191000`'s
+  `renew_pending_recording_deletion_claims()` (pushes `claimed_at`
+  forward for the calling claimant's own rows only, touches nothing for a
+  claimant holding nothing); `20260805189000`'s
   `recording_deletion_queue_health()` (reflects the one still-unresolved
   row from the real purge); and `20260805187000`'s trigger blocking a
   business from being deleted while it still has an unresolved
@@ -151,4 +158,14 @@ right row lands in the queue, with the right path and reason, at the
 right time relative to the DB mutation that would otherwise have lost it.
 Whether the script itself correctly drains that queue against a real
 Storage bucket is unverified here, same standing limitation as
-everything else in this project that needs a live Supabase project.
+everything else in this project that needs a live Supabase project. That
+includes the script's own concurrency-safety logic added this round —
+periodic lease renewal and fencing-token-scoped writes (both in
+`scripts/drain-recording-deletions.ts`, see its header comment) — which
+only matters across two real, separately-running processes, the same
+category of thing `concurrent_settings_race.sh` exists to test for
+database-level locking. No equivalent two-process test exists for this
+script; `renew_pending_recording_deletion_claims()` and
+`claim_pending_recording_deletions()`'s own SQL-level behavior are
+covered above, but a real race between two live `npm run
+purge:recordings` processes is not.

@@ -40,8 +40,8 @@ values
 -- never a path — no business_id prefix embedded in the value.
 insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_category, transcript, recording_url, summary)
 values
-  ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000a1', 'test-purge-a', now(), '+15555550100', 'buyer', 'call A transcript', 'c1-recording.mp3', 'call A summary'),
-  ('00000000-0000-0000-0000-0000000000c2', '00000000-0000-0000-0000-0000000000a2', 'test-purge-b', now(), '+15555550100', 'buyer', 'call B transcript', 'c2-recording.mp3', 'call B summary');
+  ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000a1', 'test-purge-a', now(), '+15555550100', 'buyer', 'call A transcript', '00000000-0000-0000-0000-0000000000c1.mp3', 'call A summary'),
+  ('00000000-0000-0000-0000-0000000000c2', '00000000-0000-0000-0000-0000000000a2', 'test-purge-b', now(), '+15555550100', 'buyer', 'call B transcript', '00000000-0000-0000-0000-0000000000c2.mp3', 'call B summary');
 
 -- One webhook_events row each, WITH content at all three redaction-target
 -- paths — also legal/untouched at insert time since every flag is
@@ -116,7 +116,7 @@ begin
   select preview_values into v_recording_preview
     from purge_disabled_storage_for_business('00000000-0000-0000-0000-0000000000a1', true)
     where purged_table_name = 'calls' and purged_column_name = 'recording_url';
-  if v_recording_preview is distinct from array['c1-recording.mp3'] then
+  if v_recording_preview is distinct from array['00000000-0000-0000-0000-0000000000c1.mp3'] then
     raise exception 'TEST FAILED: dry run preview_values for calls.recording_url should be the actual pending key, got %', v_recording_preview;
   end if;
 
@@ -273,7 +273,7 @@ begin
   select storage_object_key, reason into v_a_pending_path, v_a_pending_reason
     from pending_recording_deletions
     where business_id = '00000000-0000-0000-0000-0000000000a1';
-  if v_a_pending_path is distinct from 'c1-recording.mp3' then
+  if v_a_pending_path is distinct from '00000000-0000-0000-0000-0000000000c1.mp3' then
     raise exception 'TEST FAILED: pending_recording_deletions.storage_object_key should be the real pre-purge recording_url, got %', v_a_pending_path;
   end if;
   if v_a_pending_reason is distinct from 'storage_preference_redaction' then
@@ -369,6 +369,19 @@ begin
     when check_violation then
       null; -- expected
   end;
+
+  -- 20260805190000: a key that's perfectly flat (no "/", no "..") but
+  -- doesn't match ITS OWN call's call_id must still be rejected — flat
+  -- alone isn't enough, it has to be derived from the row's own primary
+  -- key, or two different calls could end up sharing one.
+  begin
+    insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_category, recording_url)
+    values ('00000000-0000-0000-0000-0000000000c9', '00000000-0000-0000-0000-0000000000a2', 'test-purge-wrong-derivation', now(), '+15555550100', 'buyer', 'not-this-calls-key.mp3');
+    raise exception 'TEST FAILED: calls.recording_url not derived from this row''s own call_id should have been rejected by calls_recording_url_derived_from_call_id';
+  exception
+    when check_violation then
+      null; -- expected
+  end;
 end;
 $$;
 
@@ -412,6 +425,42 @@ begin
     from claim_pending_recording_deletions('test-worker-3', 10, 1);
   if v_expired_reclaim_count is distinct from 1 then
     raise exception 'TEST FAILED: a claim past its lease window should be reclaimable, got %', v_expired_reclaim_count;
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- Test 7b (20260805191000): renew_pending_recording_deletion_claims()
+-- pushes claimed_at forward for the calling claimant's own rows, and
+-- touches nothing when called by a claimant that holds nothing.
+-- ---------------------------------------------------------------------
+do $$
+declare
+  v_claimed_at_before timestamptz;
+  v_claimed_at_after timestamptz;
+  v_renew_count integer;
+  v_other_renew_count integer;
+begin
+  -- At this point (after Test 7), business A's row is held by
+  -- "test-worker-3" with claimed_at forced into the past.
+  select claimed_at into v_claimed_at_before from pending_recording_deletions
+    where business_id = '00000000-0000-0000-0000-0000000000a1';
+
+  select renew_pending_recording_deletion_claims('test-worker-3') into v_renew_count;
+  if v_renew_count is distinct from 1 then
+    raise exception 'TEST FAILED: renewing test-worker-3''s claim should report exactly 1 row renewed, got %', v_renew_count;
+  end if;
+
+  select claimed_at into v_claimed_at_after from pending_recording_deletions
+    where business_id = '00000000-0000-0000-0000-0000000000a1';
+  if v_claimed_at_after <= v_claimed_at_before then
+    raise exception 'TEST FAILED: renew should push claimed_at forward — before=%, after=%', v_claimed_at_before, v_claimed_at_after;
+  end if;
+
+  -- A claimant holding nothing renews nothing, and touches no one else's row.
+  select renew_pending_recording_deletion_claims('nobody-holds-this-claimant') into v_other_renew_count;
+  if v_other_renew_count is distinct from 0 then
+    raise exception 'TEST FAILED: renewing a claimant that holds no rows should report 0, got %', v_other_renew_count;
   end if;
 end;
 $$;
