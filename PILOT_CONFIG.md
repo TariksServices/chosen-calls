@@ -787,7 +787,17 @@ than silently assumed to be handled:
     `calls.recording_url` and `pending_recording_deletions.
     storage_object_key` reject anything containing `/` or `..` outright,
     and the drain script repeats that check itself before acting,
-    independent of the database. Both `purge_disabled_storage_for_business`
+    independent of the database. A second CHECK
+    (`supabase/migrations/20260805190000_recording_key_derived_from_call_id.sql`)
+    closes a narrower but still real gap flat-and-safe alone didn't:
+    nothing stopped two different calls in the same business from
+    accidentally sharing one key, in which case purging or expiring
+    either call would delete the recording the OTHER call's still-live
+    `recording_url` pointed at. Both columns must now equal exactly
+    `{call_id}.{extension}` — derived from the row's own immutable
+    primary key, not free-form — which makes key collision structurally
+    impossible (`call_id` is already globally unique) rather than merely
+    detected after the fact by a uniqueness constraint. Both `purge_disabled_storage_for_business`
     (`supabase/migrations/20260805182000_purge_enqueues_recording_deletion.sql`,
     key-renamed by `20260805185000`) and the retention purge
     (`supabase/migrations/20260805183000_retention_purge_enqueues_recording_deletion.sql`,
@@ -805,10 +815,24 @@ than silently assumed to be handled:
     (`supabase/migrations/20260805188000_claim_pending_recording_deletions.sql`,
     `FOR UPDATE SKIP LOCKED` with a lease timeout) rather than a plain
     SELECT, so two concurrent runs divide the queue instead of both
-    processing — and both potentially double-reporting failures on — the
-    same rows. `20260805177000`'s dry-run `preview_values` (still
-    present, unchanged) remains useful as a before-the-fact preview
-    independent of this queue.
+    processing the same rows. Two more safeguards close the gap between
+    "claimed a batch" and "finished it": the script calls
+    `renew_pending_recording_deletion_claims()`
+    (`supabase/migrations/20260805191000_renew_pending_recording_deletion_claims.sql`)
+    periodically while working through a batch, so a live worker making
+    steady progress never actually loses its lease to expiry — only a
+    genuinely stalled or crashed one (which stops renewing) does; and
+    every state-changing UPDATE the script makes is scoped to `claimed_by
+    = <this run's own token>`, not just the row's id, so if a lease DOES
+    lapse anyway and a different run reclaims the row, the original
+    worker's write matches zero rows instead of silently overwriting
+    whatever the new claimant already recorded. On a failed attempt (bad
+    key or a Storage error), the claim is released immediately
+    (`claimed_at`/`claimed_by` cleared) rather than left to expire
+    naturally, so an instantly-failing row doesn't sit unretryable for
+    the rest of the lease window. `20260805177000`'s dry-run
+    `preview_values` (still present, unchanged) remains useful as a
+    before-the-fact preview independent of this queue.
 
     A business can no longer be deleted while it still has an unresolved
     (`deleted_at is null`) `pending_recording_deletions` row
