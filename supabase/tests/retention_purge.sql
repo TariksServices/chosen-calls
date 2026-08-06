@@ -32,9 +32,10 @@ values
 -- from a DIFFERENT caller who should survive because this call does).
 -- The expired call carries a recording_url — the pointer the retention
 -- purge must enqueue for real deletion before it deletes this row.
+-- recording_url is a flat object key (20260805184000), never a path.
 insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_phone, caller_category, recording_url)
 values
-  ('00000000-0000-0000-0000-0000000000f1', '00000000-0000-0000-0000-0000000000d1', 'test-retention-expired', now() - interval '2 days', '+15555550100', '+15555559999', 'buyer', 'd1/f1.mp3'),
+  ('00000000-0000-0000-0000-0000000000f1', '00000000-0000-0000-0000-0000000000d1', 'test-retention-expired', now() - interval '2 days', '+15555550100', '+15555559999', 'buyer', 'f1-recording.mp3'),
   ('00000000-0000-0000-0000-0000000000f2', '00000000-0000-0000-0000-0000000000d1', 'test-retention-fresh', now(), '+15555550100', '+15555557777', 'buyer', null);
 
 -- Business B: a call that LOOKS old by absolute age (2 days) but is well
@@ -219,11 +220,11 @@ begin
     raise exception 'TEST FAILED: expected exactly 1 pending_recording_deletions row (the expired call''s recording), got %', v_pending_count;
   end if;
 
-  select storage_object_path, reason into v_pending_path, v_pending_reason
+  select storage_object_key, reason into v_pending_path, v_pending_reason
     from pending_recording_deletions
     where business_id = '00000000-0000-0000-0000-0000000000d1';
-  if v_pending_path is distinct from 'd1/f1.mp3' then
-    raise exception 'TEST FAILED: pending_recording_deletions.storage_object_path should be the expired call''s real recording_url, got %', v_pending_path;
+  if v_pending_path is distinct from 'f1-recording.mp3' then
+    raise exception 'TEST FAILED: pending_recording_deletions.storage_object_key should be the expired call''s real recording_url, got %', v_pending_path;
   end if;
   if v_pending_reason is distinct from 'retention_expiry' then
     raise exception 'TEST FAILED: pending_recording_deletions.reason should be retention_expiry, got %', v_pending_reason;

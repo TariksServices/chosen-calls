@@ -335,33 +335,67 @@ export type DataPurgeAuditLogUpdate = Partial<DataPurgeAuditLogInsert>;
 // cannot call the Storage API itself); drained by
 // scripts/drain-recording-deletions.ts, the first code in this project to
 // actually read/write this table via the typed client.
+//
+// storage_object_key (renamed from storage_object_path, 20260805184000)
+// is a FLAT key, never a path — no business_id prefix embedded in the
+// stored value. The tenant prefix is always constructed from this row's
+// own (already-trusted) business_id at the point of deletion, never read
+// out of stored data — see that migration's comment for why (a
+// cross-tenant deletion finding).
 export type PendingRecordingDeletionType = "storage_preference_redaction" | "retention_expiry";
 export type PendingRecordingDeletionsRow = {
   pending_deletion_id: string;
   business_id: string;
   call_id: string | null;
-  storage_object_path: string;
+  storage_object_key: string;
   reason: PendingRecordingDeletionType;
   created_at: string;
   deleted_at: string | null;
   delete_attempts: number;
   last_attempt_error: string | null;
+  // Claim lease (20260805188000) — set by claim_pending_recording_deletions(),
+  // not written directly by this client either; see that migration's
+  // comment for the FOR UPDATE SKIP LOCKED claiming pattern.
+  claimed_at: string | null;
+  claimed_by: string | null;
 };
 // Only the drain script updates deleted_at/delete_attempts/
-// last_attempt_error after the fact — inserts (from the SQL purge
-// functions, not this client) never set them, but the type still needs an
-// Insert/Update shape for consistency with every other table here.
+// last_attempt_error/claimed_at/claimed_by after the fact — inserts (from
+// the SQL purge functions, not this client) never set them, but the type
+// still needs an Insert/Update shape for consistency with every other
+// table here.
 export type PendingRecordingDeletionsInsert = Omit<
   PendingRecordingDeletionsRow,
-  "pending_deletion_id" | "created_at" | "deleted_at" | "delete_attempts" | "last_attempt_error"
+  | "pending_deletion_id"
+  | "created_at"
+  | "deleted_at"
+  | "delete_attempts"
+  | "last_attempt_error"
+  | "claimed_at"
+  | "claimed_by"
 > &
   Partial<
     Pick<
       PendingRecordingDeletionsRow,
-      "pending_deletion_id" | "created_at" | "deleted_at" | "delete_attempts" | "last_attempt_error"
+      | "pending_deletion_id"
+      | "created_at"
+      | "deleted_at"
+      | "delete_attempts"
+      | "last_attempt_error"
+      | "claimed_at"
+      | "claimed_by"
     >
   >;
 export type PendingRecordingDeletionsUpdate = Partial<PendingRecordingDeletionsInsert>;
+
+// Args/Returns for claim_pending_recording_deletions (20260805188000) —
+// typed here so supabase.rpc(...) gets real argument/return checking,
+// the first RPC call this project's typed client makes.
+export type ClaimPendingRecordingDeletionsArgs = {
+  p_claimant: string;
+  p_limit?: number;
+  p_lease_seconds?: number;
+};
 
 // Matches the shape @supabase/supabase-js expects from `supabase gen types
 // typescript`, so createClient<Database>() gives real `.from("calls")`
@@ -424,7 +458,12 @@ export interface Database {
       };
     };
     Views: Record<string, never>;
-    Functions: Record<string, never>;
+    Functions: {
+      claim_pending_recording_deletions: {
+        Args: ClaimPendingRecordingDeletionsArgs;
+        Returns: PendingRecordingDeletionsRow[];
+      };
+    };
   };
 }
 

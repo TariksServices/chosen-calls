@@ -36,11 +36,12 @@ values
    encode(digest(concat_ws('|', 'calls_recorded=true', 'store_recordings=true', 'store_transcripts=true', 'store_summaries=true', 'data_retention_days=90'), 'sha256'), 'hex'));
 
 -- One call each, WITH content — legal at insert time since every flag is
--- currently enabled.
+-- currently enabled. recording_url is a flat object key (20260805184000),
+-- never a path — no business_id prefix embedded in the value.
 insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_category, transcript, recording_url, summary)
 values
-  ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000a1', 'test-purge-a', now(), '+15555550100', 'buyer', 'call A transcript', 'https://example.com/a.mp3', 'call A summary'),
-  ('00000000-0000-0000-0000-0000000000c2', '00000000-0000-0000-0000-0000000000a2', 'test-purge-b', now(), '+15555550100', 'buyer', 'call B transcript', 'https://example.com/b.mp3', 'call B summary');
+  ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000a1', 'test-purge-a', now(), '+15555550100', 'buyer', 'call A transcript', 'c1-recording.mp3', 'call A summary'),
+  ('00000000-0000-0000-0000-0000000000c2', '00000000-0000-0000-0000-0000000000a2', 'test-purge-b', now(), '+15555550100', 'buyer', 'call B transcript', 'c2-recording.mp3', 'call B summary');
 
 -- One webhook_events row each, WITH content at all three redaction-target
 -- paths — also legal/untouched at insert time since every flag is
@@ -115,8 +116,8 @@ begin
   select preview_values into v_recording_preview
     from purge_disabled_storage_for_business('00000000-0000-0000-0000-0000000000a1', true)
     where purged_table_name = 'calls' and purged_column_name = 'recording_url';
-  if v_recording_preview is distinct from array['https://example.com/a.mp3'] then
-    raise exception 'TEST FAILED: dry run preview_values for calls.recording_url should be the actual pending URL, got %', v_recording_preview;
+  if v_recording_preview is distinct from array['c1-recording.mp3'] then
+    raise exception 'TEST FAILED: dry run preview_values for calls.recording_url should be the actual pending key, got %', v_recording_preview;
   end if;
 
   select preview_values into v_audio_preview
@@ -269,11 +270,11 @@ begin
     raise exception 'TEST FAILED: expected exactly 1 pending_recording_deletions row for business A, got %', v_a_pending_deletion_count;
   end if;
 
-  select storage_object_path, reason into v_a_pending_path, v_a_pending_reason
+  select storage_object_key, reason into v_a_pending_path, v_a_pending_reason
     from pending_recording_deletions
     where business_id = '00000000-0000-0000-0000-0000000000a1';
-  if v_a_pending_path is distinct from 'https://example.com/a.mp3' then
-    raise exception 'TEST FAILED: pending_recording_deletions.storage_object_path should be the real pre-purge recording_url, got %', v_a_pending_path;
+  if v_a_pending_path is distinct from 'c1-recording.mp3' then
+    raise exception 'TEST FAILED: pending_recording_deletions.storage_object_key should be the real pre-purge recording_url, got %', v_a_pending_path;
   end if;
   if v_a_pending_reason is distinct from 'storage_preference_redaction' then
     raise exception 'TEST FAILED: pending_recording_deletions.reason should be storage_preference_redaction, got %', v_a_pending_reason;
@@ -336,6 +337,121 @@ exception
       raise exception 'TEST FAILED: expected a "does not exist" error, got: %', sqlerrm;
     end if;
     -- expected — swallow and continue.
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- Test 6 (20260805184000): the flat-key CHECK constraints reject
+-- anything that looks like a path, on both calls.recording_url (the
+-- source) and pending_recording_deletions.storage_object_key (the copy).
+-- ---------------------------------------------------------------------
+do $$
+begin
+  -- Uses business B (a2), which still has store_recordings = true (never
+  -- disabled in this file) — using business A here would trip
+  -- calls_storage_preference_check (a BEFORE trigger that fires and
+  -- raises before this CHECK constraint is even evaluated) instead of
+  -- the constraint this test actually means to exercise.
+  begin
+    insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_category, recording_url)
+    values ('00000000-0000-0000-0000-0000000000c9', '00000000-0000-0000-0000-0000000000a2', 'test-purge-bad-key', now(), '+15555550100', 'buyer', 'a1/not-a-flat-key.mp3');
+    raise exception 'TEST FAILED: calls.recording_url containing "/" should have been rejected by calls_recording_url_is_flat_key';
+  exception
+    when check_violation then
+      null; -- expected
+  end;
+
+  begin
+    insert into pending_recording_deletions (business_id, call_id, storage_object_key, reason)
+    values ('00000000-0000-0000-0000-0000000000a1', null, '../escape.mp3', 'storage_preference_redaction');
+    raise exception 'TEST FAILED: pending_recording_deletions.storage_object_key containing ".." should have been rejected by pending_recording_deletions_key_is_flat';
+  exception
+    when check_violation then
+      null; -- expected
+  end;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- Test 7 (20260805188000): claim_pending_recording_deletions() actually
+-- claims — a second claimant gets nothing while the lease is live, and
+-- reclaims once it's expired.
+-- ---------------------------------------------------------------------
+do $$
+declare
+  v_first_claim_count integer;
+  v_second_claim_count integer;
+  v_expired_reclaim_count integer;
+  v_claimed_by text;
+begin
+  select count(*) into v_first_claim_count
+    from claim_pending_recording_deletions('test-worker-1', 10, 300);
+  if v_first_claim_count is distinct from 1 then
+    raise exception 'TEST FAILED: first claim should get exactly the 1 pending row for business A, got %', v_first_claim_count;
+  end if;
+
+  select claimed_by into v_claimed_by from pending_recording_deletions
+    where business_id = '00000000-0000-0000-0000-0000000000a1';
+  if v_claimed_by is distinct from 'test-worker-1' then
+    raise exception 'TEST FAILED: claimed_by should be set to the claimant that claimed it, got %', v_claimed_by;
+  end if;
+
+  -- Second claimant, lease still live (300s) — must get nothing.
+  select count(*) into v_second_claim_count
+    from claim_pending_recording_deletions('test-worker-2', 10, 300);
+  if v_second_claim_count is distinct from 0 then
+    raise exception 'TEST FAILED: a second claimant should get 0 rows while the first claim''s lease is still live, got %', v_second_claim_count;
+  end if;
+
+  -- Force the lease to look expired, then reclaim with a 1-second lease
+  -- window — must succeed now.
+  update pending_recording_deletions set claimed_at = now() - interval '10 minutes'
+    where business_id = '00000000-0000-0000-0000-0000000000a1';
+
+  select count(*) into v_expired_reclaim_count
+    from claim_pending_recording_deletions('test-worker-3', 10, 1);
+  if v_expired_reclaim_count is distinct from 1 then
+    raise exception 'TEST FAILED: a claim past its lease window should be reclaimable, got %', v_expired_reclaim_count;
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- Test 8 (20260805189000): recording_deletion_queue_health() reflects
+-- the still-unresolved row from Test 2/2c.
+-- ---------------------------------------------------------------------
+do $$
+declare
+  v_pending_count integer;
+  v_failed_count integer;
+begin
+  select pending_count, failed_at_least_once_count
+    into v_pending_count, v_failed_count
+    from recording_deletion_queue_health();
+  if v_pending_count is distinct from 1 then
+    raise exception 'TEST FAILED: recording_deletion_queue_health() should report 1 pending row, got %', v_pending_count;
+  end if;
+  if v_failed_count is distinct from 0 then
+    raise exception 'TEST FAILED: recording_deletion_queue_health() should report 0 failed rows (this row has never failed), got %', v_failed_count;
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- Test 9 (20260805187000): a business cannot be deleted while it still
+-- has an unresolved pending_recording_deletions row — business A's row
+-- from Test 2/2c is still deleted_at IS NULL at this point in the file.
+-- ---------------------------------------------------------------------
+do $$
+begin
+  delete from businesses where business_id = '00000000-0000-0000-0000-0000000000a1';
+  raise exception 'TEST FAILED: deleting business A should have been rejected — it still has an unresolved pending_recording_deletions row';
+exception
+  when others then
+    if sqlerrm not like '%still pending deletion from storage%' then
+      raise exception 'TEST FAILED: expected the "still pending deletion from storage" rejection, got: %', sqlerrm;
+    end if;
+    -- expected — swallow and continue. Business A must still exist.
 end;
 $$;
 
