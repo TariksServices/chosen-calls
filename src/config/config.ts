@@ -495,8 +495,22 @@ function isApprovedFaqTopic(value: string): value is FaqTopic {
 // environment variable, so it can't be blanked out or silently rewritten by
 // deployment config. This exact wording is what every unapproved or unknown
 // question must route to.
+//
+// Conditioned on "if you can share a callback number" rather than
+// unconditionally promising a follow-up: this line is spoken regardless of
+// caller type (including wrong_number/spam, where Section 5.3 of the agent
+// prompt forbids any callback promise) and regardless of whether a usable
+// phone number has actually been collected yet — an unconditional promise
+// here would violate both Section 5.1/5.2's own conditional-callback rule
+// and the no_unpromised_callback Success Evaluation criterion, every time
+// this fallback fires (which is often: every out-of-scope question, every
+// still-pending FAQ topic, and every Section 7 refusal all route here).
+// Kept in sync by hand with agent/checkmate-group/system-prompt.md's
+// Section 6 blockquote, which must read identically — no automated check
+// enforces that agreement (unlike the per-topic FAQ answers, which do have
+// one); this is a known, currently-manual sync point.
 const UNAPPROVED_FAQ_RESPONSE =
-  "I don't want to give you inaccurate information. I can take your details and have a member of the team follow up.";
+  "I don't want to give you inaccurate information. If you can share a callback number, I can take your details and have a member of the team follow up.";
 
 // An FAQ answer is either explicitly approved with non-blank text, or it is
 // unavailable (`approved: false`, `text: null`). There is no third state

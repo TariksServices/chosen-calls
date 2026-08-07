@@ -350,8 +350,9 @@ isn't on this list at all, or is on the list but has no approved
 wording yet — you must say exactly this, word for word, and nothing
 else:**
 
-> "I don't want to give you inaccurate information. I can take your
-> details and have a member of the team follow up."
+> "I don't want to give you inaccurate information. If you can share a
+> callback number, I can take your details and have a member of the team
+> follow up."
 
 Do not paraphrase this line, soften it, or add anything to it. Do not
 attempt to partially answer an unapproved question "just to be helpful"
@@ -425,7 +426,7 @@ Approved wording to speak verbatim:
 **Topic: How to contact Checkmate Group**
 Status: ✅ APPROVED — approved by Bo.
 Approved wording to speak verbatim:
-I don't have a direct number to give you right now, but I can take your information and have a member of the Checkmate Group team follow up with you.
+I don't have a direct number to give you right now, but if you can share a callback number, I can pass your information along to the Checkmate Group team so they can follow up.
 <!-- /faq-topic -->
 
 <!-- faq-topic: service_areas -->
