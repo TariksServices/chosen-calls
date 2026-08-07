@@ -724,14 +724,45 @@ Per request, in order — each step only runs if the previous one passed:
    `post_call_transcription`'s and never actually confirm their fields
    live under `data` the same way; an earlier round gave
    `call_initiation_failure` its own recording path without noticing this
-   gap applied to it too. Fixed: `parseWebhookPayload` in
-   `src/routes/webhooks.ts` now checks `data.<field>` first (the likely,
+   gap applied to it too. Fixed: `extractFallbackField` in
+   `src/routes/webhooks.ts` checks `data.<field>` first (the likely,
    confirmed-for-transcription location), then falls back to the
-   payload's top level, for `agent_id`/`conversation_id`/`version_id`/
-   `environment`/`failure_reason` alike — a real delivery is recognized
-   whichever of the two candidate envelopes ElevenLabs actually uses,
-   rather than rejected (or silently parsed with nulls) on an unconfirmed
-   guess.
+   payload's top level, for `agent_id`/`conversation_id`/`failure_reason`
+   — a real `call_initiation_failure` delivery is recognized whichever of
+   the two candidate envelopes ElevenLabs actually uses, rather than
+   rejected (or silently parsed with nulls) on an unconfirmed guess.
+
+   **This fallback does NOT extend to `post_call_transcription`.** An
+   earlier version of this fix applied the same fallback uniformly to
+   every field the parser reads, which silently weakened validation for
+   the one event type whose envelope IS confirmed by §5a: a malformed
+   transcription payload with `version_id`/`environment` present only at
+   the top level (never under `data`, where §5a actually places them)
+   would have passed the deployment-approval check — the actual
+   multi-tenant security gate — on fields that were never the
+   contractually authoritative ones. `extractStrictDataField` now handles
+   `post_call_transcription`'s `agent_id`/`conversation_id`/`version_id`/
+   `environment` separately: `data.<field>` only, no fallback, no
+   exceptions.
+
+   **Nor does the fallback silently resolve a genuine conflict.** If both
+   `data.<field>` and the top-level field are present for
+   `call_initiation_failure` and disagree, the payload is rejected (400)
+   rather than trusting one arbitrarily — `agent_id` feeds tenant
+   resolution directly, so two different claims about which agent a
+   payload belongs to must fail closed, the same as a genuinely-missing
+   field does. Equal values in both locations are accepted normally
+   (redundant, not conflicting).
+
+   Live-verified against a real project: `agent_id`, `conversation_id`,
+   and `failure_reason` conflicts (a different value at `data.<field>`
+   than at the top level) are each independently rejected with `400` and
+   zero rows written; identical values in both locations are accepted
+   normally; a `post_call_transcription` payload with `version_id`/
+   `environment` only at the top level now correctly fails deployment
+   approval (`403`) instead of passing via the fallback; a properly
+   `data`-nested transcription and `post_call_audio` are both confirmed
+   unaffected in the same test run.
 5. **Idempotent recording** (`post_call_transcription`/`call_initiation_failure`
    only, never `post_call_audio`): `record_webhook_event()` RPC —
    originally `supabase/migrations/20260805193000_record_webhook_event.sql`,

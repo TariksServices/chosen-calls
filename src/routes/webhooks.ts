@@ -71,13 +71,27 @@
  * repeating the `post_call_audio` mistake a second time:
  *   - §5a's bullets for `post_call_audio`/`call_initiation_failure` are
  *     terser than `post_call_transcription`'s and never actually restate
- *     that their fields live under `data` the same way — parseWebhookPayload
- *     therefore checks `data.<field>` first, then falls back to the
- *     payload's top level for `agent_id`/`conversation_id`/`version_id`/
- *     `environment`/`failure_reason` alike, so a real delivery is
- *     recognized whichever of the two candidate envelopes ElevenLabs
- *     actually uses, rather than rejected (or worse, silently parsed with
- *     nulls) on a wrong guess.
+ *     that their fields live under `data` the same way —
+ *     extractFallbackField checks `data.<field>` first, then falls back to
+ *     the payload's top level for `agent_id`/`conversation_id`/
+ *     `failure_reason`, so a real delivery is recognized whichever of the
+ *     two candidate envelopes ElevenLabs actually uses, rather than
+ *     rejected (or worse, silently parsed with nulls) on a wrong guess.
+ *     This fallback is intentionally NOT applied to
+ *     `post_call_transcription` (extractStrictDataField, `data.<field>`
+ *     only, no exceptions) — its envelope IS confirmed by §5a, and it's
+ *     the one event type that reaches the version/environment approval
+ *     gate below; loosening its parsing to match the other two would
+ *     accept a malformed payload's top-level field as if it were the
+ *     contractually authoritative deployment identifier.
+ *   - If BOTH `data.<field>` and the top-level field are present and
+ *     DISAGREE (for `post_call_audio`/`call_initiation_failure`'s
+ *     fallback-tolerant fields), that is not resolved by silently
+ *     preferring one — `agent_id` feeds tenant resolution directly, so a
+ *     payload making two different claims about which agent it's for
+ *     fails closed (400), the same as `failure_reason` and
+ *     `conversation_id`. Equal values in both locations are redundant,
+ *     not conflicting, and are accepted normally.
  *   - `failure_reason` is required, not merely recorded-if-present: it's
  *     the entire operational point of this event type, and a row recorded
  *     with it `null` would be marked `processed` permanently (see step 5),
@@ -236,38 +250,53 @@ type ParsedWebhookPayload = {
   failureReason: string | null;
 };
 
-// ARCHITECTURE.md §5a confirms `data` wraps post_call_transcription's
-// fields explicitly ("top-level `type`, `data`, `event_timestamp`. `data`
-// includes: ..."). Its post_call_audio and call_initiation_failure
-// bullets are terser and never actually repeat that confirmation — they
-// just list field names, with no stated wrapper. Treating that omission
-// as "must also be under data" was an unconfirmed assumption, the exact
-// mistake that got post_call_audio's handling removed once already (see
-// this file's header comment). Rather than repeat it for
-// call_initiation_failure, every field below is checked under `data`
-// FIRST (the confirmed, and likely, location — ElevenLabs' other
-// documented event uses it, and a consistent envelope across event types
-// is the reasonable default), then falls back to the payload's top level
-// if not found there. This doesn't weaken post_call_transcription's
-// validation (its fields are always found under `data` first); it means
-// a real call_initiation_failure/post_call_audio delivery is recognized
+// Strict: post_call_transcription only. ARCHITECTURE.md §5a explicitly
+// confirms this event's fields live under `data` ("top-level `type`,
+// `data`, `event_timestamp`. `data` includes: ...") — the one event type
+// whose envelope genuinely isn't ambiguous. No top-level fallback here: a
+// payload missing data.<field> is malformed for this event type, not
+// tolerantly reinterpreted from wherever else a same-named key happens to
+// appear. This is the ONE event type that reaches the version/environment
+// approval check (the actual multi-tenant deployment gate) and gets
+// durably recorded — it must not be the one where parsing gets loose.
+function extractStrictDataField(dataRecord: Record<string, unknown> | null, field: string): string | null {
+  const value = dataRecord?.[field];
+  return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+
+type FallbackFieldResult = { value: string | null } | { conflict: true };
+
+// Fallback-tolerant: post_call_audio / call_initiation_failure only.
+// ARCHITECTURE.md §5a's bullets for these two event types are terser than
+// post_call_transcription's and never actually confirm their fields live
+// under `data` the same way — checked there first (the likely location —
+// ElevenLabs' one confirmed event uses it, and a consistent envelope
+// across event types is the reasonable default), falling back to the
+// payload's top level if not found there. A real delivery is recognized
 // whichever of the two candidate shapes ElevenLabs actually uses, instead
-// of being rejected — or worse, silently parsed with nulls — if the
-// unconfirmed guess turns out wrong.
-function extractStringField(
+// of being rejected on an unconfirmed guess.
+//
+// If BOTH locations are present and DISAGREE, this is not a "pick one and
+// move on" situation: agent_id feeds tenant resolution directly, and a
+// payload making two different claims about which agent (or conversation,
+// or failure reason) it's for must fail closed, not silently trust
+// whichever location happens to be checked first. Equal values in both
+// locations are redundant, not conflicting, and return that value
+// normally.
+function extractFallbackField(
   dataRecord: Record<string, unknown> | null,
   topLevelRecord: Record<string, unknown>,
   field: string
-): string | null {
-  const fromData = dataRecord?.[field];
-  if (typeof fromData === "string" && fromData.trim() !== "") {
-    return fromData;
+): FallbackFieldResult {
+  const fromDataRaw = dataRecord?.[field];
+  const fromData = typeof fromDataRaw === "string" && fromDataRaw.trim() !== "" ? fromDataRaw : null;
+  const fromTopRaw = topLevelRecord[field];
+  const fromTop = typeof fromTopRaw === "string" && fromTopRaw.trim() !== "" ? fromTopRaw : null;
+
+  if (fromData !== null && fromTop !== null) {
+    return fromData === fromTop ? { value: fromData } : { conflict: true };
   }
-  const fromTop = topLevelRecord[field];
-  if (typeof fromTop === "string" && fromTop.trim() !== "") {
-    return fromTop;
-  }
-  return null;
+  return { value: fromData ?? fromTop };
 }
 
 function parseWebhookPayload(body: unknown): ParsedWebhookPayload | { error: string } {
@@ -281,38 +310,62 @@ function parseWebhookPayload(body: unknown): ParsedWebhookPayload | { error: str
       error: `unrecognized or missing "type" (expected one of: ${KNOWN_EVENT_TYPES.join(", ")})`,
     };
   }
+  const type = record.type;
 
   const data = record.data;
   const dataRecord = typeof data === "object" && data !== null ? (data as Record<string, unknown>) : null;
 
-  const agentId = extractStringField(dataRecord, record, "agent_id");
+  let agentId: string | null;
+  let conversationId: string | null;
+  let versionId: string | null = null;
+  let environment: string | null = null;
+  let failureReason: string | null = null;
+
+  if (type === "post_call_transcription") {
+    agentId = extractStrictDataField(dataRecord, "agent_id");
+    conversationId = extractStrictDataField(dataRecord, "conversation_id");
+    // version_id/environment are the deployment-approval fields checked
+    // against approved_agent_version_id/approved_agent_environment — same
+    // strict, data-only extraction, no fallback.
+    versionId = extractStrictDataField(dataRecord, "version_id");
+    const environmentRaw = extractStrictDataField(dataRecord, "environment");
+    environment = environmentRaw !== null ? environmentRaw.trim() : null;
+  } else {
+    const agentIdResult = extractFallbackField(dataRecord, record, "agent_id");
+    if ("conflict" in agentIdResult) {
+      return { error: "conflicting agent_id values between data.agent_id and top-level agent_id" };
+    }
+    agentId = agentIdResult.value;
+
+    const conversationIdResult = extractFallbackField(dataRecord, record, "conversation_id");
+    if ("conflict" in conversationIdResult) {
+      return {
+        error: "conflicting conversation_id values between data.conversation_id and top-level conversation_id",
+      };
+    }
+    conversationId = conversationIdResult.value;
+
+    // failure_reason is only documented as present on call_initiation_failure
+    // (§5a) — extracted here for both non-transcription types the same
+    // "optional, caller decides relevance" way; the call_initiation_failure
+    // branch in the route handler treats it as required.
+    const failureReasonResult = extractFallbackField(dataRecord, record, "failure_reason");
+    if ("conflict" in failureReasonResult) {
+      return {
+        error: "conflicting failure_reason values between data.failure_reason and top-level failure_reason",
+      };
+    }
+    failureReason = failureReasonResult.value;
+  }
+
   if (agentId === null) {
-    return { error: 'missing or blank "agent_id" (checked data.agent_id and top-level agent_id)' };
+    return { error: 'missing or blank "agent_id"' };
   }
-
-  const conversationId = extractStringField(dataRecord, record, "conversation_id");
   if (conversationId === null) {
-    return {
-      error: 'missing or blank "conversation_id" (checked data.conversation_id and top-level conversation_id)',
-    };
+    return { error: 'missing or blank "conversation_id"' };
   }
 
-  // version_id is only documented as present on post_call_transcription
-  // (§5a) — treated as optional here; the caller decides whether its
-  // absence matters for a given event type.
-  const versionId = extractStringField(dataRecord, record, "version_id");
-
-  const environmentRaw = extractStringField(dataRecord, record, "environment");
-  const environment = environmentRaw !== null ? environmentRaw.trim() : null;
-
-  // failure_reason is only documented as present on call_initiation_failure
-  // (§5a) — extracted here the same "optional, caller decides relevance"
-  // way as version_id/environment, but the call_initiation_failure branch
-  // below treats it as required (see buildCallInitiationFailureAllowlist's
-  // caller).
-  const failureReason = extractStringField(dataRecord, record, "failure_reason");
-
-  return { type: record.type, agentId, conversationId, versionId, environment, failureReason };
+  return { type, agentId, conversationId, versionId, environment, failureReason };
 }
 
 // call_initiation_failure only. ARCHITECTURE.md §5a documents this
