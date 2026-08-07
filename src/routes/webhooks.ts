@@ -10,44 +10,71 @@
  *
  * ElevenLabs sends up to three event types to this one endpoint,
  * distinguished by the payload's top-level `type`: `post_call_transcription`,
- * `post_call_audio`, and `call_initiation_failure` (§5a).
+ * `post_call_audio`, and `call_initiation_failure` (§5a). The three are
+ * NOT treated uniformly — see each one's own note below.
  *
- * DELIBERATE SCOPE REDUCTION, not a bug — read before "fixing" this: only
- * `post_call_transcription` is actually recorded/processed. `post_call_audio`
- * and `call_initiation_failure` are acknowledged (signature verified,
- * business resolved, logged, 200 returned) and otherwise dropped —
- * nothing is written to webhook_events for them.
+ * `post_call_audio` — DELIBERATE SCOPE REDUCTION, not a bug: acknowledged
+ * (signature verified, business resolved, logged, 200 returned) and
+ * otherwise dropped. Nothing is written to webhook_events for it. This
+ * project previously built a real quarantine/correlation mechanism to
+ * authenticate it despite it carrying no version_id/environment field
+ * (20260805196000 through 20260805197500, all removed by 20260805198000).
+ * Every round of hardening on that mechanism was real progress on its own
+ * premise, but the premise itself was never confirmed: the whole thing
+ * assumed ElevenLabs' `full_audio` field lives at `data.full_audio`, a
+ * guess never checked against a real delivery, because no ElevenLabs
+ * agent has ever actually been connected to this project. No amount of
+ * additional trigger/column engineering fixes a design built on an
+ * unconfirmed payload shape — only capturing one real payload can.
+ * Removed rather than left half-built, silently guessing. Operationally,
+ * whoever configures the real ElevenLabs agent should disable the
+ * `post_call_audio` webhook subscription entirely rather than let
+ * ElevenLabs keep sending something this route can only discard — see
+ * PILOT_CONFIG.md's pre-launch checklist. Relatedly: this app never
+ * configures Fastify's `bodyLimit` (default 1MB), so a real base64-encoded
+ * MP3 delivery would likely hit a `413` during body parsing, before this
+ * route's signature check or deliberate 200 ever runs — not fixed by
+ * raising the limit (that would only let a large body through so it can
+ * be parsed and discarded), but by not subscribing to this event at all
+ * until it's actually handled.
  *
- * This project previously built a quarantine/correlation mechanism
- * (20260805196000 through 20260805197500, all removed by 20260805198000)
- * to authenticate post_call_audio despite it carrying no version_id/
- * environment field to check. Every round of hardening on that mechanism
- * was real progress on its own premise, but the premise itself was never
- * confirmed: the whole thing assumed ElevenLabs' `full_audio` field lives
- * at `data.full_audio`, a guess never checked against a real delivery,
- * because no ElevenLabs agent has ever actually been connected to this
- * project. No amount of additional trigger/column engineering fixes a
- * design built on an unconfirmed payload shape — only capturing one real
- * payload can. Removed rather than left half-built, silently guessing.
- * See ARCHITECTURE.md §5a and PILOT_CONFIG.md's "Webhook ingestion"
- * section for the full reasoning and what it will take to lift this
- * restriction (a real ElevenLabs connection and a captured payload).
+ * `call_initiation_failure` — unlike `post_call_audio`, its payload shape
+ * IS documented with enough confidence to record: `agent_id`,
+ * `conversation_id`, `failure_reason` (§5a). It carries no audio,
+ * transcript, or caller PII — an operational diagnostic ("this call
+ * failed to reach the agent"), not call content. Dropping it silently
+ * would mean failed call attempts — a missed buyer or seller — vanish
+ * from operational records entirely, which is a real business cost, not
+ * just an engineering nicety. It gets its own minimal recording path
+ * through the same record_webhook_event/webhook_events pipeline as
+ * `post_call_transcription` (no version_id/environment check — it never
+ * carried those fields — see ARCHITECTURE.md §5a's payload
+ * documentation), storing ONLY an explicit allowlist of the three
+ * concretely-named fields above. §5a also mentions "Twilio/SIP metadata"
+ * on this event, but names no actual fields or shape for it — after the
+ * `post_call_audio` saga, this project does not store a field it hasn't
+ * actually seen the shape of, so that metadata is intentionally dropped
+ * (not guessed at) until a real payload confirms what it contains.
+ *
+ * `post_call_transcription` — the one this design depends on; the only
+ * event type whose payload shape has actually been exercised end-to-end
+ * in this project. Full pipeline: version/environment approval check,
+ * durable idempotent recording, mark-processed.
  *
  * Per-request flow, in order — each step can only run if the previous one
  * passed:
  *   1. Verify the ElevenLabs-Signature HMAC (src/lib/elevenlabsWebhookAuth.ts).
  *      A valid signature proves ElevenLabs sent this request. Nothing
- *      more. Applies to every event type, including the two that are
- *      otherwise dropped below — an unsigned or forged request is
- *      rejected regardless of what it claims to be.
+ *      more. Applies to every event type, including `post_call_audio` —
+ *      an unsigned or forged request is rejected regardless of what it
+ *      claims to be.
  *   2. Resolve business_id from `data.agent_id` against businesses.agent_id
  *      — reject if no business recognizes this agent (404), rather than
  *      guessing or defaulting to any business. Also applies to every
  *      event type.
- *   3. If `type` is not `post_call_transcription`: log the resolved
- *      business_id, event type, and conversation_id, and return 200.
- *      Nothing is written to webhook_events — see the scope-reduction
- *      note above for why.
+ *   3. `post_call_audio` stops here: log the resolved business_id, event
+ *      type, and conversation_id, and return 200. Nothing is written to
+ *      webhook_events — see the note above.
  *   4. For `post_call_transcription` only: validate `data.version_id`/
  *      `data.environment` against that business's
  *      approved_agent_version_id/approved_agent_environment — a valid
@@ -57,10 +84,15 @@
  *      operator explicitly sets one) — see
  *      20260805192000_businesses_approved_agent_version.sql and
  *      20260805194000_webhook_environment_and_claim_lease.sql.
+ *      `call_initiation_failure` skips this step — it never carried
+ *      either field, and is authenticated by signature + recognized
+ *      agent_id alone, same as it always was before the `post_call_audio`
+ *      scope reduction briefly (and incorrectly) lumped it in too.
  *   5. Atomically record the event (src/lib/supabase.ts's
  *      record_webhook_event RPC — see that migration's comment for why a
  *      uniqueness conflict on retried delivery must NOT always mean
- *      "already processed, skip").
+ *      "already processed, skip"). `call_initiation_failure` records only
+ *      its allowlisted fields (see above), not the raw payload verbatim.
  *   6. Log the outcome (resolved business_id, event type, conversation_id
  *      — never the full raw payload, which carries the transcript and
  *      caller PII), mark the event `processed` (releasing its processing
@@ -73,7 +105,8 @@
  *      affected — error or zero rows — this route returns 5xx instead of
  *      200, so the sender has a reason to redeliver; there is no internal
  *      worker that otherwise revisits an abandoned `received` row (see
- *      the paragraph below on that standing gap).
+ *      the paragraph below on that standing gap). Steps 5–6 are shared by
+ *      `post_call_transcription` and `call_initiation_failure`.
  *
  * Step 6's "processed" transition is a stub-appropriate stand-in for real
  * downstream work, not a placeholder to skip: record_webhook_event leaves
@@ -162,13 +195,16 @@ function isKnownEventType(value: unknown): value is KnownEventType {
 // Minimal shape validation — not a full schema library (no new dependency
 // for this), just the specific fields this route actually reads. Anything
 // else in the payload (transcript, analysis, metadata) passes through
-// untouched into raw_payload without being parsed here.
+// untouched into raw_payload without being parsed here — except
+// call_initiation_failure, whose raw_payload IS an explicit allowlist;
+// see buildCallInitiationFailureAllowlist below.
 type ParsedWebhookPayload = {
   type: KnownEventType;
   agentId: string;
   conversationId: string;
   versionId: string | null;
   environment: string | null;
+  failureReason: string | null;
 };
 
 function parseWebhookPayload(body: unknown): ParsedWebhookPayload | { error: string } {
@@ -212,7 +248,36 @@ function parseWebhookPayload(body: unknown): ParsedWebhookPayload | { error: str
       ? environmentRaw.trim()
       : null;
 
-  return { type: record.type, agentId, conversationId, versionId, environment };
+  // failure_reason is only documented as present on call_initiation_failure
+  // (§5a) — same "optional here, caller decides relevance" treatment.
+  const failureReasonRaw = dataRecord.failure_reason;
+  const failureReason =
+    typeof failureReasonRaw === "string" && failureReasonRaw.trim() !== ""
+      ? failureReasonRaw
+      : null;
+
+  return { type: record.type, agentId, conversationId, versionId, environment, failureReason };
+}
+
+// call_initiation_failure only. ARCHITECTURE.md §5a documents this
+// event's payload as agent_id, conversation_id, failure_reason, and
+// "Twilio/SIP metadata" — the first three are named concretely enough to
+// store with confidence; "Twilio/SIP metadata" is not (no field names or
+// shape given anywhere). After the post_call_audio quarantine saga (see
+// this file's header comment), this project does not store a field it
+// hasn't actually seen the real shape of — only the three named fields
+// are recorded here; whatever the real "SIP metadata" turns out to
+// contain is intentionally dropped, not guessed at, until a real payload
+// confirms it.
+function buildCallInitiationFailureAllowlist(parsed: ParsedWebhookPayload): object {
+  return {
+    type: parsed.type,
+    data: {
+      agent_id: parsed.agentId,
+      conversation_id: parsed.conversationId,
+      failure_reason: parsed.failureReason,
+    },
+  };
 }
 
 export async function webhookRoutes(app: FastifyInstance): Promise<void> {
@@ -304,43 +369,55 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(404).send({ error: "unrecognized agent" });
     }
 
-    if (parsed.type !== "post_call_transcription") {
+    if (parsed.type === "post_call_audio") {
       // Deliberate scope reduction — see this file's header comment.
-      // post_call_audio and call_initiation_failure are acknowledged but
-      // never recorded: nothing is written to webhook_events for them
-      // until a real ElevenLabs payload has been captured to confirm
-      // their actual field shapes.
+      // Never recorded: nothing is written to webhook_events until a real
+      // ElevenLabs payload has been captured to confirm its actual field
+      // shape.
       log.info(
         {
           businessId: business.business_id,
           eventType: parsed.type,
           conversationId: parsed.conversationId,
         },
-        "webhook event acknowledged but not processed — only post_call_transcription is handled (deliberate scope reduction, see this file's header comment)"
+        "post_call_audio acknowledged but not processed — deliberate scope reduction, see this file's header comment"
       );
       return reply.code(200).send({ received: true, processed: false });
     }
 
-    // ARCHITECTURE.md §5a documents version_id/environment only on the
-    // transcription payload.
-    if (
-      business.approved_agent_version_id === null ||
-      parsed.versionId === null ||
-      parsed.versionId !== business.approved_agent_version_id ||
-      business.approved_agent_environment === null ||
-      parsed.environment === null ||
-      parsed.environment !== business.approved_agent_environment
-    ) {
-      log.warn(
-        {
-          businessId: business.business_id,
-          agentId: parsed.agentId,
-          approvedVersionConfigured: business.approved_agent_version_id !== null,
-          approvedEnvironmentConfigured: business.approved_agent_environment !== null,
-        },
-        "rejected webhook: agent deployment not approved for this business"
-      );
-      return reply.code(403).send({ error: "agent deployment not approved" });
+    // post_call_transcription and call_initiation_failure share the rest
+    // of this pipeline (record → duplicate check → mark processed).
+    let payloadToRecord: object = request.body as object;
+
+    if (parsed.type === "post_call_transcription") {
+      // ARCHITECTURE.md §5a documents version_id/environment only on the
+      // transcription payload.
+      if (
+        business.approved_agent_version_id === null ||
+        parsed.versionId === null ||
+        parsed.versionId !== business.approved_agent_version_id ||
+        business.approved_agent_environment === null ||
+        parsed.environment === null ||
+        parsed.environment !== business.approved_agent_environment
+      ) {
+        log.warn(
+          {
+            businessId: business.business_id,
+            agentId: parsed.agentId,
+            approvedVersionConfigured: business.approved_agent_version_id !== null,
+            approvedEnvironmentConfigured: business.approved_agent_environment !== null,
+          },
+          "rejected webhook: agent deployment not approved for this business"
+        );
+        return reply.code(403).send({ error: "agent deployment not approved" });
+      }
+    } else {
+      // call_initiation_failure: no version/environment to check (never
+      // carried either field) — authenticated by signature + recognized
+      // agent_id alone, same as always. Only the allowlisted fields are
+      // recorded, not the raw payload verbatim — see
+      // buildCallInitiationFailureAllowlist's comment.
+      payloadToRecord = buildCallInitiationFailureAllowlist(parsed);
     }
 
     const claimant = randomUUID();
@@ -348,7 +425,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
       p_business_id: business.business_id,
       p_event_type: parsed.type,
       p_conversation_id: parsed.conversationId,
-      p_raw_payload: request.body as object,
+      p_raw_payload: payloadToRecord,
       p_claimant: claimant,
       p_received_lease_seconds: 300,
     });

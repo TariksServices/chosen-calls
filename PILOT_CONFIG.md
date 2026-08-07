@@ -608,12 +608,12 @@ mid-call tool-call request, an unresolved auth gap that no longer needs
 solving once live transfer is gone and nothing mid-call needs a tool
 call).
 
-**Deliberate scope reduction, not a gap — read before "fixing" this: only
-`post_call_transcription` is recorded/processed. `post_call_audio` and
-`call_initiation_failure` are acknowledged (signature verified, business
-resolved, logged, `200` returned) and dropped — nothing is written to
-`webhook_events` for either.** An earlier round built a real
-quarantine/correlation mechanism to authenticate `post_call_audio`
+**`post_call_audio` — deliberate scope reduction, not a gap. Acknowledged
+(signature verified, business resolved, logged, `200` returned) and
+dropped — nothing is written to `webhook_events` for it.
+`call_initiation_failure`, by contrast, IS recorded — see item 4 below;
+it does not share `post_call_audio`'s problem.** An earlier round built a
+real quarantine/correlation mechanism to authenticate `post_call_audio`
 despite it lacking a `version_id`/`environment` field to check
 (`supabase/migrations/20260805196000` through `20260805197500`) — status-
 only quarantine, then genuine content isolation (a separate
@@ -636,7 +636,23 @@ against its own premise, and then reverted once the premise itself
 couldn't be confirmed; 20260805198000 is the migration that undoes them,
 the same append-only pattern this project already uses whenever an
 earlier migration gets superseded (e.g. 20260805194000 replacing
-20260805193000's function without deleting that file).
+20260805193000's function without deleting that file). That same
+migration also had to defensively delete any leftover
+`awaiting_correlation`/`rejected` rows before narrowing the status CHECK
+constraint — this project's own live database briefly had such rows
+during testing; a database upgrading through this migration chain with
+any surviving would otherwise fail the constraint outright and abort the
+whole migration.
+
+**Body size, operationally**: this backend never configures Fastify's
+`bodyLimit` (default 1MB). A real base64-encoded MP3 delivery could
+plausibly exceed it, producing a `413` during body parsing — before
+signature verification or the deliberate `200` acknowledgment ever runs.
+Not fixed by raising the limit (that only lets a large, still-unhandled
+body through so it can be parsed and discarded) — whoever configures the
+real ElevenLabs agent should simply not subscribe to the `post_call_audio`
+webhook event at all until this restriction is lifted. See the pre-launch
+checklist in `agent/checkmate-group/system-prompt.md`'s Section 10.
 
 **What it will take to lift this restriction**: connect a real ElevenLabs
 agent, capture one real `post_call_audio` webhook delivery, and confirm
@@ -654,15 +670,15 @@ Per request, in order — each step only runs if the previous one passed:
    tolerance on the timestamp. Requires `ELEVENLABS_WEBHOOK_SECRET` (see
    `.env.example`) — the webhook-specific signing secret from ElevenLabs'
    dashboard, not `ELEVENLABS_API_KEY`. Applies to every event type,
-   including the two dropped below — an unsigned or forged request is
+   including `post_call_audio` — an unsigned or forged request is
    rejected regardless of what it claims to be.
 2. **business_id resolution**: `data.agent_id` looked up against
    `businesses.agent_id`. No match → rejected (404), never guessed or
    defaulted to any business. Also applies to every event type.
-3. **Non-transcription events stop here**: if `type` is not
-   `post_call_transcription`, the resolved `business_id`, event type, and
-   `conversation_id` are logged and the route returns `200` immediately.
-   Nothing further happens — see the scope-reduction note above.
+3. **`post_call_audio` stops here**: the resolved `business_id`, event
+   type, and `conversation_id` are logged and the route returns `200`
+   immediately. Nothing further happens — see the scope-reduction note
+   above.
 4. **Agent config version approval** (`businesses.approved_agent_version_id`,
    `supabase/migrations/20260805192000_businesses_approved_agent_version.sql`),
    `post_call_transcription` only:
@@ -677,9 +693,21 @@ Per request, in order — each step only runs if the previous one passed:
    (currently a direct `service_role` `UPDATE`, no admin UI) to the
    agent's actual current `version_id` before this webhook will ever
    accept a real transcript — there is no automated discovery of "the
-   current version" from ElevenLabs' side built here.
-5. **Idempotent recording** (`post_call_transcription` only): `record_webhook_event()`
-   RPC — originally `supabase/migrations/20260805193000_record_webhook_event.sql`,
+   current version" from ElevenLabs' side built here. **`call_initiation_failure`
+   skips this step** — it never carried either field (§5a), and is
+   authenticated by signature + recognized `agent_id` alone, same as it
+   always was before an earlier round briefly (and incorrectly) lumped it
+   in with `post_call_audio`'s scope reduction too. Its payload shape IS
+   concrete enough to trust — `agent_id`, `conversation_id`,
+   `failure_reason` — unlike `post_call_audio`'s, and it carries no
+   audio/transcript/caller PII, only an operational diagnostic. Dropping
+   it as well would mean failed call attempts — a missed buyer or seller
+   — vanish from operational records entirely, a real business cost this
+   project doesn't need to accept just because `post_call_audio` isn't
+   ready.
+5. **Idempotent recording** (`post_call_transcription`/`call_initiation_failure`
+   only, never `post_call_audio`): `record_webhook_event()` RPC —
+   originally `supabase/migrations/20260805193000_record_webhook_event.sql`,
    through several revisions (`20260805194000` added the claim-lease
    signature; `20260805197000` briefly added a
    `p_quarantined_audio_payload` parameter for the now-removed
@@ -689,42 +717,41 @@ Per request, in order — each step only runs if the previous one passed:
    delivery whose existing row is `received` (with a lapsed claim) or
    `failed` gets reclaimed and reprocessed rather than silently treated
    as "already done" (a plain `ON CONFLICT DO NOTHING` would have gotten
-   this wrong — see that migration's comment). Never called for
-   `post_call_audio`/`call_initiation_failure` — see item 3 above.
-6. **Log, mark the event `processed`, and return 200** (`post_call_transcription`
-   only) — the log line records the resolved `business_id`, event type,
-   `conversation_id`, and `webhook_event_id` (never the full raw payload,
-   which carries the transcript and caller PII). Immediately after, the
-   route updates the same row to `processing_status = 'processed'` and
-   clears its processing claim, filtered on this request's own claimant
-   so a request whose lease already lapsed and was reclaimed elsewhere
-   can't overwrite a different claimant's outcome. Without this, a row
-   would stay `received` indefinitely — nothing else in this codebase
-   advances that status — and a genuine redelivery arriving after the
-   300-second lease window would be silently reclaimed and reprocessed as
-   if it were still in flight. Live-verified: a signed test event
-   transitions to `processed` with `processed_at` set and both claim
-   columns `null`, and a redelivery of the same `conversation_id`
+   this wrong — see that migration's comment). For `call_initiation_failure`,
+   the recorded `raw_payload` is NOT the request body verbatim — it's an
+   explicit allowlist of exactly `agent_id`/`conversation_id`/
+   `failure_reason` (`buildCallInitiationFailureAllowlist` in
+   `src/routes/webhooks.ts`). §5a also mentions "Twilio/SIP metadata" on
+   this event but names no actual fields or shape for it; after the
+   `post_call_audio` saga, this project does not store a field it hasn't
+   actually seen the shape of, so that metadata is intentionally dropped,
+   not guessed at.
+6. **Log, mark the event `processed`, and return 200**
+   (`post_call_transcription`/`call_initiation_failure` only) — the log
+   line records the resolved `business_id`, event type, `conversation_id`,
+   and `webhook_event_id` (never the full raw payload, which carries the
+   transcript and caller PII). Immediately after, the route updates the
+   same row to `processing_status = 'processed'` and clears its
+   processing claim, filtered on this request's own claimant so a request
+   whose lease already lapsed and was reclaimed elsewhere can't overwrite
+   a different claimant's outcome. Without this, a row would stay
+   `received` indefinitely — nothing else in this codebase advances that
+   status — and a genuine redelivery arriving after the 300-second lease
+   window would be silently reclaimed and reprocessed as if it were still
+   in flight. Live-verified (`post_call_transcription`): a signed test
+   event transitions to `processed` with `processed_at` set and both
+   claim columns `null`, and a redelivery of the same `conversation_id`
    afterward is correctly reported as a duplicate rather than
-   reprocessed.
-
-**`post_call_audio` authentication — removed, not built (deliberate scope
-reduction, see the note above item 1).** An earlier round built and
-live-verified a real quarantine/correlation mechanism here — status-only
-quarantine (`supabase/migrations/20260805196000`), then genuine content
-isolation via a separate `quarantined_audio_payload` column merged in only
-on correlation and deleted on rejection, plus retry-on-redelivery closing
-a dead end in the correlation logic (`20260805197000`). Both rounds worked
-exactly as designed against their own premise. That premise — where
-ElevenLabs' `full_audio` field actually lives in a real `post_call_audio`
-payload — was never confirmed, because no ElevenLabs agent has ever
-actually been connected to this project.
-`supabase/migrations/20260805198000_remove_post_call_audio_quarantine_scope_reduction.sql`
-removes the functions, the quarantine column, and the
-`awaiting_correlation`/`rejected` statuses entirely. The migrations that
-built it (`20260805196000`–`20260805197500`) are kept in the repo as
-history, not deleted — the same append-only pattern this project already
-uses whenever an earlier migration gets superseded.
+   reprocessed. Live-verified (`call_initiation_failure`, new this
+   round): a signed test event resolves the business, is recorded with
+   only the three allowlisted fields present in `raw_payload` (confirmed
+   by direct query — no stray fields, no `data.` keys beyond the three),
+   transitions to `processed`, and a redelivery is correctly reported as
+   a duplicate; a `post_call_audio` event sent alongside both, in the
+   same test run, produced zero `webhook_events` rows and the documented
+   `{received:true, processed:false}` response, confirming the
+   scope-reduction boundary between the two non-transcription event types
+   actually holds.
 
 **Deliberately stops at logging for now.** No `calls`/`leads`/
 `notifications` writes yet — this phase's explicit scope was signature
