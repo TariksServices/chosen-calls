@@ -52,7 +52,7 @@ environment variable / fallback in `config.ts`.
   default to on. ⚠️ PLACEHOLDER — CONFIRM WITH BO — **flag: needs
   consent/legal review before this is ever switched on for real calls (see
   Data section below and CLAUDE.md's MCP/decision rules).**
-- **AI operating hours:** Mon–Fri, 09:00–18:00. **Reference/labeling hours
+- **AI operating hours:** Mon–Fri, 08:00–22:00. **Reference/labeling hours
   only — these do not control whether the AI answers calls** (see
   `ANSWER_MODE` above); nothing in this codebase currently gates on them at
   all (see "Known limitations" below). Days are validated against the fixed set
@@ -291,8 +291,13 @@ deployment can't silently add topics the AI hasn't been approved to
 answer. Adding or removing a topic means editing that constant (and
 getting Bo's sign-off), not setting an env var.
 
-- **Exact approved answer wording:** Not yet written/approved by Bo.
-  `config.ts`'s `approvedAnswers` structure holds one explicit
+- **Exact approved answer wording:** 3 of 9 topics now approved by Bo —
+  `how_to_contact_checkmate_group`, `service_areas`, and `business_hours`
+  (wording lives in `agent/checkmate-group/system-prompt.md`'s Section 6,
+  the single source of truth per that file's own note; `.env`/`.env.example`'s
+  `FAQ_ANSWER_<TOPIC>` values are required to stay byte-identical to it).
+  The remaining 6 topics are still `text: null`/⏳ PENDING. `config.ts`'s
+  `approvedAnswers` structure holds one explicit
   `{ approved: boolean, text: string | null }` entry per topic — text is
   never stored as "approved" just because an env var happens to be set.
   Approving a topic's wording requires **two** environment variables:
@@ -306,7 +311,18 @@ getting Bo's sign-off), not setting an env var.
   answer — and every consumer must read it through `getApprovedFaqAnswer()`,
   which routes unapproved/missing topics to the fallback response below
   rather than exposing `null` or invented wording.
-  ⚠️ PLACEHOLDER — CONFIRM WITH BO
+  **Decision: launching with some topics still pending is accepted, not a
+  readiness gap.** `config.ts`'s staging/production readiness gate no
+  longer blocks startup just because fewer than all 9 topics are
+  approved — a pending topic's fallback behavior is safe by construction
+  (see above), so there was nothing left for a separate "every topic
+  approved" requirement to actually protect against, once each individual
+  topic's own approval flags were already being enforced correctly. The
+  `FAQ_FINGERPRINT_APPROVED_BY_BO`/`FAQ_APPROVED_FINGERPRINT` checks below
+  still gate the exact mix of approved/pending topics Bo signed off on —
+  approving or un-approving any topic still invalidates a stale
+  fingerprint and re-blocks startup.
+  ⚠️ PLACEHOLDER (6 remaining topics) — CONFIRM WITH BO
 - **Must always be referred to a human:** anything outside the approved
   topic list; legal, tax, or financial/lending advice; contract
   interpretation; guarantees about mortgage approval, interest rates, or
@@ -349,7 +365,7 @@ getting Bo's sign-off), not setting an env var.
   requires the opposite and simpler guarantee — if the `business_hours`
   topic is approved, its answer text must contain the exact canonical
   hours string (`config.faq.businessHoursSummary`, e.g.
-  `"Mon, Tue, Wed, Thu, Fri 09:00–18:00 America/New_York"`) verbatim.
+  `"Mon, Tue, Wed, Thu, Fri 08:00–22:00 America/New_York"`) verbatim.
   Wording and tone around that string stay fully editable; only the hours
   themselves can't silently drift out of sync with
   `callHandling.operatingHours`. Changing `OPERATING_DAYS`,
