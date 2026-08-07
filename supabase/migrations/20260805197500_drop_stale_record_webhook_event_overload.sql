@@ -1,0 +1,12 @@
+-- 20260805197000's `create or replace function record_webhook_event(...,
+-- p_quarantined_audio_payload jsonb default null)` did NOT replace the
+-- prior 6-argument version — CREATE OR REPLACE FUNCTION only replaces a
+-- function with the exact same parameter list; adding a parameter
+-- (even with a default) creates a second, genuinely distinct overload
+-- instead. Both were left live, which risks PostgREST/supabase-js's
+-- .rpc() resolving an ambiguous-function error (or, worse, silently
+-- picking the stale 6-arg overload that knows nothing about
+-- quarantined_audio_payload) for any call that only supplies the
+-- original 6 named arguments. Drop the stale overload explicitly so only
+-- the 7-argument version can ever be resolved.
+drop function public.record_webhook_event(uuid, text, text, jsonb, uuid, integer);
