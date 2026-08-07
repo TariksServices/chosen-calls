@@ -634,23 +634,159 @@ Per request, in order — each step only runs if the previous one passed:
    the agent's actual current `version_id` before this webhook will ever
    accept a real transcript — there is no automated discovery of "the
    current version" from ElevenLabs' side built here.
-4. **Idempotent recording**: `record_webhook_event()` RPC
-   (`supabase/migrations/20260805193000_record_webhook_event.sql`) —
-   atomic insert-or-reclaim on `webhook_events`' unique constraint, so a
-   retried delivery whose existing row is `received`/`failed` gets
+
+   `post_call_audio` and `call_initiation_failure` carry neither
+   `version_id` nor `environment` (§5a), so neither can be checked here
+   directly — but they're no longer treated identically. See item 6 below
+   for how `post_call_audio` is actually authenticated instead.
+4. **Idempotent recording**: `record_webhook_event()` RPC — originally
+   `supabase/migrations/20260805193000_record_webhook_event.sql`, dropped
+   and recreated with a `p_claimant`/`p_received_lease_seconds` claim-lease
+   signature by `supabase/migrations/20260805194000_webhook_environment_and_claim_lease.sql`,
+   the currently-live definition — atomic insert-or-reclaim on
+   `webhook_events`' unique constraint, so a retried delivery whose
+   existing row is `received` (with a lapsed claim) or `failed` gets
    reclaimed and reprocessed rather than silently treated as "already
    done" (a plain `ON CONFLICT DO NOTHING` would have gotten this wrong —
    see that migration's comment).
-5. **Log and return 200** — resolved `business_id`, event type,
-   `conversation_id`, and the `webhook_event_id` (never the full raw
-   payload, which carries the transcript and caller PII).
+5. **Log, mark the event `processed`, and return 200** — the log line
+   records the resolved `business_id`, event type, `conversation_id`, and
+   `webhook_event_id` (never the full raw payload, which carries the
+   transcript and caller PII). Immediately after, the route updates the
+   same row to `processing_status = 'processed'` and clears its
+   processing claim, filtered on this request's own claimant so a request
+   whose lease already lapsed and was reclaimed elsewhere can't overwrite
+   a different claimant's outcome. Without this, a row would stay
+   `received` indefinitely — nothing else in this codebase advances that
+   status — and a genuine redelivery arriving after the 300-second lease
+   window would be silently reclaimed and reprocessed as if it were still
+   in flight. Live-verified: a signed test event transitions to
+   `processed` with `processed_at` set and both claim columns `null`, and
+   a redelivery of the same `conversation_id` afterward is correctly
+   reported as a duplicate rather than reprocessed. This step applies
+   directly to `post_call_transcription` and `call_initiation_failure`
+   only — `post_call_audio` is finalized differently; see item 6.
+6. **`post_call_audio` quarantine and correlation**
+   (`supabase/migrations/20260805196000_post_call_audio_correlation_quarantine.sql`,
+   `20260805197000_post_call_audio_content_isolation_and_retry.sql`,
+   `20260805197500_drop_stale_record_webhook_event_overload.sql`):
+   `post_call_audio` carries the actual recorded call audio but, per item
+   3, cannot be checked against `approved_agent_version_id`/
+   `approved_agent_environment` directly — accepting it on signature +
+   recognized `agent_id` alone (as `call_initiation_failure` legitimately
+   does — see item 3's note) would mean audio from a stale or
+   never-approved agent deployment could be silently accepted and stored.
+   Instead of marking it `processed`, the route calls
+   `correlate_or_quarantine_post_call_audio`, which looks for an
+   already-`processed` `post_call_transcription` row for the same
+   `(business_id, conversation_id)` — which only reaches `processed`
+   after passing item 3's check — and marks the audio row `processed`
+   only if one exists. Otherwise the row moves to `processing_status =
+   'awaiting_correlation'`, not `processed`. Whichever order the two
+   webhook deliveries arrive in is handled: when a `post_call_transcription`
+   is approved (or redelivered — see "Retry on redelivery" below), the
+   route also calls `retry_correlate_post_call_audio` to correlate any
+   audio event already sitting `awaiting_correlation` for that same
+   conversation. `call_initiation_failure` deliberately does not go
+   through this path — see the migration's comment: a call that failed to
+   initiate never produces a transcript, so quarantining it here would
+   just mean every `call_initiation_failure` event unconditionally ages
+   out and gets rejected, authenticating nothing.
 
-**Deliberately stops there for now.** No `calls`/`leads`/`notifications`
-writes yet — this phase's explicit scope was signature verification,
-business resolution, version approval, and durable idempotent recording;
-real downstream processing (transcript parsing, classification,
-qualification extraction) is later work, picking up from the durably
-recorded `webhook_events` row.
+   **Content isolation, not just a status label
+   (20260805197000):** quarantining by `processing_status` alone still
+   wrote the actual audio bytes (`data.full_audio`) into `raw_payload` at
+   `record_webhook_event`'s initial insert, before any correlation check
+   ever ran — a never-approved deployment's audio was durably stored in
+   the "real" record regardless of outcome, and nothing ever deleted it
+   even after a row aged out to `rejected`. Fixed: for `post_call_audio`
+   only, `data.full_audio` is stripped out of the payload before it's
+   recorded and held in a separate `quarantined_audio_payload` column
+   instead. It's merged back into `raw_payload` (and cleared) only once a
+   match is found, and genuinely deleted (`quarantined_audio_payload` set
+   to null — Postgres reclaims the underlying storage on vacuum) when a
+   row ages out to `rejected`. `webhook_events_quarantined_audio_lifecycle`
+   makes this a database-level guarantee, not app-layer discipline: the
+   column may only be non-null while `processing_status` is `received` or
+   `awaiting_correlation` — never `processed`, `failed`, or `rejected`.
+   Live-verified directly against Postgres: manually trying to set
+   `quarantined_audio_payload` on an already-`rejected` row is rejected
+   with a `23514` constraint violation.
+
+   **BEST-EFFORT FIELD PATH, surfaced not silently worked around**: no
+   real ElevenLabs `post_call_audio` payload has ever been captured in
+   this project. This mechanism assumes `full_audio` lives at
+   `data.full_audio` (matching `parseWebhookPayload`'s confirmed `data.*`
+   nesting for all three event types), but the pre-existing
+   `redact_disabled_webhook_content` trigger (`20260805172000`) assumes a
+   *top-level* `{full_audio}` path for the same field — the two
+   migrations disagree, and at most one is right. Not reconciled here:
+   that trigger is a separate, already-flagged, explicitly deferred
+   limitation, out of this round's scope.
+
+   **Retry on redelivery, closing a dead end
+   (20260805197000):** a transient failure in either correlation
+   direction used to be unrecoverable — a redelivery of an
+   already-recorded event (either type) hit the generic "already
+   recorded, duplicate, skip" short-circuit in `src/routes/webhooks.ts`
+   *before* ever reaching a correlation attempt, so one failed attempt
+   meant permanent limbo until the audio aged out. Fixed:
+   `retry_correlate_post_call_audio` replaces `promote_correlated_post_
+   call_audio` — it performs its own "does an approved transcription
+   exist" check (rather than trusting the caller), making it safe to call
+   unconditionally from BOTH the transcription side (reciprocal sweep,
+   including on redelivery of an already-`processed` transcription) and
+   the audio side (a redelivered `post_call_audio` event still sitting
+   `awaiting_correlation` — not reclaimable by `record_webhook_event`, so
+   it also hits the duplicate branch, which now retries correlation there
+   too before returning). Live-verified: artificially stuck an audio row
+   at `awaiting_correlation` after its matching transcription was already
+   `processed` (simulating a first-attempt correlation failure), then
+   confirmed BOTH a redelivered `post_call_audio` and a redelivered
+   `post_call_transcription` for that conversation correctly promoted it
+   to `processed` (with the audio content properly merged in) via the
+   duplicate-branch retry — not just on first arrival.
+
+   **Aging out**: an unmatched `awaiting_correlation` row is rejected
+   (`processing_status = 'rejected'`, and its quarantined audio content
+   deleted) by `reject_stale_awaiting_correlation_webhook_events` once
+   it's older than the window (default 3600s). Not invoked from
+   `src/routes/webhooks.ts` — `npm run reject:stale-webhook-audio`
+   (`scripts/reject-stale-webhook-audio.ts`) runs it manually, the same
+   "no scheduled-worker infrastructure yet, hosting still TBD" gap as
+   `scripts/drain-recording-deletions.ts` (see that script's own header
+   comment and CLAUDE.md's "Decisions Already Made"). `rejected` is
+   reclaimable by a later genuine redelivery (`record_webhook_event`'s
+   `do update ... where` now includes `rejected` alongside `failed`) —
+   one earlier delivery aging out does not permanently block that
+   conversation's audio from ever being accepted.
+
+   Live-verified against a real project, both delivery orders: audio
+   arriving before its transcription quarantines correctly (confirmed
+   `raw_payload` never contains `full_audio` while quarantined) and is
+   promoted to `processed` once the transcription is approved (confirmed
+   `full_audio` then present in `raw_payload`, `quarantined_audio_payload`
+   cleared); a transcription arriving first, followed by its audio,
+   correlates the audio immediately instead of quarantining it; an
+   orphaned audio event (no transcription ever) stays
+   `awaiting_correlation` — content intact — until
+   `reject:stale-webhook-audio` ages it to `rejected` and genuinely
+   deletes the content; a redelivery of that same rejected conversation's
+   audio is correctly reclaimed (`received_at` resets, fresh
+   `awaiting_correlation` window); both redelivery-triggered retry paths
+   (above); and `call_initiation_failure` is confirmed unaffected — still
+   `processed` immediately, as before this change.
+
+**Deliberately stops at logging for now.** No `calls`/`leads`/
+`notifications` writes yet — this phase's explicit scope was signature
+verification, business resolution, version approval, and durable
+idempotent recording; real downstream processing (transcript parsing,
+classification, qualification extraction) is later work, picking up from
+the durably recorded `webhook_events` row. Once that work exists, the
+`processed`/`failed` transition must happen atomically with it (`processed`
+only once those writes succeed), not unconditionally right after logging
+as it does today — today's immediate transition is correct only because
+logging is the entire unit of work and cannot itself fail.
 
 **A discrepancy in ARCHITECTURE.md itself, surfaced rather than silently
 worked around**: its "Requirements carried into implementation" (Phase 7,
@@ -658,13 +794,25 @@ item 1) requires validating `agent_id`/`version_id`/`environment` and
 states "these fields are already present in the post-call payload." That
 document's own §5a payload documentation for `post_call_transcription`
 lists only `agent_id`, `agent_name`, `conversation_id`, `user_id`,
-`version_id` — no `environment` field anywhere. `environment` validation
-is **not implemented** here as a result — validating against a field not
-documented as actually arriving would mean inventing a check against
-something that may not exist. Revisit once a real captured ElevenLabs
-payload confirms whether `environment` (or some equivalent) is actually
-present anywhere in it — the same standing "no real payload has ever been
-captured" limitation already noted below for webhook redaction.
+`version_id` — no `environment` field anywhere.
+
+**Update: `environment` validation IS implemented, despite that gap in
+§5a's documented payload shape.** `businesses.approved_agent_environment`
+(`supabase/migrations/20260805194000_webhook_environment_and_claim_lease.sql`)
+and the corresponding check in `src/routes/webhooks.ts` (scoped to
+`post_call_transcription`, same as version approval — the other two event
+types don't carry either field per §5a) were added after this section was
+first written; this paragraph previously said the opposite and was stale
+against the actual code. Live-verified: a business with
+`approved_agent_environment` unset, or a payload whose `data.environment`
+doesn't match it, gets rejected (403) the same as a version mismatch. The
+underlying discrepancy in ARCHITECTURE.md's own payload documentation is
+still real and still worth resolving — `environment` is validated against
+a field §5a never actually documents as present — the same standing "no
+real payload has ever been captured" limitation noted below for webhook
+redaction applies here too: this has not been checked against a real
+ElevenLabs payload, only against payloads this project constructs itself
+in tests.
 
 ## Known limitations (deferred, not fixed)
 

@@ -72,12 +72,35 @@ const checkmateAgentPromptRaw = readCheckmateAgentPrompt();
 const SPOKEN_PROMPT_START_MARKER = "<!-- spoken-prompt:start -->";
 const SPOKEN_PROMPT_END_MARKER = "<!-- spoken-prompt:end -->";
 
+// Non-overlapping occurrence count — used throughout this file's prompt
+// parsing to reject duplicate/stray markers instead of silently taking
+// the first match, which would let unreviewed content (a second boundary
+// pasted in during an edit, an example marker left in reference prose)
+// slip past parsing undetected.
+function countOccurrences(haystack: string, needle: string): number {
+  if (needle === "") return 0;
+  let count = 0;
+  let idx = 0;
+  while ((idx = haystack.indexOf(needle, idx)) !== -1) {
+    count += 1;
+    idx += needle.length;
+  }
+  return count;
+}
+
 function extractSpokenPrompt(fullPromptText: string): string {
+  const startCount = countOccurrences(fullPromptText, SPOKEN_PROMPT_START_MARKER);
+  const endCount = countOccurrences(fullPromptText, SPOKEN_PROMPT_END_MARKER);
+  if (startCount !== 1 || endCount !== 1) {
+    throw new Error(
+      `Invalid Checkmate Group agent prompt: expected exactly one "${SPOKEN_PROMPT_START_MARKER}" and one "${SPOKEN_PROMPT_END_MARKER}" marker, found ${startCount} and ${endCount} respectively. The readiness fingerprint cannot be computed unambiguously.`
+    );
+  }
   const startIdx = fullPromptText.indexOf(SPOKEN_PROMPT_START_MARKER);
   const endIdx = fullPromptText.indexOf(SPOKEN_PROMPT_END_MARKER);
-  if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) {
+  if (endIdx < startIdx) {
     throw new Error(
-      `Invalid Checkmate Group agent prompt: could not find both "${SPOKEN_PROMPT_START_MARKER}" and "${SPOKEN_PROMPT_END_MARKER}" markers, in order. The readiness fingerprint cannot be computed without them.`
+      `Invalid Checkmate Group agent prompt: "${SPOKEN_PROMPT_END_MARKER}" appears before "${SPOKEN_PROMPT_START_MARKER}".`
     );
   }
   return fullPromptText.slice(startIdx + SPOKEN_PROMPT_START_MARKER.length, endIdx).trim();
@@ -753,40 +776,64 @@ const faqFingerprint = computeFaqFingerprint(faqApprovedAnswers);
 // The placeholder text below must match agent/checkmate-group/
 // system-prompt.md's own topic-block placeholder exactly.
 const FAQ_TOPIC_PLACEHOLDER_TEXT = "*(none yet — use the fallback line)*";
+const FAQ_TOPIC_START_PREFIX = "<!-- faq-topic:";
+const FAQ_TOPIC_END_MARKER = "<!-- /faq-topic -->";
 
+// Parses ONLY the spoken portion of the prompt (between spoken-prompt:start
+// and spoken-prompt:end), not the whole file. Section 9/10 are reference
+// material that never reaches the live agent — if either ever contained
+// something that looked like a FAQ marker (an example, a stray paste),
+// scanning the full file would silently fold it into approval state.
+// Also rejects duplicate or stray markers outright rather than taking the
+// first match: a copy-paste accident that leaves two blocks for the same
+// topic (or an extra, unrecognized topic key) means this file no longer
+// unambiguously says what the agent is approved to speak, which is exactly
+// the condition this parser exists to catch, not paper over.
 function parseAgentPromptFaqAnswers(
-  fullPromptText: string
+  spokenPromptText: string
 ): Record<FaqTopic, FaqAnswerState> {
+  const startMarkerCount = countOccurrences(spokenPromptText, FAQ_TOPIC_START_PREFIX);
+  const endMarkerCount = countOccurrences(spokenPromptText, FAQ_TOPIC_END_MARKER);
+  if (startMarkerCount !== APPROVED_FAQ_TOPICS.length || endMarkerCount !== APPROVED_FAQ_TOPICS.length) {
+    throw new Error(
+      `Invalid Checkmate Group agent prompt: expected exactly ${APPROVED_FAQ_TOPICS.length} FAQ block(s) (one per APPROVED_FAQ_TOPICS entry) in the spoken prompt, but found ${startMarkerCount} start marker(s) and ${endMarkerCount} end marker(s). A duplicate or stray FAQ marker would let unreviewed wording reach the parser undetected.`
+    );
+  }
+
   const result = {} as Record<FaqTopic, FaqAnswerState>;
   for (const topic of APPROVED_FAQ_TOPICS) {
     const startMarker = `<!-- faq-topic: ${topic} -->`;
-    const endMarker = "<!-- /faq-topic -->";
-    const startIdx = fullPromptText.indexOf(startMarker);
-    if (startIdx === -1) {
+    const startOccurrences = countOccurrences(spokenPromptText, startMarker);
+    if (startOccurrences !== 1) {
       throw new Error(
-        `Invalid Checkmate Group agent prompt: could not find the FAQ block for topic "${topic}" (expected marker "${startMarker}"). The prompt file and config.ts's APPROVED_FAQ_TOPICS have drifted out of sync.`
+        `Invalid Checkmate Group agent prompt: expected exactly one FAQ block for topic "${topic}" (marker "${startMarker}"), found ${startOccurrences}. The prompt file and config.ts's APPROVED_FAQ_TOPICS have drifted out of sync.`
       );
     }
-    const endIdx = fullPromptText.indexOf(endMarker, startIdx);
+    const startIdx = spokenPromptText.indexOf(startMarker);
+    const endIdx = spokenPromptText.indexOf(FAQ_TOPIC_END_MARKER, startIdx);
     if (endIdx === -1) {
       throw new Error(
-        `Invalid Checkmate Group agent prompt: found the start of topic "${topic}"'s FAQ block but no matching "${endMarker}" after it.`
+        `Invalid Checkmate Group agent prompt: found the start of topic "${topic}"'s FAQ block but no matching "${FAQ_TOPIC_END_MARKER}" after it.`
       );
     }
-    const block = fullPromptText.slice(startIdx, endIdx);
+    const block = spokenPromptText.slice(startIdx, endIdx);
 
-    const statusMatch = /Status:\s*(.+)/.exec(block);
-    if (!statusMatch) {
+    const statusMatches = [...block.matchAll(/Status:\s*(.+)/g)];
+    if (statusMatches.length !== 1) {
       throw new Error(
-        `Invalid Checkmate Group agent prompt: topic "${topic}"'s FAQ block has no "Status:" line.`
+        `Invalid Checkmate Group agent prompt: topic "${topic}"'s FAQ block must have exactly one "Status:" line, found ${statusMatches.length}.`
       );
     }
-    const statusLine = statusMatch[1];
+    const statusLine = statusMatches[0][1];
     const isApproved = statusLine.includes("✅ APPROVED");
     const isPending = statusLine.includes("⏳ PENDING");
-    if (!isApproved && !isPending) {
+    // Exclusive, not "at least one": a status line containing both tokens
+    // (a botched edit merging two lines, a leftover PENDING marker never
+    // removed when APPROVED was added) must not silently resolve to
+    // approved just because that branch happens to be checked first.
+    if (isApproved === isPending) {
       throw new Error(
-        `Invalid Checkmate Group agent prompt: topic "${topic}"'s Status line ("${statusLine.trim()}") is neither "✅ APPROVED" nor "⏳ PENDING".`
+        `Invalid Checkmate Group agent prompt: topic "${topic}"'s Status line ("${statusLine.trim()}") must contain exactly one of "✅ APPROVED" or "⏳ PENDING" — found ${isApproved ? "both" : "neither"}.`
       );
     }
 
@@ -807,13 +854,18 @@ function parseAgentPromptFaqAnswers(
       }
       result[topic] = { approved: true, text: wordingText };
     } else {
+      if (wordingText !== FAQ_TOPIC_PLACEHOLDER_TEXT) {
+        throw new Error(
+          `Invalid Checkmate Group agent prompt: topic "${topic}" is marked "⏳ PENDING" but its wording line is not the exact placeholder text ("${FAQ_TOPIC_PLACEHOLDER_TEXT}"). Either mark it "✅ APPROVED" or restore the placeholder — a pending topic must not carry unreviewed real wording.`
+        );
+      }
       result[topic] = { approved: false, text: null };
     }
   }
   return result;
 }
 
-const checkmateAgentPromptFaqAnswers = parseAgentPromptFaqAnswers(checkmateAgentPromptRaw);
+const checkmateAgentPromptFaqAnswers = parseAgentPromptFaqAnswers(checkmateAgentSpokenPrompt);
 
 for (const topic of APPROVED_FAQ_TOPICS) {
   const backend = faqApprovedAnswers[topic];

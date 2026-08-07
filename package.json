@@ -10,7 +10,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "verify:rls": "tsx scripts/verify-rls.ts",
-    "purge:recordings": "tsx scripts/drain-recording-deletions.ts"
+    "purge:recordings": "tsx scripts/drain-recording-deletions.ts",
+    "reject:stale-webhook-audio": "tsx scripts/reject-stale-webhook-audio.ts"
   },
   "repository": {
     "type": "git",

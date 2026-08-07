@@ -371,9 +371,14 @@ list for how this relates to `config.ts`.)*
 
 **Machine-readable format — do not restructure without updating the
 parser in `config.ts` (`parseAgentPromptFaqAnswers`) to match:** each
-topic is wrapped in `<!-- faq-topic: <key> -->` / `<!-- /faq-topic -->`
-comments. `config.ts` parses this block at startup and fails closed if any
-topic's parsed `{approved, text}` doesn't exactly match its own
+topic below is wrapped in a pair of HTML comments — an opening one naming
+the topic's key, and a matching closing one right after the topic's
+wording. (Deliberately not reproduced here with its exact opening/closing
+syntax: the parser counts literal occurrences of those markers to reject
+duplicates, so an example written out in full here would itself count as
+an extra, unrecognized block. See any topic below for the real syntax.)
+`config.ts` parses this block at startup and fails closed if any topic's
+parsed `{approved, text}` doesn't exactly match its own
 `FAQ_ANSWER_<TOPIC>`/`FAQ_ANSWER_APPROVED_<TOPIC>` value — the two are no
 longer allowed to silently disagree (see the note after this list). The
 `Status:` line must contain either `✅ APPROVED` or `⏳ PENDING` — nothing
