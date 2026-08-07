@@ -38,23 +38,52 @@
  * be parsed and discarded), but by not subscribing to this event at all
  * until it's actually handled.
  *
- * `call_initiation_failure` — unlike `post_call_audio`, its payload shape
- * IS documented with enough confidence to record: `agent_id`,
- * `conversation_id`, `failure_reason` (§5a). It carries no audio,
- * transcript, or caller PII — an operational diagnostic ("this call
- * failed to reach the agent"), not call content. Dropping it silently
- * would mean failed call attempts — a missed buyer or seller — vanish
- * from operational records entirely, which is a real business cost, not
- * just an engineering nicety. It gets its own minimal recording path
- * through the same record_webhook_event/webhook_events pipeline as
+ * Still returning 200 (not a retry-triggering error) for an event this
+ * route can only discard is deliberate, not an oversight: this isn't a
+ * transient failure a retry could ever fix, so a non-2xx would only cost
+ * ElevenLabs wasted redelivery attempts against a checklist item humans
+ * are expected to close (disabling the subscription) rather than
+ * something this route could ever recover from on its own. Verifying at
+ * startup that the subscription is actually disabled would need a live
+ * call to ElevenLabs' API — a real integration this project doesn't have
+ * yet (no agent is connected at all) and, per CLAUDE.md's rule on
+ * build-vs-buy/architecture decisions, isn't something to add silently
+ * once one exists either.
+ *
+ * `call_initiation_failure` — unlike `post_call_audio`, it carries no
+ * audio, transcript, or caller PII: just an operational diagnostic ("this
+ * call failed to reach the agent"), not call content. Dropping it
+ * silently would mean failed call attempts — a missed buyer or seller —
+ * vanish from operational records entirely, which is a real business
+ * cost, not just an engineering nicety. It gets its own minimal recording
+ * path through the same record_webhook_event/webhook_events pipeline as
  * `post_call_transcription` (no version_id/environment check — it never
- * carried those fields — see ARCHITECTURE.md §5a's payload
- * documentation), storing ONLY an explicit allowlist of the three
- * concretely-named fields above. §5a also mentions "Twilio/SIP metadata"
- * on this event, but names no actual fields or shape for it — after the
- * `post_call_audio` saga, this project does not store a field it hasn't
- * actually seen the shape of, so that metadata is intentionally dropped
- * (not guessed at) until a real payload confirms what it contains.
+ * carried those fields), storing ONLY an explicit allowlist of
+ * `agent_id`/`conversation_id`/`failure_reason` (§5a). §5a also mentions
+ * "Twilio/SIP metadata" on this event, but names no actual fields or
+ * shape for it — after the `post_call_audio` saga, this project does not
+ * store a field it hasn't actually seen the shape of, so that metadata is
+ * intentionally dropped (not guessed at) until a real payload confirms
+ * what it contains.
+ *
+ * Two things about even this event type's confirmed-enough field NAMES
+ * are still not fully nailed down, both addressed below rather than
+ * repeating the `post_call_audio` mistake a second time:
+ *   - §5a's bullets for `post_call_audio`/`call_initiation_failure` are
+ *     terser than `post_call_transcription`'s and never actually restate
+ *     that their fields live under `data` the same way — parseWebhookPayload
+ *     therefore checks `data.<field>` first, then falls back to the
+ *     payload's top level for `agent_id`/`conversation_id`/`version_id`/
+ *     `environment`/`failure_reason` alike, so a real delivery is
+ *     recognized whichever of the two candidate envelopes ElevenLabs
+ *     actually uses, rather than rejected (or worse, silently parsed with
+ *     nulls) on a wrong guess.
+ *   - `failure_reason` is required, not merely recorded-if-present: it's
+ *     the entire operational point of this event type, and a row recorded
+ *     with it `null` would be marked `processed` permanently (see step 5),
+ *     capturing nothing useful while looking exactly like a successfully
+ *     diagnosed failure. Missing it is rejected (400) the same way a
+ *     missing `agent_id`/`conversation_id` already is.
  *
  * `post_call_transcription` — the one this design depends on; the only
  * event type whose payload shape has actually been exercised end-to-end
@@ -207,6 +236,40 @@ type ParsedWebhookPayload = {
   failureReason: string | null;
 };
 
+// ARCHITECTURE.md §5a confirms `data` wraps post_call_transcription's
+// fields explicitly ("top-level `type`, `data`, `event_timestamp`. `data`
+// includes: ..."). Its post_call_audio and call_initiation_failure
+// bullets are terser and never actually repeat that confirmation — they
+// just list field names, with no stated wrapper. Treating that omission
+// as "must also be under data" was an unconfirmed assumption, the exact
+// mistake that got post_call_audio's handling removed once already (see
+// this file's header comment). Rather than repeat it for
+// call_initiation_failure, every field below is checked under `data`
+// FIRST (the confirmed, and likely, location — ElevenLabs' other
+// documented event uses it, and a consistent envelope across event types
+// is the reasonable default), then falls back to the payload's top level
+// if not found there. This doesn't weaken post_call_transcription's
+// validation (its fields are always found under `data` first); it means
+// a real call_initiation_failure/post_call_audio delivery is recognized
+// whichever of the two candidate shapes ElevenLabs actually uses, instead
+// of being rejected — or worse, silently parsed with nulls — if the
+// unconfirmed guess turns out wrong.
+function extractStringField(
+  dataRecord: Record<string, unknown> | null,
+  topLevelRecord: Record<string, unknown>,
+  field: string
+): string | null {
+  const fromData = dataRecord?.[field];
+  if (typeof fromData === "string" && fromData.trim() !== "") {
+    return fromData;
+  }
+  const fromTop = topLevelRecord[field];
+  if (typeof fromTop === "string" && fromTop.trim() !== "") {
+    return fromTop;
+  }
+  return null;
+}
+
 function parseWebhookPayload(body: unknown): ParsedWebhookPayload | { error: string } {
   if (typeof body !== "object" || body === null) {
     return { error: "request body is not a JSON object" };
@@ -220,41 +283,34 @@ function parseWebhookPayload(body: unknown): ParsedWebhookPayload | { error: str
   }
 
   const data = record.data;
-  if (typeof data !== "object" || data === null) {
-    return { error: 'missing or non-object "data"' };
-  }
-  const dataRecord = data as Record<string, unknown>;
+  const dataRecord = typeof data === "object" && data !== null ? (data as Record<string, unknown>) : null;
 
-  const agentId = dataRecord.agent_id;
-  if (typeof agentId !== "string" || agentId.trim() === "") {
-    return { error: "missing or blank data.agent_id" };
+  const agentId = extractStringField(dataRecord, record, "agent_id");
+  if (agentId === null) {
+    return { error: 'missing or blank "agent_id" (checked data.agent_id and top-level agent_id)' };
   }
 
-  const conversationId = dataRecord.conversation_id;
-  if (typeof conversationId !== "string" || conversationId.trim() === "") {
-    return { error: "missing or blank data.conversation_id" };
+  const conversationId = extractStringField(dataRecord, record, "conversation_id");
+  if (conversationId === null) {
+    return {
+      error: 'missing or blank "conversation_id" (checked data.conversation_id and top-level conversation_id)',
+    };
   }
 
   // version_id is only documented as present on post_call_transcription
   // (§5a) — treated as optional here; the caller decides whether its
   // absence matters for a given event type.
-  const versionIdRaw = dataRecord.version_id;
-  const versionId =
-    typeof versionIdRaw === "string" && versionIdRaw.trim() !== "" ? versionIdRaw : null;
+  const versionId = extractStringField(dataRecord, record, "version_id");
 
-  const environmentRaw = dataRecord.environment;
-  const environment =
-    typeof environmentRaw === "string" && environmentRaw.trim() !== ""
-      ? environmentRaw.trim()
-      : null;
+  const environmentRaw = extractStringField(dataRecord, record, "environment");
+  const environment = environmentRaw !== null ? environmentRaw.trim() : null;
 
   // failure_reason is only documented as present on call_initiation_failure
-  // (§5a) — same "optional here, caller decides relevance" treatment.
-  const failureReasonRaw = dataRecord.failure_reason;
-  const failureReason =
-    typeof failureReasonRaw === "string" && failureReasonRaw.trim() !== ""
-      ? failureReasonRaw
-      : null;
+  // (§5a) — extracted here the same "optional, caller decides relevance"
+  // way as version_id/environment, but the call_initiation_failure branch
+  // below treats it as required (see buildCallInitiationFailureAllowlist's
+  // caller).
+  const failureReason = extractStringField(dataRecord, record, "failure_reason");
 
   return { type: record.type, agentId, conversationId, versionId, environment, failureReason };
 }
@@ -414,9 +470,32 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
     } else {
       // call_initiation_failure: no version/environment to check (never
       // carried either field) — authenticated by signature + recognized
-      // agent_id alone, same as always. Only the allowlisted fields are
-      // recorded, not the raw payload verbatim — see
-      // buildCallInitiationFailureAllowlist's comment.
+      // agent_id alone, same as always.
+      //
+      // failure_reason is required, not merely recorded-if-present: it is
+      // the entire operational point of this event type (§5a lists it as
+      // a core field, not an optional extra) and the only piece of the
+      // allowlist that actually says WHY a call failed. Recording a row
+      // with failure_reason: null would mark the event `processed`
+      // permanently (record_webhook_event never reclaims an already-
+      // `processed` row), capturing nothing useful while looking exactly
+      // like a successfully diagnosed failure. Rejecting instead keeps
+      // the door open for a corrected/retried delivery to actually
+      // succeed, the same way a missing agent_id/conversation_id already
+      // fails malformed-payload validation above.
+      if (parsed.failureReason === null) {
+        log.warn(
+          {
+            businessId: business.business_id,
+            conversationId: parsed.conversationId,
+          },
+          "rejected webhook: call_initiation_failure has no failure_reason (checked data.failure_reason and top-level failure_reason)"
+        );
+        return reply.code(400).send({ error: "missing failure_reason" });
+      }
+
+      // Only the allowlisted fields are recorded, not the raw payload
+      // verbatim — see buildCallInitiationFailureAllowlist's comment.
       payloadToRecord = buildCallInitiationFailureAllowlist(parsed);
     }
 
