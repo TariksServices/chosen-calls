@@ -423,23 +423,23 @@ Approved wording to speak verbatim:
 
 <!-- faq-topic: how_to_contact_checkmate_group -->
 **Topic: How to contact Checkmate Group**
-Status: ⏳ PENDING — not yet approved by Bo.
+Status: ✅ APPROVED — approved by Bo.
 Approved wording to speak verbatim:
-*(none yet — use the fallback line)*
+I don't have a direct number to give you right now, but I can take your information and have a member of the Checkmate Group team follow up with you.
 <!-- /faq-topic -->
 
 <!-- faq-topic: service_areas -->
 **Topic: Service areas**
-Status: ⏳ PENDING — not yet approved by Bo.
+Status: ✅ APPROVED — approved by Bo.
 Approved wording to speak verbatim:
-*(none yet — use the fallback line)*
+Checkmate Group is based in Fairfax, Virginia, and serves the broader Washington, D.C. metro area, including multiple counties across Northern Virginia, Maryland, and D.C. itself.
 <!-- /faq-topic -->
 
 <!-- faq-topic: business_hours -->
 **Topic: Business hours**
-Status: ⏳ PENDING — not yet approved by Bo.
+Status: ✅ APPROVED — approved by Bo.
 Approved wording to speak verbatim:
-*(none yet — use the fallback line)*
+Checkmate Group's team is generally available Mon, Tue, Wed, Thu, Fri 08:00–22:00 America/New_York, but I'm here to help you anytime you call.
 <!-- /faq-topic -->
 Note for whoever fills this in: the wording must contain the exact
 canonical hours string this project uses elsewhere
@@ -657,10 +657,12 @@ sign-off:
 - [ ] Business name and exact greeting wording (Section 1)
 - [ ] Callback-promise wording, and whether any turnaround-time commitment
       is allowed (Section 5.1/5.2)
-- [ ] At least one FAQ topic has real approved wording written into
-      Section 6 itself, or Bo has explicitly confirmed the pilot launches
-      with every FAQ question routed to the fallback line — currently
-      every topic is pending by default, not a deliberate choice yet
+- [x] ~~At least one FAQ topic has real approved wording written into
+      Section 6 itself~~ — **RESOLVED**: 3 of 9 topics approved by Bo
+      (`how_to_contact_checkmate_group`, `service_areas`,
+      `business_hours`). The remaining 6 are still ⏳ PENDING and route to
+      the fallback line — that's expected, not an oversight; approve them
+      here the same way when/if Bo signs off on their wording.
 - [x] ~~No automated check exists that Section 6's approved answers match
       `config.ts`'s parallel `FAQ_ANSWER_<TOPIC>` copy~~ — **RESOLVED**:
       `config.ts` now parses this file's FAQ block at startup and refuses

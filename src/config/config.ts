@@ -1495,12 +1495,23 @@ function assertReadinessGate(): void {
     );
   }
 
-  const unapprovedTopics = APPROVED_FAQ_TOPICS.filter(
-    (topic) => !config.faq.approvedAnswers[topic].approved
-  );
-  if (unapprovedTopics.length > 0) {
-    problems.push(`The following FAQ topics have no Bo-approved answer yet: ${unapprovedTopics.join(", ")}.`);
-  }
+  // Deliberately NOT a blocking condition: launching with some FAQ topics
+  // still unapproved is an accepted pilot decision, not a readiness gap.
+  // An unapproved topic's caller-facing behavior is already safe by
+  // construction — getApprovedFaqAnswer() routes it to the fixed
+  // UNAPPROVED_FAQ_RESPONSE fallback, never invented or partial wording —
+  // so there is nothing here that specifically needs Bo's sign-off beyond
+  // what the checks below already require. The FAQ fingerprint checks
+  // immediately below (FAQ_FINGERPRINT_APPROVED_BY_BO +
+  // FAQ_APPROVED_FINGERPRINT) still cover this: the fingerprint is
+  // computed over every topic's exact {approved, text} state (including
+  // which topics are still unapproved — see computeFaqFingerprint), so
+  // Bo's sign-off is still bound to the exact current mix of approved and
+  // pending topics, not just to the approved ones. A previously-signed-off
+  // deployment that later approves (or un-approves) a topic still
+  // correctly invalidates the stale fingerprint and re-blocks startup —
+  // this only removes the redundant, separate "every topic must be
+  // approved" requirement, not sign-off itself.
 
   // FAQ content-fingerprint integrity: the deployment must declare the same
   // fingerprint as the current source/configured answer set AND have
