@@ -479,16 +479,30 @@ and discarded); it's not subscribing to `post_call_audio` at all in
 ElevenLabs' agent configuration until this restriction is actually
 lifted.
 
-`call_initiation_failure`, by contrast, IS recorded — its field list is
-concrete enough to trust (`agent_id`/`conversation_id`/`failure_reason`),
-and it carries no audio/transcript/caller PII, only an operational
-diagnostic. Dropping it too would mean failed call attempts — a missed
-buyer or seller — vanish from operational records entirely, a real
-business cost this project doesn't need to accept just because
-`post_call_audio` isn't ready. Only an explicit allowlist of those three
-named fields is stored, never a guess at this event's undocumented
-"Twilio/SIP metadata." See `PILOT_CONFIG.md`'s "Webhook ingestion"
-section for the current, per-event-type behavior.
+`call_initiation_failure`, by contrast, IS recorded — it carries no
+audio/transcript/caller PII, only an operational diagnostic. Dropping it
+too would mean failed call attempts — a missed buyer or seller — vanish
+from operational records entirely, a real business cost this project
+doesn't need to accept just because `post_call_audio` isn't ready. Only
+an explicit allowlist of `agent_id`/`conversation_id`/`failure_reason` is
+stored, never a guess at this event's undocumented "Twilio/SIP metadata."
+
+Its field NAMES are trusted, but — same underlying issue as
+`post_call_audio` — its bullet above never actually confirms these three
+fields live under `data` the way `post_call_transcription`'s explicitly
+do; that gap was initially missed when this event was first given its own
+recording path. Rather than repeat the mistake that got `post_call_audio`
+removed, `src/routes/webhooks.ts`'s payload parser checks `data.<field>`
+first (the likely, and post_call_transcription-confirmed, location) and
+falls back to the payload's top level for every field this route reads —
+so a real delivery is recognized whichever of the two candidate envelopes
+ElevenLabs actually uses, not rejected (or silently parsed with nulls) on
+an unconfirmed guess. Separately, `failure_reason` is now required, not
+merely recorded when present: it's the entire operational point of this
+event, and a row recorded with it `null` would be marked `processed`
+permanently, capturing nothing useful while looking like a successfully
+diagnosed failure. See `PILOT_CONFIG.md`'s "Webhook ingestion" section for
+the current, per-event-type behavior.
 
 **Authentication — solid, unchanged, and now load-bearing for everything,
 not just a secondary check.** HMAC-SHA256 via an `ElevenLabs-Signature`

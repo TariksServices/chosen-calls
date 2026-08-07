@@ -654,6 +654,20 @@ real ElevenLabs agent should simply not subscribe to the `post_call_audio`
 webhook event at all until this restriction is lifted. See the pre-launch
 checklist in `agent/checkmate-group/system-prompt.md`'s Section 10.
 
+**Why this route still returns `200` for `post_call_audio` instead of a
+retry-triggering error, and why the checklist item above isn't
+automatically enforced**: neither is an oversight. A non-2xx response
+would only cost ElevenLabs wasted redelivery attempts against something
+this route can never process no matter how many times it's retried — it's
+not a transient failure, so retrying cannot help, and the actual fix
+(disabling the subscription) is a human, dashboard-side action, not
+something this response code could compel. Verifying at startup that the
+subscription is actually disabled would require a live call to
+ElevenLabs' API — a real integration this project doesn't have yet (no
+agent is connected at all), and per CLAUDE.md's rule on build-vs-buy/
+architecture decisions, not something to add silently once one exists
+either.
+
 **What it will take to lift this restriction**: connect a real ElevenLabs
 agent, capture one real `post_call_audio` webhook delivery, and confirm
 where `full_audio` actually lives in it. Only then does it make sense to
@@ -697,14 +711,27 @@ Per request, in order — each step only runs if the previous one passed:
    skips this step** — it never carried either field (§5a), and is
    authenticated by signature + recognized `agent_id` alone, same as it
    always was before an earlier round briefly (and incorrectly) lumped it
-   in with `post_call_audio`'s scope reduction too. Its payload shape IS
-   concrete enough to trust — `agent_id`, `conversation_id`,
-   `failure_reason` — unlike `post_call_audio`'s, and it carries no
+   in with `post_call_audio`'s scope reduction too. It carries no
    audio/transcript/caller PII, only an operational diagnostic. Dropping
    it as well would mean failed call attempts — a missed buyer or seller
    — vanish from operational records entirely, a real business cost this
    project doesn't need to accept just because `post_call_audio` isn't
    ready.
+
+   **Its field NAMES are trusted, but their location wasn't fully — same
+   underlying issue `post_call_audio` had.** §5a's bullets for
+   `post_call_audio`/`call_initiation_failure` are terser than
+   `post_call_transcription`'s and never actually confirm their fields
+   live under `data` the same way; an earlier round gave
+   `call_initiation_failure` its own recording path without noticing this
+   gap applied to it too. Fixed: `parseWebhookPayload` in
+   `src/routes/webhooks.ts` now checks `data.<field>` first (the likely,
+   confirmed-for-transcription location), then falls back to the
+   payload's top level, for `agent_id`/`conversation_id`/`version_id`/
+   `environment`/`failure_reason` alike — a real delivery is recognized
+   whichever of the two candidate envelopes ElevenLabs actually uses,
+   rather than rejected (or silently parsed with nulls) on an unconfirmed
+   guess.
 5. **Idempotent recording** (`post_call_transcription`/`call_initiation_failure`
    only, never `post_call_audio`): `record_webhook_event()` RPC —
    originally `supabase/migrations/20260805193000_record_webhook_event.sql`,
@@ -726,6 +753,14 @@ Per request, in order — each step only runs if the previous one passed:
    `post_call_audio` saga, this project does not store a field it hasn't
    actually seen the shape of, so that metadata is intentionally dropped,
    not guessed at.
+
+   **`failure_reason` is required, not merely recorded-if-present.** It's
+   the entire operational point of this event type — a row recorded with
+   it `null` would be marked `processed` permanently (nothing reclaims an
+   already-`processed` row) while capturing nothing useful and looking
+   exactly like a successfully diagnosed failure. Missing it (checked
+   under both candidate envelope locations) is rejected with `400`, the
+   same way a missing `agent_id`/`conversation_id` already is.
 6. **Log, mark the event `processed`, and return 200**
    (`post_call_transcription`/`call_initiation_failure` only) — the log
    line records the resolved `business_id`, event type, `conversation_id`,
@@ -742,16 +777,24 @@ Per request, in order — each step only runs if the previous one passed:
    event transitions to `processed` with `processed_at` set and both
    claim columns `null`, and a redelivery of the same `conversation_id`
    afterward is correctly reported as a duplicate rather than
-   reprocessed. Live-verified (`call_initiation_failure`, new this
-   round): a signed test event resolves the business, is recorded with
-   only the three allowlisted fields present in `raw_payload` (confirmed
-   by direct query — no stray fields, no `data.` keys beyond the three),
-   transitions to `processed`, and a redelivery is correctly reported as
-   a duplicate; a `post_call_audio` event sent alongside both, in the
-   same test run, produced zero `webhook_events` rows and the documented
+   reprocessed. Live-verified (`call_initiation_failure`): a signed test
+   event resolves the business, is recorded with only the three
+   allowlisted fields present in `raw_payload` (confirmed by direct query
+   — no stray fields, no `data.` keys beyond the three), transitions to
+   `processed`, and a redelivery is correctly reported as a duplicate; a
+   `post_call_audio` event sent alongside both, in the same test run,
+   produced zero `webhook_events` rows and the documented
    `{received:true, processed:false}` response, confirming the
    scope-reduction boundary between the two non-transcription event types
-   actually holds.
+   actually holds. Live-verified (envelope fallback and required
+   `failure_reason`, this round): a `call_initiation_failure` payload with
+   `agent_id`/`conversation_id`/`failure_reason` at the TOP level (no
+   `data` wrapper at all) was correctly recognized and recorded,
+   normalized into the same allowlisted shape; the same payload with
+   `failure_reason` omitted was rejected `400` with zero rows written; the
+   original nested-under-`data` shape, `post_call_transcription`, and
+   `post_call_audio` were all re-verified unaffected in the same test
+   run.
 
 **Deliberately stops at logging for now.** No `calls`/`leads`/
 `notifications` writes yet — this phase's explicit scope was signature
