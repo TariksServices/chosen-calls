@@ -53,16 +53,15 @@ export type DeliveryStatus = "pending" | "sent" | "failed";
 
 export type WebhookEventType =
   "post_call_transcription" | "post_call_audio" | "call_initiation_failure";
-// `awaiting_correlation` and `rejected` (20260805196000) apply only to
-// post_call_audio — it can't be authenticated against
-// approved_agent_version_id/approved_agent_environment the way
-// post_call_transcription can (ARCHITECTURE.md §5a never documents either
-// field on its payload), so it's quarantined until correlated by
-// conversation_id with an already-`processed` post_call_transcription row,
-// and ages out to `rejected` if none arrives. See that migration's
-// comment for why call_initiation_failure deliberately does not use this.
-export type WebhookProcessingStatus =
-  "received" | "processed" | "failed" | "awaiting_correlation" | "rejected";
+// Only post_call_transcription is ever recorded via record_webhook_event
+// — see src/routes/webhooks.ts's header comment for the deliberate scope
+// reduction (post_call_audio/call_initiation_failure are acknowledged but
+// not written to webhook_events at all, pending a real captured
+// ElevenLabs payload). A short-lived `awaiting_correlation`/`rejected`
+// quarantine mechanism for post_call_audio existed briefly
+// (20260805196000–20260805197500) and was removed by 20260805198000 once
+// it turned out to be built against an unconfirmed payload shape.
+export type WebhookProcessingStatus = "received" | "processed" | "failed";
 
 // Matches the migration's businesses_operating_days_valid CHECK constraint.
 export type OperatingDay = "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
@@ -173,14 +172,6 @@ export type WebhookEventsRow = {
   processing_status: WebhookProcessingStatus;
   processing_claimed_at: string | null;
   processing_claimed_by: string | null;
-  // post_call_audio only (20260805197000) — the audio-bearing fragment of
-  // the payload, held here (not raw_payload) while `received`/
-  // `awaiting_correlation`, so a row that never correlates never has its
-  // actual audio content in the "real"/permanent record. Always null for
-  // every other event type, and null again once a row reaches
-  // `processed` (merged into raw_payload) or `rejected`
-  // (deleted — see webhook_events_quarantined_audio_lifecycle).
-  quarantined_audio_payload: unknown;
 };
 // business_id required — see the comment on CallsInsert above.
 export type WebhookEventsInsert = Omit<
@@ -190,7 +181,6 @@ export type WebhookEventsInsert = Omit<
   | "processing_status"
   | "processing_claimed_at"
   | "processing_claimed_by"
-  | "quarantined_audio_payload"
 > &
   Partial<
     Pick<
@@ -200,7 +190,6 @@ export type WebhookEventsInsert = Omit<
       | "processing_status"
       | "processing_claimed_at"
       | "processing_claimed_by"
-      | "quarantined_audio_payload"
     >
   >;
 export type WebhookEventsUpdate = Partial<WebhookEventsInsert>;
@@ -448,18 +437,19 @@ export type RenewPendingRecordingDeletionClaimsArgs = {
 
 // Args/Returns for record_webhook_event (replaced by 20260805194000, then
 // 20260805197000/197500) — atomic insert-or-reclaim on webhook_events'
-// unique constraint, called from src/routes/webhooks.ts. An empty array
-// back means "already processed, this is a duplicate delivery" — see that
-// migration's comment. p_quarantined_audio_payload (20260805197000) is
-// supplied only for post_call_audio — the audio-bearing fragment of the
-// payload, held separately from p_raw_payload until it's either
-// correlated (merged in) or the row is rejected (deleted); every other
-// event type omits it (defaults to null at the database level). NOTE:
-// 20260805197000 initially tried to add this as a new optional parameter
-// via CREATE OR REPLACE FUNCTION, which does NOT replace a function whose
-// parameter list differs — it silently created a second overload instead
-// of replacing the original. 20260805197500 drops that stale 6-argument
-// overload; only the 7-argument signature below is live.
+// unique constraint, called from src/routes/webhooks.ts — only for
+// post_call_transcription (see that file's header comment on the
+// deliberate scope reduction; post_call_audio/call_initiation_failure are
+// never recorded at all). An empty array back means "already processed,
+// this is a duplicate delivery" — see that migration's comment.
+//
+// A quarantine/correlation mechanism briefly existed here
+// (p_quarantined_audio_payload, 20260805197000) to let post_call_audio
+// through this same RPC without exposing its audio content until
+// correlated — removed by 20260805198000 once it turned out to be built
+// against an unconfirmed ElevenLabs payload shape (see
+// src/routes/webhooks.ts's header comment). This is back to the plain
+// 6-argument signature record_webhook_event had before that detour.
 export type RecordWebhookEventArgs = {
   p_business_id: string;
   p_event_type: string;
@@ -467,48 +457,6 @@ export type RecordWebhookEventArgs = {
   p_raw_payload: object;
   p_claimant: string;
   p_received_lease_seconds?: number;
-  p_quarantined_audio_payload?: object | null;
-};
-
-// Args/Returns for correlate_or_quarantine_post_call_audio (20260805196000,
-// updated by 20260805197000) — called once, immediately after
-// record_webhook_event, ONLY for post_call_audio. An empty array back
-// means this request's claim was already lost to a reclaim; the caller
-// must treat that as a failure, the same as a failed mark-processed
-// update elsewhere in this file's usage. On a match, the returned row's
-// raw_payload now has the quarantined audio merged back in and
-// quarantined_audio_payload cleared (20260805197000) — the row's audio
-// only ever exists in the "real" column once genuinely authenticated.
-export type CorrelateOrQuarantinePostCallAudioArgs = {
-  p_webhook_event_id: string;
-  p_claimant: string;
-};
-
-// Args/Returns for retry_correlate_post_call_audio (20260805197000) —
-// replaces promote_correlated_post_call_audio (20260805196000), which
-// blindly promoted any awaiting_correlation audio row for a conversation
-// without checking for an approved transcription itself, trusting the
-// caller to have already done so. This version performs that check
-// itself, making it safe to call from BOTH directions: the reciprocal
-// sweep from a just-processed (or duplicate-redelivered)
-// post_call_transcription, AND a retry attempt from a redelivered
-// post_call_audio event still sitting `awaiting_correlation` — closing
-// the dead end where a transient correlation failure was otherwise
-// unrecoverable until the audio aged out (src/routes/webhooks.ts calls
-// this from both event types' duplicate-delivery branches now, not just
-// the fresh-arrival path). An empty array back just means no matching
-// awaiting_correlation audio event exists (yet, or ever) — not an error.
-export type RetryCorrelatePostCallAudioArgs = {
-  p_business_id: string;
-  p_conversation_id: string;
-};
-
-// Args/Returns for reject_stale_awaiting_correlation_webhook_events
-// (20260805196000) — called from scripts/reject-stale-webhook-audio.ts,
-// not from src/routes/webhooks.ts (see that script's header comment on
-// why this isn't scheduled/invoked automatically yet).
-export type RejectStaleAwaitingCorrelationWebhookEventsArgs = {
-  p_max_age_seconds?: number;
 };
 
 // Matches the shape @supabase/supabase-js expects from `supabase gen types
@@ -583,18 +531,6 @@ export interface Database {
       };
       record_webhook_event: {
         Args: RecordWebhookEventArgs;
-        Returns: WebhookEventsRow[];
-      };
-      correlate_or_quarantine_post_call_audio: {
-        Args: CorrelateOrQuarantinePostCallAudioArgs;
-        Returns: WebhookEventsRow[];
-      };
-      retry_correlate_post_call_audio: {
-        Args: RetryCorrelatePostCallAudioArgs;
-        Returns: WebhookEventsRow[];
-      };
-      reject_stale_awaiting_correlation_webhook_events: {
-        Args: RejectStaleAwaitingCorrelationWebhookEventsArgs;
         Returns: WebhookEventsRow[];
       };
     };
