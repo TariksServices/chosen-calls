@@ -39,6 +39,27 @@ alter table public.webhook_events
 alter table public.webhook_events
   drop column quarantined_audio_payload;
 
+-- Any row still sitting `awaiting_correlation`/`rejected` at this point
+-- must be resolved before the narrower CHECK constraint below can
+-- validate against existing data — otherwise the ADD CONSTRAINT
+-- statement fails outright and aborts this entire migration (a migration
+-- file runs as one transaction; a *later*-timestamped migration cannot
+-- rescue a statement that already aborted this one, so this cannot be
+-- deferred to a follow-up the way 20260805197500 fixed 20260805197000's
+-- stray function overload). This project's own live database briefly had
+-- rows in both these statuses during this session's testing, cleaned up
+-- manually before this migration was first applied — meaning this is not
+-- a theoretical hazard, just one this particular database happened to
+-- dodge by hand. Since post_call_audio is no longer recorded at all
+-- under this design, there is no meaningful status to convert such rows
+-- to; delete them. (Edited into this already-applied migration file
+-- rather than deferred to a new one, as a deliberate, narrow exception to
+-- this project's usual "don't edit applied migrations" practice: doing
+-- so has zero effect on this database, which already has zero such rows
+-- and will not re-run this file, but is necessary for the file itself to
+-- be correct if ever replayed against a database that does have them.)
+delete from public.webhook_events where processing_status in ('awaiting_correlation', 'rejected');
+
 -- `awaiting_correlation`/`rejected` (20260805196000) existed only to
 -- support the now-removed quarantine mechanism — nothing sets either
 -- value anymore. Shrunk back to the three statuses this simplified

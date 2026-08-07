@@ -718,3 +718,13 @@ sign-off:
 - [ ] A real test call placed against the configured agent, transcript and
       extracted Data Collection fields checked by a human against Section
       4's question paths, before any real caller reaches this number
+- [ ] **`post_call_audio` webhook subscription disabled in ElevenLabs'
+      agent configuration** — `src/routes/webhooks.ts` deliberately never
+      records or processes this event type (its payload shape has never
+      been confirmed against a real delivery; see ARCHITECTURE.md §5a and
+      PILOT_CONFIG.md's "Webhook ingestion" section). Left subscribed, a
+      real audio delivery would either be silently discarded after a `200`
+      acknowledgment, or — since this app never configures Fastify's
+      `bodyLimit` (default 1MB) — could hit a `413` before even reaching
+      that acknowledgment. Neither is useful with nothing on this end able
+      to use the content yet; disabling the subscription avoids both.

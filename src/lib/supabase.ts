@@ -53,14 +53,18 @@ export type DeliveryStatus = "pending" | "sent" | "failed";
 
 export type WebhookEventType =
   "post_call_transcription" | "post_call_audio" | "call_initiation_failure";
-// Only post_call_transcription is ever recorded via record_webhook_event
-// — see src/routes/webhooks.ts's header comment for the deliberate scope
-// reduction (post_call_audio/call_initiation_failure are acknowledged but
-// not written to webhook_events at all, pending a real captured
-// ElevenLabs payload). A short-lived `awaiting_correlation`/`rejected`
-// quarantine mechanism for post_call_audio existed briefly
-// (20260805196000–20260805197500) and was removed by 20260805198000 once
-// it turned out to be built against an unconfirmed payload shape.
+// post_call_transcription and call_initiation_failure are both recorded
+// via record_webhook_event — the former with its full raw payload after
+// passing the version/environment approval check, the latter with only
+// an explicit field allowlist (agent_id/conversation_id/failure_reason),
+// no approval check (it never carried those fields). post_call_audio is
+// never recorded at all — see src/routes/webhooks.ts's header comment
+// for the deliberate scope reduction (its payload shape has never been
+// confirmed against a real ElevenLabs delivery). A short-lived
+// `awaiting_correlation`/`rejected` quarantine mechanism for
+// post_call_audio existed briefly (20260805196000–20260805197500) and
+// was removed by 20260805198000 once it turned out to be built against
+// that same unconfirmed payload shape.
 export type WebhookProcessingStatus = "received" | "processed" | "failed";
 
 // Matches the migration's businesses_operating_days_valid CHECK constraint.

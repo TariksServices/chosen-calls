@@ -447,19 +447,18 @@ source of every structured fact this architecture uses.**
 **`call_initiation_failure`** — `agent_id`, `conversation_id`,
 `failure_reason`, Twilio/SIP metadata.
 
-**Implementation status, as a deliberate scope reduction, not a gap to
-silently work around:** only `post_call_transcription` is actually
-recorded/processed by `src/routes/webhooks.ts` today.
-`post_call_audio`/`call_initiation_failure` are acknowledged (signature
-verified, business resolved, logged, `200` returned) and otherwise
-dropped — nothing is written to `webhook_events` for them. Neither field
-list above has ever been confirmed against a real ElevenLabs delivery —
-in particular, this document doesn't show `post_call_audio`'s bullet
-nested under a `data.` wrapper the way `post_call_transcription`'s is,
-which is genuinely ambiguous: does `full_audio` live at `data.full_audio`
-(consistent with every other field ElevenLabs sends) or at the payload's
-top level? An earlier attempt (`supabase/migrations/20260805196000`
-through `20260805197500`, removed by `20260805198000`) built a real
+**Implementation status, as a deliberate scope reduction for
+`post_call_audio` specifically, not a gap to silently work around:**
+`post_call_audio` is acknowledged (signature verified, business
+resolved, logged, `200` returned) and otherwise dropped — nothing is
+written to `webhook_events` for it. Its field list above has never been
+confirmed against a real ElevenLabs delivery — in particular, this
+document doesn't show `post_call_audio`'s bullet nested under a `data.`
+wrapper the way `post_call_transcription`'s is, which is genuinely
+ambiguous: does `full_audio` live at `data.full_audio` (consistent with
+every other field ElevenLabs sends) or at the payload's top level? An
+earlier attempt (`supabase/migrations/20260805196000` through
+`20260805197500`, removed by `20260805198000`) built a real
 authentication/quarantine mechanism for `post_call_audio` on top of a
 guess at this answer, and every round of hardening on it was legitimate
 progress on its own premise — but the premise itself was never
@@ -468,8 +467,28 @@ yet (see CLAUDE.md: the voice-platform choice is decided, the actual
 agent/webhook connection is not). Removed rather than left half-built on
 an unconfirmed shape. Lifting this restriction needs one real captured
 `post_call_audio` payload to settle the field path, not further
-speculative engineering. See `PILOT_CONFIG.md`'s "Webhook ingestion"
-section for the current, simplified behavior.
+speculative engineering.
+
+Also worth setting expectations on: this backend never configures
+Fastify's `bodyLimit` (default 1MB), so a real base64-encoded MP3
+delivery could plausibly exceed it, producing a `413` during body
+parsing — before signature verification or the deliberate `200`
+acknowledgment above ever runs. The fix isn't raising the limit (that
+would only let a large, still-unhandled body through so it can be parsed
+and discarded); it's not subscribing to `post_call_audio` at all in
+ElevenLabs' agent configuration until this restriction is actually
+lifted.
+
+`call_initiation_failure`, by contrast, IS recorded — its field list is
+concrete enough to trust (`agent_id`/`conversation_id`/`failure_reason`),
+and it carries no audio/transcript/caller PII, only an operational
+diagnostic. Dropping it too would mean failed call attempts — a missed
+buyer or seller — vanish from operational records entirely, a real
+business cost this project doesn't need to accept just because
+`post_call_audio` isn't ready. Only an explicit allowlist of those three
+named fields is stored, never a guess at this event's undocumented
+"Twilio/SIP metadata." See `PILOT_CONFIG.md`'s "Webhook ingestion"
+section for the current, per-event-type behavior.
 
 **Authentication — solid, unchanged, and now load-bearing for everything,
 not just a secondary check.** HMAC-SHA256 via an `ElevenLabs-Signature`
