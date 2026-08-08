@@ -496,21 +496,26 @@ function isApprovedFaqTopic(value: string): value is FaqTopic {
 // deployment config. This exact wording is what every unapproved or unknown
 // question must route to.
 //
-// Conditioned on "if you can share a callback number" rather than
-// unconditionally promising a follow-up: this line is spoken regardless of
-// caller type (including wrong_number/spam, where Section 5.3 of the agent
-// prompt forbids any callback promise) and regardless of whether a usable
-// phone number has actually been collected yet — an unconditional promise
-// here would violate both Section 5.1/5.2's own conditional-callback rule
-// and the no_unpromised_callback Success Evaluation criterion, every time
-// this fallback fires (which is often: every out-of-scope question, every
-// still-pending FAQ topic, and every Section 7 refusal all route here).
+// Deliberately does not offer to take contact information or promise a
+// follow-up, even conditionally: this line fires regardless of caller type
+// (including wrong_number/spam, where the agent prompt's Section 4.5/4.6
+// and 5.3 forbid collecting information or promising a callback at all)
+// and regardless of whether the caller already declined to share contact
+// information (Section 4.7, which forbids asking again). A prior version
+// conditioned the promise on "if you can share a callback number," but
+// that still actively solicited a callback number unconditionally by
+// caller type — merely conditioning the PROMISE didn't address the
+// SOLICITATION, which is exactly what those sections forbid regardless of
+// whether a promise follows it. The agent prompt's Section 4 question
+// paths already collect contact info where that's appropriate, and
+// Section 5 already promises a callback only once a usable number is
+// actually obtained — this fallback doesn't need to duplicate either job,
+// and every prior attempt to have it do so recreated the same conflict.
 // Kept in sync by hand with agent/checkmate-group/system-prompt.md's
 // Section 6 blockquote, which must read identically — no automated check
 // enforces that agreement (unlike the per-topic FAQ answers, which do have
 // one); this is a known, currently-manual sync point.
-const UNAPPROVED_FAQ_RESPONSE =
-  "I don't want to give you inaccurate information. If you can share a callback number, I can take your details and have a member of the team follow up.";
+const UNAPPROVED_FAQ_RESPONSE = "I don't want to give you inaccurate information about that.";
 
 // An FAQ answer is either explicitly approved with non-blank text, or it is
 // unavailable (`approved: false`, `text: null`). There is no third state
