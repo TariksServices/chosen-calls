@@ -1,18 +1,26 @@
 /**
- * Orchestrates writing a post_call_transcription webhook's structured
- * results to Supabase: extracts/validates via src/lib/postCallExtraction.ts
- * (pure, unit-tested), then calls the record_post_call_result RPC
- * (20260808120000_record_post_call_result.sql) to atomically write
- * calls/callers/leads/notifications.
+ * Orchestrates writing webhook results to Supabase, via the
+ * record_post_call_result RPC (20260808140000 and predecessors) which
+ * atomically writes calls/callers/leads/notifications:
+ *   - processPostCallTranscription: extracts/validates a
+ *     post_call_transcription payload via src/lib/postCallExtraction.ts
+ *     (pure, unit-tested) and records the full structured result.
+ *   - processCallInitiationFailure: records a minimal calls row
+ *     (call_outcome "error") plus notifications for a
+ *     call_initiation_failure event, so a failed call attempt is visible
+ *     to the business — not only in webhook_events, which authenticated
+ *     business users deliberately cannot read.
  *
  * Called from src/routes/webhooks.ts's route handler, via dynamic
  * require(), the same deferred-load pattern that file already uses for
  * src/lib/supabase.ts and src/lib/elevenlabsWebhookAuth.ts — this module
- * imports src/config/config.ts (for notifyOnCategories/urgentCategories/
- * buyerQualification/sellerQualification), which validates the entire
- * deployment environment eagerly at import time. A static top-level import
- * here would crash the whole process before main() gets a chance to run,
- * not just fail this one route.
+ * imports src/config/config.ts (it reads config.notifications
+ * .notifyOnCategories and .urgentCategories for the notification decision,
+ * and config.buyerQualification/.sellerQualification for lead
+ * qualification), which validates the entire deployment environment
+ * eagerly at import time. A static top-level import here would crash the
+ * whole process before main() gets a chance to run, not just fail this
+ * one route.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -38,6 +46,7 @@ import {
   isSellerQualified,
   resolveLeadUrgency,
   reconcileBuyerSellerField,
+  shouldNotifyForCall,
   type CallerCategory,
 } from "./postCallExtraction";
 
@@ -58,6 +67,11 @@ type LeadFieldsForRpc = Omit<LeadsInsert, "business_id" | "call_id" | "lead_id" 
 
 export type ResolvedBusinessForPostCall = {
   business_id: string;
+  // The business's own current line (businesses.phone_number) — needed by
+  // processCallInitiationFailure, whose payload carries no phone metadata
+  // at all, to satisfy calls.called_phone (NOT NULL, validated against
+  // business_phone_number_history). Nullable in the schema.
+  phone_number: string | null;
   store_transcripts: boolean;
   store_recordings: boolean;
   store_summaries: boolean;
@@ -172,12 +186,13 @@ export async function processPostCallTranscription(
       isQualifiedSeller: isQualifiedSellerResult,
       transcriptSummary,
       sharedSummary: shared.summary,
+      expressedUrgency: existingClient.expressedUrgency,
     }
   );
   if (!callbackReasonWasValid) {
     log.warn(
       { businessId: business.business_id, conversationId },
-      "post_call_transcription: callback_reason missing, not in the fixed allowlist, inconsistent with caller_category, contradicted by the calculated qualification result, or unsupported by independent transcript evidence — failing safe to 'unclear'"
+      "post_call_transcription: callback_reason missing, not in the fixed allowlist, inconsistent with caller_category, contradicted by the calculated qualification result, unsupported by independent transcript evidence, or an existing_client_urgent label with no explicit urgency/deadline language in the caller's own captured words — failing safe to 'unclear'"
     );
   }
 
@@ -239,10 +254,15 @@ export async function processPostCallTranscription(
   // caller who declined to give a number, or whose extraction genuinely has
   // none, must not be silently "reachable" via a number they never gave.
   const usablePhoneNumber = category === "wrong_number" || category === "spam" ? null : llmExtractedPhone;
+  // A validated email is a real contact method too — a vendor or unclear
+  // caller who declined a number but gave an email must still get a
+  // caller/lead record, not be silently dropped from structured records
+  // entirely. Same wrong_number/spam gate as the phone above.
+  const usableEmail = category === "wrong_number" || category === "spam" ? null : shared.email;
 
   const misclassified = detectPossibleMisclassification(category, dataCollectionResults, transcriptSummary);
 
-  const callOutcome = resolveCallOutcome(category, usablePhoneNumber !== null);
+  const callOutcome = resolveCallOutcome(category, usablePhoneNumber !== null || usableEmail !== null);
   // review_status covers two distinct safety nets that both land on the
   // same column: the spam/wrong_number misclassification check
   // (ARCHITECTURE.md's "Requirements carried into implementation" item 3)
@@ -292,8 +312,14 @@ export async function processPostCallTranscription(
     );
   }
 
+  // Built whenever ANY usable contact method exists — phone, or (as of
+  // 20260808130000, which made callers.phone nullable) a validated email
+  // alone. record_post_call_result upserts phone-keyed profiles on
+  // (business_id, phone) and email-only profiles on (business_id, email),
+  // and links the resulting caller_id onto the calls row it inserts in
+  // the same transaction.
   const callerInsert: CallerFieldsForRpc | null =
-    usablePhoneNumber !== null
+    usablePhoneNumber !== null || usableEmail !== null
       ? {
           phone: usablePhoneNumber,
           name:
@@ -304,7 +330,7 @@ export async function processPostCallTranscription(
                 : category === "existing_client" || category === "vendor"
                   ? shared.name
                   : (shared.name ?? crossCategoryName.value),
-          email: shared.email,
+          email: usableEmail,
           preferred_contact_time: null,
           existing_or_new: category === "existing_client" ? "existing" : null,
         }
@@ -336,21 +362,24 @@ export async function processPostCallTranscription(
               ? "not already listed"
               : null
           : null,
-      urgency: resolveLeadUrgency(category, callbackReason, qualified),
+      urgency: resolveLeadUrgency(category, callbackReason, qualified, existingClient.expressedUrgency),
       callback_reason: callbackReason,
       follow_up_action: buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared),
     };
   }
 
-  const shouldNotifyByCategory = (config.notifications.notifyOnCategories as readonly string[]).includes(
-    category
-  );
-  // Misclassification forces a notification even for spam/wrong_number,
-  // which are excluded from notifyOnCategories by default — "some
-  // secondary safety net... not silent unrecoverable suppression," per
-  // this task's own requirement, not something a normal category-based
-  // suppression rule should be allowed to hide.
-  const shouldNotify = shouldNotifyByCategory || misclassified;
+  // Three independent sufficient reasons to notify — category match,
+  // misclassification safety net, or an urgent (evidence-backed)
+  // callback_reason that NOTIFY_ON_CATEGORIES must not be able to
+  // suppress — see shouldNotifyForCall's comment for the reasoning
+  // behind each.
+  const shouldNotify = shouldNotifyForCall({
+    notifyOnCategories: config.notifications.notifyOnCategories,
+    urgentCategories: config.notifications.urgentCategories,
+    category,
+    callbackReason,
+    misclassified,
+  });
   const notifications: { type: NotificationType; recipient: string }[] = shouldNotify
     ? business.notification_channels.map((channel) => ({
         type: channel,
@@ -364,6 +393,109 @@ export async function processPostCallTranscription(
     p_call: callInsert,
     p_caller: callerInsert,
     p_lead: leadInsert,
+    p_notifications: notifications,
+  });
+
+  if (error) {
+    return { ok: false, reason: error.message };
+  }
+  const row = data?.[0];
+  if (!row) {
+    return { ok: false, reason: "record_post_call_result returned no row" };
+  }
+
+  return { ok: true, callId: row.call_id, alreadyExisted: row.already_existed };
+}
+
+export type ProcessCallInitiationFailureParams = {
+  supabase: SupabaseClient<Database>;
+  business: ResolvedBusinessForPostCall;
+  conversationId: string;
+  // Guaranteed non-empty by webhooks.ts, which rejects (400) a
+  // call_initiation_failure with no failure_reason before recording it.
+  failureReason: string;
+  log: MinimalLogger;
+};
+
+// A call_initiation_failure previously left no trace outside
+// webhook_events — a table authenticated business users deliberately
+// cannot read (auth_rls_policies) — so a failed attempt from a real buyer
+// or seller was permanently invisible to the business. This gives it a
+// real footprint: a calls row (call_outcome "error") the business CAN
+// see, plus notification rows queued the same way as for any qualified/
+// urgent lead, so the not-yet-built delivery worker will surface it.
+//
+// The event's allowlisted payload carries only agent_id/conversation_id/
+// failure_reason (see webhooks.ts's buildCallInitiationFailureAllowlist)
+// — no caller number, no timestamps. So: caller_category "unclear" (the
+// honest value — the caller was never classified because the call never
+// started), caller_phone null, start_time = processing time (the closest
+// available approximation of when the failure happened; failures deliver
+// immediately, and calls_called_phone_check validates called_phone
+// against the assignment history at this timestamp, for which "now" is
+// correct), and called_phone from the business's own configured line —
+// the one thing about a failed inbound call that IS known.
+export async function processCallInitiationFailure(
+  params: ProcessCallInitiationFailureParams
+): Promise<ProcessPostCallTranscriptionResult> {
+  const { supabase, business, conversationId, failureReason, log } = params;
+
+  if (business.phone_number === null) {
+    // calls.called_phone is NOT NULL and history-validated — with no
+    // number on the business row there is nothing valid to record. Fail
+    // (marking the webhook event 'failed', keeping it retryable) rather
+    // than fabricate one.
+    return {
+      ok: false,
+      reason: "business has no phone_number configured — cannot record a calls row for this failure",
+    };
+  }
+
+  const callInsert: CallFieldsForRpc = {
+    elevenlabs_call_sid: null,
+    recording_url: null,
+    start_time: new Date().toISOString(),
+    end_time: null,
+    duration_seconds: null,
+    caller_phone: null,
+    called_phone: business.phone_number,
+    caller_category: "unclear",
+    confidence: null,
+    call_outcome: "error",
+    review_status: "unreviewed",
+    transcript: null,
+    // The failure reason is this "call"'s entire story — recorded as its
+    // summary so it's visible where the business already looks, but still
+    // gated by store_summaries: calls_storage_preference_check would
+    // reject a non-null summary otherwise, and the full reason always
+    // remains in webhook_events.raw_payload for operators either way.
+    summary: business.store_summaries ? `Call initiation failed: ${failureReason}` : null,
+  };
+
+  // Deliberately unconditional — not gated by NOTIFY_ON_CATEGORIES. A
+  // failed call attempt is an operational error, not a classified caller
+  // type; "unclear" is only this row's category because the caller was
+  // never classified, and a business that excluded unclear from its
+  // notify list has made a decision about ambiguous callers, not about
+  // being told its phone line is failing.
+  const notifications: { type: NotificationType; recipient: string }[] = business.notification_channels.map(
+    (channel) => ({
+      type: channel,
+      recipient: channel === "sms" ? business.notification_recipient_phone : business.notification_recipient_email,
+    })
+  );
+
+  log.warn(
+    { businessId: business.business_id, conversationId },
+    "call_initiation_failure: recording an error calls row and queueing notifications"
+  );
+
+  const { data, error } = await supabase.rpc("record_post_call_result", {
+    p_business_id: business.business_id,
+    p_conversation_id: conversationId,
+    p_call: callInsert,
+    p_caller: null,
+    p_lead: null,
     p_notifications: notifications,
   });
 

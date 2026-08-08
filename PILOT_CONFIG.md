@@ -1285,24 +1285,54 @@ than silently assumed to be handled:
   callback_from_bo/bo_requested_transfer evidence check
   (`src/lib/postCallExtraction.ts`'s `detectPossibleMisclassification` and
   `isCallbackReasonConsistentWithCategory`) are keyword-based, not real
-  semantic analysis, and have inherent false-positive/false-negative
-  limits that no amount of keyword tuning fully closes.** Both check
-  `transcript_summary`/`caller_summary` text against a fixed regex of
-  real-estate/Bo-related words. A caller who genuinely wants to buy or sell
-  but whose transcript summary happens not to contain any listed keyword
-  ("I'm looking to relocate for work" with no "buy"/"house"/"property"
-  mentioned) produces a false negative — the safety net stays silent. A
-  wrong-number or spam call whose summary happens to mention an unrelated
-  keyword (e.g. someone explaining "wrong house number") produces a false
-  positive — an unnecessary review flag. The asymmetric cost (a missed real
-  lead is much worse than an extra reviewed call) is why the keyword lists
-  are deliberately broad rather than narrow, but broad keywords still can't
-  substitute for actually understanding what was said. A materially
-  stronger version of either check would need real semantic
-  analysis/classification of the transcript content — a separate LLM call
-  or equivalent — which is out of scope for this fix and not built here.
-  Accepted as a real, permanent limitation of a fast, dependency-free
-  heuristic, not a bug to keep chasing with more regex.
+  semantic analysis — a structural limitation, and further keyword tuning
+  of these two checks is explicitly stopped, not merely deprioritized.**
+  Both check `transcript_summary`/`caller_summary` text against a fixed
+  regex of real-estate/Bo-related words, and a keyword match structurally
+  cannot make either distinction these checks actually need:
+  - It cannot distinguish a summary that merely *mentions* Bo ("caller
+    asked whether Bo handles rentals") from one that provides real
+    evidence Bo specifically requested this call — both contain "Bo," and
+    only the second supports a callback_from_bo/bo_requested_transfer
+    claim.
+  - It cannot distinguish a real lead's atypical phrasing ("I'm looking to
+    relocate for work," no "buy"/"house"/"property" mentioned — a false
+    negative, safety net silent) from a vendor or wrong-number call's
+    incidental real-estate vocabulary ("wrong house number" — a false
+    positive, unnecessary review flag).
+
+  Two successive rounds of "improve the keyword check" each relocated the
+  same underlying problem rather than closing it, which is the evidence
+  that this is a limit of the mechanism, not of any particular keyword
+  list. The asymmetric cost (a missed real lead is much worse than an
+  extra reviewed call) is why the lists stay deliberately broad, and the
+  current keyword logic is left as-is. A real fix requires a genuinely
+  different mechanism — an actual second-pass semantic/LLM-based
+  verification step over the transcript content, not a better keyword
+  list — and that is out of scope for now. The existing-client urgency
+  rule (`expressedUrgencyIndicatesUrgent`, which requires explicit
+  urgency/deadline language in the caller's own captured words) is the
+  same class of fixed-keyword heuristic and inherits the same limits,
+  with the same accepted tradeoff.
+- **A `call_initiation_failure`'s calls row carries the processing time as
+  its `start_time`, not the actual failure time.** The event's allowlisted
+  payload (`src/routes/webhooks.ts`'s `buildCallInitiationFailureAllowlist`)
+  is agent_id/conversation_id/failure_reason only — ElevenLabs' documented
+  shape for this event carries no timestamp, so
+  `processCallInitiationFailure` records `now()` as the closest available
+  approximation. In the normal case the drift is seconds (failures deliver
+  immediately). The edge case worth naming: a **delayed retry** of a
+  failure event that lands after the business's phone number has been
+  reassigned would validate — and display — the failure against the number
+  assignment in effect at *processing* time, not the number that was
+  actually failing when the event originally fired
+  (`calls_called_phone_check` validates `called_phone` against the
+  assignment history at the row's `start_time`). Low severity: the same
+  idempotency key (`elevenlabs_conversation_id`) means only a first-ever
+  processing that is itself delayed across a reassignment can mislabel, and
+  the full original event remains in `webhook_events.raw_payload` either
+  way. No code fix — the payload simply doesn't carry the metadata needed
+  to do better than this.
 
 ### Accepted limitations (not config bugs — future application code or operational practice, not more validation)
 

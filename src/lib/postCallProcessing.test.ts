@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { processPostCallTranscription, type ResolvedBusinessForPostCall } from "./postCallProcessing";
+import {
+  processPostCallTranscription,
+  processCallInitiationFailure,
+  type ResolvedBusinessForPostCall,
+} from "./postCallProcessing";
 import type { Database } from "./supabase";
 
 const BUSINESS_ID = "9d98a522-ae0d-4d32-aa5a-a22b1d4154c3";
@@ -8,6 +12,7 @@ const BUSINESS_ID = "9d98a522-ae0d-4d32-aa5a-a22b1d4154c3";
 function makeBusiness(overrides: Partial<ResolvedBusinessForPostCall> = {}): ResolvedBusinessForPostCall {
   return {
     business_id: BUSINESS_ID,
+    phone_number: "+15555550100",
     store_transcripts: true,
     store_recordings: false,
     store_summaries: true,
@@ -524,5 +529,239 @@ describe("processPostCallTranscription", () => {
     const lead = args.p_lead as Record<string, unknown>;
     expect(lead.callback_reason).toBe("unclear");
     expect(lead.urgency).not.toBe("high");
+  });
+
+  it("keeps existing_client_urgent and sets high urgency when the caller's own captured words support it", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-12", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-12",
+      rawBody: makePayload({
+        caller_category: "existing_client",
+        callback_reason: "existing_client_urgent",
+        existing_client_expressed_urgency: "our closing is Friday and this is urgent",
+        caller_phone_number: "(555) 987-6543",
+        caller_name: "Dana",
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    const lead = args.p_lead as Record<string, unknown>;
+    expect(lead.callback_reason).toBe("existing_client_urgent");
+    expect(lead.urgency).toBe("high");
+  });
+
+  it("downgrades existing_client_urgent and keeps urgency low when the caller's captured words contain no urgency/deadline language", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-13", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-13",
+      // The live extraction labeled the call urgent, but what the caller
+      // actually said carries no explicit urgency or deadline language —
+      // the label alone must not elevate urgency.
+      rawBody: makePayload({
+        caller_category: "existing_client",
+        callback_reason: "existing_client_urgent",
+        existing_client_expressed_urgency: "just checking in on my file, no rush at all",
+        caller_phone_number: "(555) 987-6543",
+        caller_name: "Dana",
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    const lead = args.p_lead as Record<string, unknown>;
+    expect(lead.callback_reason).toBe("unclear");
+    expect(lead.urgency).toBe("low");
+  });
+
+  it("elevates urgency from the caller's own urgent words even when the model failed to label the call urgent", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-14", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-14",
+      // No callback_reason at all — post-call processing makes its own
+      // urgency determination from the captured text.
+      rawBody: makePayload({
+        caller_category: "existing_client",
+        existing_client_expressed_urgency: "the inspection is tomorrow and I need an answer",
+        caller_phone_number: "(555) 987-6543",
+        caller_name: "Dana",
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    const lead = args.p_lead as Record<string, unknown>;
+    expect(lead.callback_reason).toBe("unclear");
+    expect(lead.urgency).toBe("high");
+  });
+
+  it("creates a caller record from a validated email alone when the caller gave no phone number", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-20", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    const result = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-20",
+      // A vendor who declined a callback number but gave an email —
+      // previously dropped from structured records entirely.
+      rawBody: makePayload({
+        caller_category: "vendor",
+        caller_name: "Pat",
+        caller_email: "pat@vendorco.example.com",
+      }),
+      log: noopLog,
+    });
+
+    expect(result.ok).toBe(true);
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    const caller = args.p_caller as Record<string, unknown>;
+    expect(caller).not.toBeNull();
+    expect(caller.phone).toBeNull();
+    expect(caller.email).toBe("pat@vendorco.example.com");
+    expect(caller.name).toBe("Pat");
+    // An email-only caller is reachable — their message was taken.
+    expect((args.p_call as Record<string, unknown>).call_outcome).toBe("message_taken");
+  });
+
+  it("still sends the resolved caller on a retried delivery, so the RPC can relink an existing call to a corrected profile", async () => {
+    // The relink itself happens inside record_post_call_result (SQL —
+    // see 20260808140000: on the call-already-exists path, the call's
+    // caller_id is updated to the caller this delivery resolved when they
+    // differ). What THIS side must guarantee, and what this test pins
+    // down, is the contract that makes that possible: the caller payload
+    // is built and sent identically whether or not the call turns out to
+    // already exist — never skipped on retry.
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-22", already_existed: true }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    const result = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-22",
+      // A reconciled redelivery carrying a corrected callback number.
+      rawBody: makePayload({
+        caller_category: "buyer",
+        buyer_name: "Tyrone",
+        buyer_phone_number: "(555) 222-3333",
+      }),
+      log: noopLog,
+    });
+
+    expect(result).toEqual({ ok: true, callId: "call-22", alreadyExisted: true });
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    const caller = args.p_caller as Record<string, unknown>;
+    expect(caller).not.toBeNull();
+    expect(caller.phone).toBe("+15552223333");
+  });
+
+  it("still records no caller when neither a phone nor a valid email exists", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-21", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-21",
+      // "pat at example" fails email validation — an unusable transcription
+      // must not count as a contact method.
+      rawBody: makePayload({
+        caller_category: "vendor",
+        caller_name: "Pat",
+        caller_email: "pat at example",
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect(args.p_caller).toBeNull();
+    expect((args.p_call as Record<string, unknown>).call_outcome).toBe("incomplete");
+  });
+});
+
+describe("processCallInitiationFailure", () => {
+  it("records an error calls row and queues notifications on the business's channels", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-30", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    const result = await processCallInitiationFailure({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-30",
+      failureReason: "no_agent_available",
+      log: noopLog,
+    });
+
+    expect(result).toEqual({ ok: true, callId: "call-30", alreadyExisted: false });
+    const [fnName, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect(fnName).toBe("record_post_call_result");
+    expect(args.p_business_id).toBe(BUSINESS_ID);
+    expect(args.p_conversation_id).toBe("conv-30");
+
+    const call = args.p_call as Record<string, unknown>;
+    expect(call.call_outcome).toBe("error");
+    expect(call.caller_category).toBe("unclear");
+    expect(call.caller_phone).toBeNull();
+    // The one thing known about a failed inbound call is which line it
+    // was aimed at — the business's own configured number.
+    expect(call.called_phone).toBe("+15555550100");
+    // makeBusiness has store_summaries: true, so the failure reason is
+    // recorded where the business can see it.
+    expect(call.summary).toBe("Call initiation failed: no_agent_available");
+
+    expect(args.p_caller).toBeNull();
+    expect(args.p_lead).toBeNull();
+    expect(args.p_notifications).toEqual([
+      { type: "sms", recipient: "+15555550100" },
+      { type: "email", recipient: "bo@example.com" },
+    ]);
+  });
+
+  it("omits the failure-reason summary when the business has store_summaries disabled", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-31", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processCallInitiationFailure({
+      supabase,
+      business: makeBusiness({ store_summaries: false }),
+      conversationId: "conv-31",
+      failureReason: "no_agent_available",
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    // calls_storage_preference_check would reject a non-null summary —
+    // the reason stays available to operators in webhook_events.
+    expect((args.p_call as Record<string, unknown>).summary).toBeNull();
+    // The notification itself is NOT suppressed by storage preferences.
+    expect((args.p_notifications as unknown[]).length).toBe(2);
+  });
+
+  it("fails without calling the RPC when the business has no phone_number to record as called_phone", async () => {
+    const rpc = vi.fn();
+    const supabase = makeMockSupabase(rpc);
+
+    const result = await processCallInitiationFailure({
+      supabase,
+      business: makeBusiness({ phone_number: null }),
+      conversationId: "conv-32",
+      failureReason: "no_agent_available",
+      log: noopLog,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
   });
 });

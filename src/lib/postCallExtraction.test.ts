@@ -19,9 +19,11 @@ import {
   extractSharedAnswers,
   detectPossibleMisclassification,
   resolveCallOutcome,
+  shouldNotifyForCall,
   isBuyerQualified,
   isSellerQualified,
   resolveLeadUrgency,
+  expressedUrgencyIndicatesUrgent,
   reconcileBuyerSellerField,
   type QualificationRule,
 } from "./postCallExtraction";
@@ -191,9 +193,16 @@ describe("resolveCallerCategory — fail safe to unclear", () => {
 });
 
 describe("resolveCallbackReason — fail safe to unclear", () => {
-  const noEvidence = { isQualifiedBuyer: false, isQualifiedSeller: false, transcriptSummary: null, sharedSummary: null };
+  const noEvidence = {
+    isQualifiedBuyer: false,
+    isQualifiedSeller: false,
+    transcriptSummary: null,
+    sharedSummary: null,
+    expressedUrgency: null,
+  };
   const boEvidenceInTranscript = { ...noEvidence, transcriptSummary: "Caller says they're returning Bo's call." };
   const boEvidenceInSharedSummary = { ...noEvidence, sharedSummary: "returning a call from Bo" };
+  const urgentClientEvidence = { ...noEvidence, expressedUrgency: "the inspection is tomorrow and this is urgent" };
 
   it("falls back to unclear when missing (partial answer case)", () => {
     expect(resolveCallbackReason({}, "buyer", noEvidence)).toEqual({
@@ -206,14 +215,30 @@ describe("resolveCallbackReason — fail safe to unclear", () => {
     const results = extractDataCollectionResults(
       payloadWithDataCollection({ callback_reason: "existing_client_urgent" })
     );
-    expect(resolveCallbackReason(results, "vendor", noEvidence).wasValidExtraction).toBe(false);
+    expect(resolveCallbackReason(results, "vendor", urgentClientEvidence).wasValidExtraction).toBe(false);
   });
 
-  it("accepts existing_client_urgent for existing_client", () => {
+  it("rejects existing_client_urgent when the caller's captured words contain no explicit urgency/deadline language", () => {
     const results = extractDataCollectionResults(
       payloadWithDataCollection({ callback_reason: "existing_client_urgent" })
     );
-    expect(resolveCallbackReason(results, "existing_client", noEvidence)).toEqual({
+    // The category label alone is not evidence of urgency — without
+    // supporting language in existing_client_expressed_urgency, the
+    // "_urgent" claim is unsupported.
+    expect(resolveCallbackReason(results, "existing_client", noEvidence).wasValidExtraction).toBe(false);
+    expect(
+      resolveCallbackReason(results, "existing_client", {
+        ...noEvidence,
+        expressedUrgency: "just wanted an update on my paperwork, no rush",
+      }).wasValidExtraction
+    ).toBe(false);
+  });
+
+  it("accepts existing_client_urgent for existing_client when the caller's own words support it", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({ callback_reason: "existing_client_urgent" })
+    );
+    expect(resolveCallbackReason(results, "existing_client", urgentClientEvidence)).toEqual({
       callbackReason: "existing_client_urgent",
       wasValidExtraction: true,
     });
@@ -649,17 +674,103 @@ describe("isBuyerQualified / isSellerQualified", () => {
 });
 
 describe("resolveLeadUrgency", () => {
-  it("is high whenever callback_reason signals urgency, regardless of category/qualification", () => {
-    expect(resolveLeadUrgency("existing_client", "existing_client_urgent", false)).toBe("high");
-    expect(resolveLeadUrgency("unclear", "callback_from_bo", false)).toBe("high");
-    expect(resolveLeadUrgency("unclear", "bo_requested_transfer", false)).toBe("high");
+  it("is high for a Bo-related callback_reason, regardless of category/qualification", () => {
+    expect(resolveLeadUrgency("unclear", "callback_from_bo", false, null)).toBe("high");
+    expect(resolveLeadUrgency("unclear", "bo_requested_transfer", false, null)).toBe("high");
+  });
+  it("is high for an existing client whose own captured words contain explicit urgency/deadline language, even without an existing_client_urgent label", () => {
+    expect(resolveLeadUrgency("existing_client", "unclear", false, "this is urgent, please")).toBe("high");
+    expect(resolveLeadUrgency("existing_client", "unclear", false, "needs an answer before Friday")).toBe("high");
+  });
+  it("is NOT high on the existing_client_urgent label alone — the caller's captured words decide, not the label", () => {
+    expect(resolveLeadUrgency("existing_client", "existing_client_urgent", false, null)).toBe("low");
+    expect(
+      resolveLeadUrgency("existing_client", "existing_client_urgent", false, "just checking in on my file, no rush")
+    ).toBe("low");
+  });
+  it("does not apply the expressed-urgency elevation to non-existing_client categories", () => {
+    expect(resolveLeadUrgency("vendor", "unclear", false, "this is urgent")).toBe("low");
   });
   it("is medium for a qualified buyer/seller lead", () => {
-    expect(resolveLeadUrgency("buyer", "qualified_buyer", true)).toBe("medium");
-    expect(resolveLeadUrgency("seller", "qualified_seller", true)).toBe("medium");
+    expect(resolveLeadUrgency("buyer", "qualified_buyer", true, null)).toBe("medium");
+    expect(resolveLeadUrgency("seller", "qualified_seller", true, null)).toBe("medium");
   });
   it("is low otherwise, including an unqualified buyer/seller", () => {
-    expect(resolveLeadUrgency("buyer", "unclear", false)).toBe("low");
-    expect(resolveLeadUrgency("vendor", "unclear", false)).toBe("low");
+    expect(resolveLeadUrgency("buyer", "unclear", false, null)).toBe("low");
+    expect(resolveLeadUrgency("vendor", "unclear", false, null)).toBe("low");
+  });
+});
+
+describe("expressedUrgencyIndicatesUrgent — the explicit rule for what counts as urgent", () => {
+  it("is false for null or empty captured text", () => {
+    expect(expressedUrgencyIndicatesUrgent(null)).toBe(false);
+    expect(expressedUrgencyIndicatesUrgent("")).toBe(false);
+  });
+  it("is false for text with neither explicit urgency nor explicit deadline language", () => {
+    expect(expressedUrgencyIndicatesUrgent("wanted an update on my paperwork")).toBe(false);
+    expect(expressedUrgencyIndicatesUrgent("had a question about the offer letter, no rush")).toBe(false);
+    // A stressed/unhappy tone with no explicit urgency or deadline words
+    // does not count — the rule requires explicit language, deliberately.
+    expect(expressedUrgencyIndicatesUrgent("pretty frustrated about the delays on my file")).toBe(false);
+  });
+  it("is true for explicit urgency language", () => {
+    expect(expressedUrgencyIndicatesUrgent("this is urgent")).toBe(true);
+    expect(expressedUrgencyIndicatesUrgent("need this handled ASAP")).toBe(true);
+    expect(expressedUrgencyIndicatesUrgent("please call me back immediately")).toBe(true);
+    expect(expressedUrgencyIndicatesUrgent("it's an emergency with the water heater at the listing")).toBe(true);
+    expect(expressedUrgencyIndicatesUrgent("this cannot wait until next week")).toBe(true);
+    expect(expressedUrgencyIndicatesUrgent("it's time-sensitive")).toBe(true);
+  });
+  it("is true for explicit deadline language", () => {
+    // The real captured text from an earlier live test call round.
+    expect(expressedUrgencyIndicatesUrgent("needs this resolved before Friday")).toBe(true);
+    expect(expressedUrgencyIndicatesUrgent("the inspection is tomorrow")).toBe(true);
+    expect(expressedUrgencyIndicatesUrgent("our closing is at risk")).toBe(true);
+    expect(expressedUrgencyIndicatesUrgent("the deadline is this week")).toBe(true);
+    expect(expressedUrgencyIndicatesUrgent("my rate lock expires soon")).toBe(true);
+    expect(expressedUrgencyIndicatesUrgent("needs a callback today")).toBe(true);
+  });
+});
+
+describe("shouldNotifyForCall — urgent callback_reason overrides category-based suppression", () => {
+  const base = {
+    notifyOnCategories: ["buyer", "seller"] as readonly string[],
+    urgentCategories: ["existing_client_urgent", "callback_from_bo"] as readonly string[],
+    misclassified: false,
+  };
+
+  it("notifies when the category is in the notify list (the normal path)", () => {
+    expect(shouldNotifyForCall({ ...base, category: "buyer", callbackReason: "unclear" })).toBe(true);
+  });
+
+  it("does not notify for an excluded category with no urgent reason and no misclassification signal", () => {
+    expect(shouldNotifyForCall({ ...base, category: "vendor", callbackReason: "unclear" })).toBe(false);
+    expect(shouldNotifyForCall({ ...base, category: "spam", callbackReason: "unclear" })).toBe(false);
+  });
+
+  it("notifies for an excluded category when the callback_reason is marked urgent — urgency overrides category suppression", () => {
+    // existing_client is NOT in this notify list, but the (already
+    // evidence-validated) urgent callback_reason must not be silently
+    // suppressible by that exclusion.
+    expect(
+      shouldNotifyForCall({ ...base, category: "existing_client", callbackReason: "existing_client_urgent" })
+    ).toBe(true);
+    expect(shouldNotifyForCall({ ...base, category: "vendor", callbackReason: "callback_from_bo" })).toBe(true);
+  });
+
+  it("does not treat a non-urgent callback_reason as an override", () => {
+    expect(shouldNotifyForCall({ ...base, category: "existing_client", callbackReason: "unclear" })).toBe(false);
+    // bo_requested_transfer is a real callback_reason but not in this
+    // configured urgent list — the config decides what is urgent, not the
+    // reason's name.
+    expect(shouldNotifyForCall({ ...base, category: "vendor", callbackReason: "bo_requested_transfer" })).toBe(
+      false
+    );
+  });
+
+  it("still notifies on the misclassification safety net regardless of category and reason", () => {
+    expect(
+      shouldNotifyForCall({ ...base, misclassified: true, category: "spam", callbackReason: "unclear" })
+    ).toBe(true);
   });
 });

@@ -266,13 +266,44 @@ export type CallbackReasonResolution = {
 //     prompt.md §9.1 itself says these require "real, explicit evidence in
 //     the transcript," so a category/label pairing that's merely allowed
 //     is not the same as one that's actually supported.
-// existing_client_urgent is tied one-to-one to its matching category — the
-// value literally asserts that category, and there's no independent
-// evidence source for "urgency" beyond what's already captured verbatim in
-// existing_client_expressed_urgency, which this function doesn't have
-// access to re-derive here. "unclear" is always consistent, by
-// construction.
+// existing_client_urgent asserts two things at once: the category (checked
+// one-to-one) and urgency. Urgency has exactly one independent evidence
+// source — the caller's own words, captured verbatim in
+// existing_client_expressed_urgency (system-prompt.md §9.1's extraction
+// only captures words; it does not decide urgency). The label alone is
+// therefore not evidence of urgency: it must be backed by
+// expressedUrgencyIndicatesUrgent's explicit rule below, the same way
+// qualified_buyer must be backed by the calculated qualification result.
+// "unclear" is always consistent, by construction.
 const BO_EVIDENCE_KEYWORDS = /\bbo\b/i;
+
+// What counts as "urgent" in an existing client's own captured words — a
+// fixed, explicit rule, deliberately not left to the live extraction's
+// judgment. Exactly two things count:
+//   1. explicit urgency language — the caller literally says it is urgent
+//      ("urgent", "emergency", "ASAP", "immediately", "right away", "as
+//      soon as possible", "time-sensitive", "can't wait"), or
+//   2. explicit deadline language — the caller names a concrete near-term
+//      deadline ("today", "tonight", "tomorrow", "this week", "by/before
+//      Friday", "deadline", "expires", "closing").
+// Anything else — a stressed tone, general unhappiness, or the mere fact
+// that the call was classified existing_client — is NOT urgent. This is
+// the same class of keyword heuristic as BO_EVIDENCE_KEYWORDS /
+// BUYER_SELLER_KEYWORDS and shares their documented, accepted
+// false-positive/false-negative limits (see PILOT_CONFIG.md's known
+// limitations — no further keyword tuning is planned for this class of
+// check).
+const EXPLICIT_URGENCY_LANGUAGE =
+  /\b(urgent(?:ly)?|emergenc(?:y|ies)|asap|a\.s\.a\.p\.?|immediately|right away|as soon as possible|time[- ]sensitive|(?:cannot|can'?t) wait)\b/i;
+const EXPLICIT_DEADLINE_LANGUAGE =
+  /\b(today|tonight|tomorrow|this (?:morning|afternoon|evening|week(?:end)?)|(?:by|before|until) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|the end of)|deadline|expir(?:es?|ing|ed)|closing)\b/i;
+
+export function expressedUrgencyIndicatesUrgent(expressedUrgency: string | null): boolean {
+  if (expressedUrgency === null) {
+    return false;
+  }
+  return EXPLICIT_URGENCY_LANGUAGE.test(expressedUrgency) || EXPLICIT_DEADLINE_LANGUAGE.test(expressedUrgency);
+}
 
 export type CallbackReasonEvidence = {
   isQualifiedBuyer: boolean;
@@ -286,6 +317,10 @@ export type CallbackReasonEvidence = {
   // already extracted.
   transcriptSummary: string | null;
   sharedSummary: string | null;
+  // The caller's own words from existing_client_expressed_urgency, verbatim
+  // — the only independent evidence source for an existing_client_urgent
+  // claim (see expressedUrgencyIndicatesUrgent above for what in it counts).
+  expressedUrgency: string | null;
 };
 
 function isCallbackReasonConsistentWithCategory(
@@ -299,7 +334,7 @@ function isCallbackReasonConsistentWithCategory(
     case "qualified_seller":
       return category === "seller" && evidence.isQualifiedSeller;
     case "existing_client_urgent":
-      return category === "existing_client";
+      return category === "existing_client" && expressedUrgencyIndicatesUrgent(evidence.expressedUrgency);
     case "callback_from_bo":
     case "bo_requested_transfer":
       if (category === "wrong_number" || category === "spam") {
@@ -710,13 +745,19 @@ export type LeadUrgency = "low" | "medium" | "high";
 export function resolveLeadUrgency(
   category: CallerCategory,
   callbackReason: CallbackReason,
-  qualified: boolean
+  qualified: boolean,
+  existingClientExpressedUrgency: string | null
 ): LeadUrgency {
-  if (
-    callbackReason === "existing_client_urgent" ||
-    callbackReason === "callback_from_bo" ||
-    callbackReason === "bo_requested_transfer"
-  ) {
+  if (callbackReason === "callback_from_bo" || callbackReason === "bo_requested_transfer") {
+    return "high";
+  }
+  // Existing-client urgency is decided here, from the caller's own captured
+  // words — never from the model's existing_client_urgent label. The label
+  // alone proves nothing about urgency (resolveCallbackReason downgrades an
+  // unsupported one to "unclear" for the same reason), and the reverse also
+  // holds: a genuinely urgent existing client whose call the model failed
+  // to label urgent should still surface as high.
+  if (category === "existing_client" && expressedUrgencyIndicatesUrgent(existingClientExpressedUrgency)) {
     return "high";
   }
   if ((category === "buyer" || category === "seller") && qualified) {
@@ -731,9 +772,46 @@ export function resolveLeadUrgency(
 
 export type CallOutcome = "message_taken" | "no_action_needed" | "incomplete" | "error";
 
-export function resolveCallOutcome(category: CallerCategory, hasUsablePhoneNumber: boolean): CallOutcome {
+// hasUsableContact covers phone OR validated email: an email-only caller
+// (vendor/unclear who declined a number but gave an address) is genuinely
+// reachable, so their message was taken — "incomplete" is reserved for a
+// caller with no way to reach them at all.
+export function resolveCallOutcome(category: CallerCategory, hasUsableContact: boolean): CallOutcome {
   if (category === "wrong_number" || category === "spam") {
     return "no_action_needed";
   }
-  return hasUsablePhoneNumber ? "message_taken" : "incomplete";
+  return hasUsableContact ? "message_taken" : "incomplete";
+}
+
+// ---------------------------------------------------------------------------
+// Notification decision
+// ---------------------------------------------------------------------------
+
+export type NotificationDecisionInputs = {
+  notifyOnCategories: readonly string[];
+  urgentCategories: readonly string[];
+  category: CallerCategory;
+  callbackReason: CallbackReason;
+  misclassified: boolean;
+};
+
+// Three independent reasons to notify, each of which alone is sufficient:
+//   1. The caller_category is in the business's notify list (the normal
+//      path).
+//   2. The spam/wrong_number misclassification safety net fired — a
+//      possibly-real lead must never be silently suppressed by its own
+//      (suspect) category.
+//   3. The callback_reason is one URGENT_CATEGORIES marks urgent
+//      (existing_client_urgent/callback_from_bo). A callback_reason only
+//      survives resolveCallbackReason with independent supporting
+//      evidence, so an urgent one represents a verified urgent claim —
+//      NOTIFY_ON_CATEGORIES excluding the call's category must not be
+//      able to silently suppress it. Urgency overrides category-based
+//      suppression, never the reverse.
+export function shouldNotifyForCall(inputs: NotificationDecisionInputs): boolean {
+  return (
+    inputs.notifyOnCategories.includes(inputs.category) ||
+    inputs.misclassified ||
+    inputs.urgentCategories.includes(inputs.callbackReason)
+  );
 }
