@@ -80,6 +80,11 @@ export type CallsRow = {
   duration_seconds: number | null;
   caller_phone: string | null;
   called_phone: string;
+  // Deterministic link to the callers profile this call created/updated
+  // (20260808130000) — set server-side by record_post_call_result from the
+  // caller upsert in the same transaction, never by calling code. Null for
+  // wrong_number/spam and for callers who gave no contact method.
+  caller_id: string | null;
   caller_category: CallerCategory;
   confidence: number | null;
   call_outcome: CallOutcome;
@@ -96,27 +101,32 @@ export type CallsRow = {
 // falls through to a runtime NOT NULL violation.
 export type CallsInsert = Omit<
   CallsRow,
-  "call_id" | "call_outcome" | "review_status" | "created_at"
+  "call_id" | "call_outcome" | "review_status" | "created_at" | "caller_id"
 > &
-  Partial<Pick<CallsRow, "call_id" | "call_outcome" | "review_status" | "created_at">>;
+  Partial<Pick<CallsRow, "call_id" | "call_outcome" | "review_status" | "created_at" | "caller_id">>;
 export type CallsUpdate = Partial<CallsInsert>;
 
-// Primary key is (business_id, phone), not phone alone — the same phone
-// number can call two different businesses and must resolve to two
-// separate caller profiles, never one shared row (see the migration's
-// callers_pkey comment).
+// Primary key is the surrogate caller_id (20260808130000); (business_id,
+// phone) stays UNIQUE where phone is not null — the same phone number can
+// call two different businesses and must resolve to two separate caller
+// profiles, never one shared row. phone is nullable as of that migration
+// (an email-only caller is a real profile), with a CHECK that at least
+// one of phone/email exists; email-only rows are deduplicated on
+// (business_id, email) where phone is null.
 export type CallersRow = {
+  caller_id: string;
   business_id: string;
-  phone: string;
+  phone: string | null;
   name: string | null;
   email: string | null;
   preferred_contact_time: string | null;
   existing_or_new: ExistingOrNew | null;
   created_at: string;
+  last_contact_at: string;
 };
 // business_id required — see the comment on CallsInsert above.
-export type CallersInsert = Omit<CallersRow, "created_at"> &
-  Partial<Pick<CallersRow, "created_at">>;
+export type CallersInsert = Omit<CallersRow, "caller_id" | "created_at" | "last_contact_at"> &
+  Partial<Pick<CallersRow, "caller_id" | "created_at" | "last_contact_at">>;
 export type CallersUpdate = Partial<CallersInsert>;
 
 export type LeadsRow = {
@@ -654,10 +664,10 @@ const CONNECTIVITY_CHECK_TIMEOUT_MS = 5000;
 // the businesses table created but the ALTER TABLE ... ADD COLUMN
 // business_id statements on the other five never ran) that a check
 // against each table's original primary key alone wouldn't notice.
-// `callers`'s primary key is composite (business_id, phone) as of that
-// same migration, so business_id serves this table too without touching
-// `phone` (caller PII) at all — no more need for a table-specific
-// exception here.
+// `callers`'s primary key is the surrogate caller_id as of 20260808130000
+// (previously composite (business_id, phone)), and business_id serves
+// this table either way without touching `phone` (caller PII) at all — no
+// more need for a table-specific exception here.
 //
 // `business_members` is included for the same "catch a partially-applied
 // migration" reason: it's created by the auth_rls_policies migration

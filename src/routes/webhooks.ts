@@ -137,14 +137,17 @@
  *      uniqueness conflict on retried delivery must NOT always mean
  *      "already processed, skip"). `call_initiation_failure` records only
  *      its allowlisted fields (see above), not the raw payload verbatim.
- *   5a. `post_call_transcription` only: extract and validate Data
- *       Collection/Success Evaluation results (src/lib/
- *       postCallExtraction.ts) and atomically write calls/callers/leads/
- *       notifications (record_post_call_result RPC,
- *       src/lib/postCallProcessing.ts) — see that file's own header
- *       comment for the full extraction/validation/fail-safe design.
- *       `call_initiation_failure` carries no analysis and skips this step
- *       entirely, going straight to step 6.
+ *   5a. Downstream structured write (record_post_call_result RPC, both
+ *       via src/lib/postCallProcessing.ts). `post_call_transcription`:
+ *       extract and validate Data Collection/Success Evaluation results
+ *       (src/lib/postCallExtraction.ts) and atomically write calls/
+ *       callers/leads/notifications — see that file's own header comment
+ *       for the full extraction/validation/fail-safe design.
+ *       `call_initiation_failure`: record a minimal calls row
+ *       (call_outcome "error") plus notification rows
+ *       (processCallInitiationFailure), so a failed call attempt is
+ *       visible to the business — webhook_events alone is deliberately
+ *       unreadable to authenticated business users (auth_rls_policies).
  *   6. Log the outcome (resolved business_id, event type, conversation_id
  *      — never the full raw payload, which carries the transcript and
  *      caller PII), mark the event `processed` (releasing its processing
@@ -161,8 +164,8 @@
  *      to redeliver either way; there is no internal worker that otherwise
  *      revisits an abandoned `received` row (see the paragraph below on
  *      that standing gap). Steps 5–6 are shared by `post_call_transcription`
- *      and `call_initiation_failure`; step 5a is `post_call_transcription`
- *      only.
+ *      and `call_initiation_failure`, including step 5a (each with its own
+ *      processor — see 5a above).
  *
  * Step 6's `processed`/`failed` branch is what ARCHITECTURE.md's Phase 7
  * atomicity requirement (calls/leads/notifications must all succeed or fail
@@ -216,7 +219,10 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 // its own error handling — not just fail this one route.
 import type { verifyElevenLabsSignature as VerifyElevenLabsSignatureFn } from "../lib/elevenlabsWebhookAuth";
 import type { supabase as SupabaseClientInstance } from "../lib/supabase";
-import type { processPostCallTranscription as ProcessPostCallTranscriptionFn } from "../lib/postCallProcessing";
+import type {
+  processPostCallTranscription as ProcessPostCallTranscriptionFn,
+  processCallInitiationFailure as ProcessCallInitiationFailureFn,
+} from "../lib/postCallProcessing";
 
 // Fastify's content-type parser (registered below) captures the exact
 // bytes ElevenLabs signed, before JSON parsing — the parsed-then-
@@ -431,6 +437,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
     let elevenLabsWebhookSecret: string;
     let supabase: typeof SupabaseClientInstance;
     let processPostCallTranscription: typeof ProcessPostCallTranscriptionFn;
+    let processCallInitiationFailure: typeof ProcessCallInitiationFailureFn;
     try {
       ({
         verifyElevenLabsSignature,
@@ -443,7 +450,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
       // reasoning as the two requires above, deferred until a request
       // actually arrives.
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      ({ processPostCallTranscription } = require("../lib/postCallProcessing"));
+      ({ processPostCallTranscription, processCallInitiationFailure } = require("../lib/postCallProcessing"));
     } catch (err) {
       log.error(
         { err: err instanceof Error ? err.message : String(err) },
@@ -477,7 +484,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
     const { data: business, error: businessLookupError } = await supabase
       .from("businesses")
       .select(
-        "business_id, approved_agent_version_id, approved_agent_environment, store_transcripts, store_recordings, store_summaries, notification_channels, notification_recipient_phone, notification_recipient_email"
+        "business_id, phone_number, approved_agent_version_id, approved_agent_environment, store_transcripts, store_recordings, store_summaries, notification_channels, notification_recipient_phone, notification_recipient_email"
       )
       .eq("agent_id", parsed.agentId)
       .maybeSingle();
@@ -607,13 +614,15 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
       "webhook event received and recorded"
     );
 
-    // post_call_transcription only: write calls/callers/leads/notifications
-    // (record_post_call_result, 20260808120000) before this event is
-    // allowed to be marked processed — per this file's header comment,
-    // "processed only once downstream writes actually succeed; failed
-    // otherwise." call_initiation_failure carries no analysis to process
-    // (see buildCallInitiationFailureAllowlist above) and goes straight to
-    // the processed transition, unchanged from before this was added.
+    // Downstream structured write (record_post_call_result) before this
+    // event is allowed to be marked processed — per this file's header
+    // comment, "processed only once downstream writes actually succeed;
+    // failed otherwise." post_call_transcription gets the full
+    // extraction pipeline; call_initiation_failure gets a minimal error
+    // calls row plus notifications (processCallInitiationFailure) so a
+    // failed call attempt is visible to the business, not just recorded
+    // in webhook_events (which authenticated business users deliberately
+    // cannot read).
     let downstreamWriteFailureReason: string | null = null;
     if (parsed.type === "post_call_transcription") {
       const result = await processPostCallTranscription({
@@ -634,6 +643,32 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
             alreadyExisted: result.alreadyExisted,
           },
           "post_call_transcription: calls/callers/leads/notifications recorded"
+        );
+      }
+    } else if (parsed.type === "call_initiation_failure") {
+      const result = await processCallInitiationFailure({
+        supabase,
+        business,
+        conversationId: parsed.conversationId,
+        // Re-narrowed rather than asserted: the null case already
+        // returned 400 above, but that check sits in a different block —
+        // TypeScript doesn't carry the narrowing here, and a defensive
+        // fallback string beats a non-null assertion if the two blocks
+        // ever drift apart.
+        failureReason: parsed.failureReason ?? "unknown (failure_reason missing)",
+        log,
+      });
+      if (!result.ok) {
+        downstreamWriteFailureReason = result.reason;
+      } else {
+        log.info(
+          {
+            businessId: business.business_id,
+            conversationId: parsed.conversationId,
+            callId: result.callId,
+            alreadyExisted: result.alreadyExisted,
+          },
+          "call_initiation_failure: error calls row and notifications recorded"
         );
       }
     }
@@ -658,13 +693,13 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
           markFailedErr: markFailedError?.message,
           webhookEventId: recorded[0].webhook_event_id,
         },
-        "post_call_transcription: failed to record calls/callers/leads/notifications"
+        "failed to record downstream calls/callers/leads/notifications for this event"
       );
       return reply.code(500).send({ error: "internal error" });
     }
 
-    // Logging (and, for post_call_transcription, the downstream write
-    // above) is the entire unit of work today, and it cannot itself fail
+    // Logging (and the downstream write above, for both processed event
+    // types) is the entire unit of work today, and it cannot itself fail
     // without already having returned above — so it's always safe to mark
     // the event processed immediately after. Filtered on this request's
     // own claimant so a lease that already lapsed and was reclaimed by
