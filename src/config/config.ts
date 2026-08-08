@@ -25,6 +25,12 @@
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import {
+  ALLOWED_CALLER_CATEGORIES,
+  ALLOWED_URGENT_CATEGORIES,
+  isValidE164PhoneNumber,
+  isValidEmailAddress,
+} from "./fixedAllowlists";
 
 // The deployed voice agent cannot read config.ts or environment variables
 // during a call. Its version-controlled prompt is therefore itself a
@@ -607,26 +613,34 @@ function getValidatedNotificationChannels(
   return items as NotificationChannel[];
 }
 
-// Fixed vocabulary of caller categories the system ever produces (matches
-// CLAUDE.md's classification list) — the allowlist for which categories can
-// trigger a notification.
-const ALLOWED_CALLER_CATEGORIES = [
-  "buyer",
-  "seller",
-  "existing_client",
-  "vendor",
-  "wrong_number",
-  "spam",
-  "unclear",
-] as const;
-
-// Fixed vocabulary of urgency labels used to flag a notification as high-priority.
-// "failed_transfer" was removed — this pilot has no live-transfer mechanism
-// (see ARCHITECTURE.md), so nothing can ever produce that event.
-const ALLOWED_URGENT_CATEGORIES = [
-  "existing_client_urgent",
-  "callback_from_bo",
-] as const;
+// Fixed vocabulary of caller categories/urgency labels/callback reasons —
+// defined in fixedAllowlists.ts (not here) specifically so code that only
+// needs these fixed constants (e.g. src/lib/postCallExtraction.ts's pure,
+// unit-tested functions) doesn't have to import this entire file and
+// trigger its eager env-var validation (APP_MODE/ANSWER_MODE etc., required
+// with no fallback) just to read a fixed array. Re-exported here so
+// existing call sites within this file keep working unchanged.
+// ALLOWED_CALLER_CATEGORIES: the allowlist for which categories can trigger
+// a notification, and (via src/lib/postCallExtraction.ts) the allowlist the
+// post-call webhook handler validates ElevenLabs' extracted
+// `caller_category` Data Collection value against — untrusted LLM output
+// must never be written to calls.caller_category without passing this
+// check first (ARCHITECTURE.md §5a).
+// ALLOWED_CALLBACK_REASONS mirrors leads.callback_reason's DB CHECK
+// constraint and src/lib/supabase.ts's CallbackReason type exactly. Removed
+// from config.ts during the live-transfer cleanup (ARCHITECTURE.md's
+// "Consequences for config.ts") as "not yet enforced anywhere in code
+// ahead of having anything to enforce it against" — the post-call webhook
+// handler is that something now: ElevenLabs' extracted `callback_reason`
+// Data Collection value (agent/checkmate-group/system-prompt.md §9.1) is
+// untrusted LLM output and must be validated against this exact allowlist
+// before being written to leads.callback_reason, the same way
+// caller_category is validated above.
+export {
+  ALLOWED_CALLER_CATEGORIES,
+  ALLOWED_URGENT_CATEGORIES,
+  ALLOWED_CALLBACK_REASONS,
+} from "./fixedAllowlists";
 
 // ---------------------------------------------------------------------------
 // Buyer / seller qualification
@@ -637,7 +651,13 @@ const ALLOWED_BUYER_QUESTIONS = [
   "phone_number",
   "already_working_with_agent",
   "preapproval_status",
-  "area_or_price_range",
+  // Split from a single "area_or_price_range" question into two — matches
+  // Section 4.1 of the spoken prompt, which asks these as two separate
+  // questions (each a single required attempt, not forced together), and
+  // §9.1's Data Collection fields (buyer_area/buyer_budget), which mirror
+  // the same split.
+  "area",
+  "budget",
   "reason_for_calling",
   "timeline",
   "financing_type",
@@ -678,13 +698,14 @@ const SELLER_QUALIFICATION_RULE = {
 // qualifying detail. An env override may add extra questions, but can never
 // omit these — omitting one would silently weaken the documented rule.
 // This set matches PILOT_CONFIG.md's documented required-questions list
-// exactly (name, phone number, representation status, area/price range,
+// exactly (name, phone number, representation status, area, budget,
 // reason for calling) — the "at least one of" detail is checked separately.
 const BUYER_MANDATORY_REQUIRED_QUESTIONS = [
   "name",
   "phone_number",
   "already_working_with_agent",
-  "area_or_price_range",
+  "area",
+  "budget",
   "reason_for_calling",
 ] as const;
 const BUYER_MANDATORY_AT_LEAST_ONE_OF = ["preapproval_status", "timeline"] as const;
@@ -713,12 +734,16 @@ const PLACEHOLDER_RECIPIENT_EMAIL = "bo@example.com";
 // Phone / email destination validation
 // ---------------------------------------------------------------------------
 
-// Strict E.164: "+" then 2-15 digits, first digit non-zero. No spaces, no
-// punctuation, no extensions.
-const E164_PATTERN = /^\+[1-9]\d{1,14}$/;
-// Reasonable (not full-RFC) email shape check: no whitespace, one "@", a
-// dotted domain on the right.
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// E164_PATTERN/EMAIL_PATTERN and their isValid*/re-exported here from
+// fixedAllowlists.ts — same reasoning as ALLOWED_CALLER_CATEGORIES above:
+// these are fixed format rules, not env-derived, so code that only needs
+// them (src/lib/postCallExtraction.ts) imports fixedAllowlists.ts directly
+// rather than pulling in this whole file's eager env validation. One
+// definition of "valid," not two independently-maintained regexes that
+// could silently drift apart between this file's env-var validation and
+// runtime validation of untrusted external input (e.g. an ElevenLabs Data
+// Collection value).
+export { isValidE164PhoneNumber, isValidEmailAddress } from "./fixedAllowlists";
 
 // Required destination — always resolves to a real or fake value, never
 // blank. Error messages never include the full value — only the env var
@@ -729,7 +754,7 @@ function getValidatedPhoneNumber(name: string, fallback: string): string {
   if (trimmed !== value) {
     throw new Error(`Invalid value for ${name}: leading/trailing whitespace is not allowed (value ends in "${redactLast2(value)}").`);
   }
-  if (!E164_PATTERN.test(trimmed)) {
+  if (!isValidE164PhoneNumber(trimmed)) {
     throw new Error(
       `Invalid phone number for ${name}: must be E.164 format, e.g. "+15555550100" (value ends in "${redactLast2(trimmed)}").`
     );
@@ -743,7 +768,7 @@ function getValidatedEmail(name: string, fallback: string): string {
   if (trimmed !== value) {
     throw new Error(`Invalid value for ${name}: leading/trailing whitespace is not allowed (value ends in "${redactLast2(value)}").`);
   }
-  if (!EMAIL_PATTERN.test(trimmed)) {
+  if (!isValidEmailAddress(trimmed)) {
     throw new Error(`Invalid email address for ${name}: must look like a valid email address (value ends in "${redactLast2(trimmed)}").`);
   }
   return trimmed;
@@ -921,7 +946,8 @@ const buyerRequiredQuestions = getValidatedAllowedList(
     "phone_number",
     "already_working_with_agent",
     "preapproval_status",
-    "area_or_price_range",
+    "area",
+    "budget",
     "reason_for_calling",
   ],
   ALLOWED_BUYER_QUESTIONS

@@ -696,7 +696,8 @@ Number).
 | `buyer_phone_number` | String | Callback phone number, as given/confirmed. |
 | `buyer_already_working_with_agent` | Boolean | Whether the caller said they're already working with a real estate agent. |
 | `buyer_preapproval_status` | String | Caller's mortgage preapproval status, in their own words, if discussed. |
-| `buyer_area_or_price_range` | String | General area and/or price range the caller mentioned. |
+| `buyer_area` | String | General area/city the caller mentioned they're interested in, if any. Leave empty if not mentioned. |
+| `buyer_budget` | String | Price range or budget the caller mentioned, if any. Leave empty if not mentioned. |
 | `buyer_reason_for_calling` | String | Caller's stated reason for calling, briefly summarized. |
 | `buyer_timeline` | String | How soon the caller is looking to buy, if discussed (optional field — may be empty). |
 | `buyer_financing_type` | String | Financing type mentioned, if any (optional field — may be empty). |
@@ -737,8 +738,10 @@ Confirm the total field count stays within ElevenLabs' documented
 per-agent Data Collection budget before finalizing — ARCHITECTURE.md §4
 estimated roughly 9 buyer-side + 5 seller-side + the classification and
 other-caller-type fields above as comfortably within range, but that
-was an estimate, not a confirmed count against this exact list (now 22
-fields total).
+was an estimate, not a confirmed count against this exact list (now 23
+fields total — `buyer_area_or_price_range` split into `buyer_area` and
+`buyer_budget` so extraction matches Section 4.1's spoken prompt, which
+already asks these as two separate questions).
 
 ### 9.2 Success Evaluation — proposed, not yet approved
 

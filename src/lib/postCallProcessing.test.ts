@@ -1,0 +1,528 @@
+import { describe, it, expect, vi } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { processPostCallTranscription, type ResolvedBusinessForPostCall } from "./postCallProcessing";
+import type { Database } from "./supabase";
+
+const BUSINESS_ID = "9d98a522-ae0d-4d32-aa5a-a22b1d4154c3";
+
+function makeBusiness(overrides: Partial<ResolvedBusinessForPostCall> = {}): ResolvedBusinessForPostCall {
+  return {
+    business_id: BUSINESS_ID,
+    store_transcripts: true,
+    store_recordings: false,
+    store_summaries: true,
+    notification_channels: ["sms", "email"],
+    notification_recipient_phone: "+15555550100",
+    notification_recipient_email: "bo@example.com",
+    ...overrides,
+  };
+}
+
+function dataCollection(values: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(values)) {
+    out[key] = { data_collection_id: key, rationale: "because", value };
+  }
+  return out;
+}
+
+function makePayload(
+  dataCollectionValues: Record<string, unknown>,
+  metadataOverrides: Record<string, unknown> = {}
+): unknown {
+  return {
+    type: "post_call_transcription",
+    data: {
+      transcript: [{ role: "agent", message: "hi" }],
+      analysis: {
+        data_collection_results: dataCollection(dataCollectionValues),
+        transcript_summary: "A summary.",
+      },
+      metadata: {
+        start_time_unix_secs: 1700000000,
+        call_duration_secs: 90,
+        phone_call: { agent_number: "+15555550100", external_number: "+15555550199", direction: "inbound" },
+        ...metadataOverrides,
+      },
+    },
+  };
+}
+
+// Minimal mock matching only what processPostCallTranscription actually
+// calls: supabase.rpc(...). Cast through unknown rather than trying to
+// satisfy SupabaseClient's full generic surface for a handful of test
+// doubles.
+function makeMockSupabase(rpcImpl: (fn: string, args: unknown) => Promise<{ data: unknown; error: unknown }>) {
+  return { rpc: vi.fn(rpcImpl) } as unknown as SupabaseClient<Database>;
+}
+
+const noopLog = { warn: vi.fn() };
+
+describe("processPostCallTranscription", () => {
+  it("fails without calling the RPC when start_time is missing (cannot fabricate a timestamp)", async () => {
+    const rpc = vi.fn();
+    const supabase = makeMockSupabase(rpc);
+    const result = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-1",
+      rawBody: { type: "post_call_transcription", data: { analysis: {} } },
+      log: noopLog,
+    });
+    expect(result.ok).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("builds a caller and a qualified buyer lead, and notifies on the business's channels", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-1", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    const result = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-1",
+      rawBody: makePayload({
+        caller_category: "buyer",
+        callback_reason: "qualified_buyer",
+        buyer_name: "Tyrone",
+        buyer_phone_number: "(555) 123-4567",
+        buyer_preapproval_status: "preapproved",
+        buyer_area: "Fairfax",
+        buyer_budget: "~$1M",
+        buyer_reason_for_calling: "wants to buy",
+      }),
+      log: noopLog,
+    });
+
+    expect(result).toEqual({ ok: true, callId: "call-1", alreadyExisted: false });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    const [fnName, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect(fnName).toBe("record_post_call_result");
+    expect(args.p_business_id).toBe(BUSINESS_ID);
+    expect(args.p_conversation_id).toBe("conv-1");
+
+    const call = args.p_call as Record<string, unknown>;
+    expect(call.caller_category).toBe("buyer");
+    expect(call.call_outcome).toBe("message_taken");
+    expect(call.review_status).toBe("unreviewed");
+    // calls.caller_phone is always the Twilio-verified number — an
+    // objective "this call came from" fact, independent of any callback
+    // number the caller stated.
+    expect(call.caller_phone).toBe("+15555550199");
+    expect(call.called_phone).toBe("+15555550100");
+    expect(call.transcript).toEqual([{ role: "agent", message: "hi" }]);
+    expect(call.summary).toBe("A summary.");
+
+    const caller = args.p_caller as Record<string, unknown>;
+    // The caller-stated (agent-confirmed) callback number wins over Twilio
+    // caller ID for the caller/lead record — this is the actual callback
+    // method the caller consented to.
+    expect(caller.phone).toBe("+15551234567");
+    expect(caller.name).toBe("Tyrone");
+
+    const lead = args.p_lead as Record<string, unknown>;
+    expect(lead.lead_type).toBe("buyer");
+    // Downgraded to "unclear" even though the payload claims qualified_buyer
+    // and category=buyer matches: BUYER_QUALIFICATION_RULE_APPROVED is
+    // false in this project's real .env (Bo hasn't signed off on the rule
+    // yet), so isBuyerQualified's calculated result is always false right
+    // now — and per the reconciliation logic, the calculated result wins
+    // over the model's self-reported label. See
+    // postCallExtraction.test.ts's "qualified_buyer / qualified_seller"
+    // describe block for full coverage of the reconciliation logic itself
+    // with a controlled (not real-env-dependent) qualification result.
+    expect(lead.callback_reason).toBe("unclear");
+    // area and budget are now independently sourced from §9.1's separate
+    // buyer_area/buyer_budget fields, not a duplicated combined value.
+    expect(lead.areas_of_interest).toBe("Fairfax");
+    expect(lead.budget).toBe("~$1M");
+
+    const notifications = args.p_notifications as { type: string; recipient: string }[];
+    expect(notifications).toEqual([
+      { type: "sms", recipient: "+15555550100" },
+      { type: "email", recipient: "bo@example.com" },
+    ]);
+  });
+
+  it("never builds a caller or a lead for wrong_number/spam, even with contact-shaped data present", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-2", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-2",
+      rawBody: makePayload({
+        caller_category: "wrong_number",
+        buyer_name: "Tyrone",
+        buyer_phone_number: "(555) 123-4567",
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect(args.p_caller).toBeNull();
+    expect(args.p_lead).toBeNull();
+    expect((args.p_call as Record<string, unknown>).call_outcome).toBe("no_action_needed");
+  });
+
+  it("flags review_status and forces a notification when spam/wrong_number looks like a real misclassification", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-3", already_existed: false }], error: null });
+    // notifyOnCategories defaults to buyer/seller/existing_client/vendor/unclear —
+    // spam is excluded, so a plain spam call would NOT normally notify.
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness({ notification_channels: ["email"] }),
+      conversationId: "conv-3",
+      rawBody: makePayload({
+        caller_category: "spam",
+        buyer_name: "Tyrone",
+        buyer_area: "Fairfax",
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("flagged");
+    expect(args.p_notifications).toEqual([{ type: "email", recipient: "bo@example.com" }]);
+  });
+
+  it("does not notify plain spam with no misclassification signal", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-4", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-4",
+      rawBody: makePayload({ caller_category: "spam" }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("unreviewed");
+    expect(args.p_notifications).toEqual([]);
+  });
+
+  it("populates only budget when the caller gave a price range but no area, and vice versa", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-budget-only", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-budget-only",
+      rawBody: makePayload({ caller_category: "buyer", buyer_name: "Tyrone", buyer_budget: "~$1M" }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    const lead = args.p_lead as Record<string, unknown>;
+    expect(lead.areas_of_interest).toBeNull();
+    expect(lead.budget).toBe("~$1M");
+  });
+
+  it("populates neither area nor budget when the caller gave neither", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-neither", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-neither",
+      rawBody: makePayload({ caller_category: "buyer", buyer_name: "Tyrone" }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    const lead = args.p_lead as Record<string, unknown>;
+    expect(lead.areas_of_interest).toBeNull();
+    expect(lead.budget).toBeNull();
+  });
+
+  it("respects the business's storage preferences for transcript/summary", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-5", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness({ store_transcripts: false, store_summaries: false }),
+      conversationId: "conv-5",
+      rawBody: makePayload({ caller_category: "unclear" }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    const call = args.p_call as Record<string, unknown>;
+    expect(call.transcript).toBeNull();
+    expect(call.summary).toBeNull();
+  });
+
+  it("falls back to unclear (still notifying, per default notifyOnCategories) on a malformed caller_category", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-6", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    const result = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-6",
+      rawBody: makePayload({ caller_category: "not_a_real_category" }),
+      log: noopLog,
+    });
+
+    expect(result.ok).toBe(true);
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_call as Record<string, unknown>).caller_category).toBe("unclear");
+    // "unclear" is in the default notifyOnCategories list.
+    expect((args.p_notifications as unknown[]).length).toBeGreaterThan(0);
+  });
+
+  it("surfaces the RPC's error message on failure rather than throwing", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: null, error: { message: "db exploded" } });
+    const supabase = makeMockSupabase(rpc);
+
+    const result = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-7",
+      rawBody: makePayload({ caller_category: "buyer", buyer_name: "Tyrone" }),
+      log: noopLog,
+    });
+
+    expect(result).toEqual({ ok: false, reason: "db exploded" });
+  });
+
+  it("uses the caller-stated callback number even when it differs from the Twilio caller ID", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-8", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-8",
+      // Twilio caller ID is +15555550199 (set in makePayload's default
+      // metadata); the caller explicitly asked to be reached elsewhere.
+      rawBody: makePayload({
+        caller_category: "buyer",
+        buyer_name: "Tyrone",
+        buyer_phone_number: "(555) 999-8888",
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    const caller = args.p_caller as Record<string, unknown>;
+    expect(caller.phone).toBe("+15559998888");
+    // calls.caller_phone still independently records the actual line the
+    // call came from.
+    expect((args.p_call as Record<string, unknown>).caller_phone).toBe("+15555550199");
+  });
+
+  it("does not treat Twilio caller ID as a usable callback number when the caller gave none", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-9", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    const result = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-9",
+      // caller_category=buyer but no buyer_phone_number at all — the
+      // caller never gave/confirmed a callback number, even though Twilio
+      // caller ID is present in metadata (as always).
+      rawBody: makePayload({ caller_category: "buyer", buyer_name: "Tyrone" }),
+      log: noopLog,
+    });
+
+    expect(result.ok).toBe(true);
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect(args.p_caller).toBeNull();
+    expect((args.p_call as Record<string, unknown>).call_outcome).toBe("incomplete");
+  });
+
+  it("falls back through buyer/seller phone and name when caller_category fails validation but type-specific fields are populated", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-10", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-10",
+      rawBody: makePayload({
+        // Malformed casing fails the strict allowlist check and falls back
+        // to "unclear" — but buyer_* fields are still fully populated.
+        caller_category: "Buyer",
+        buyer_name: "Tyrone",
+        buyer_phone_number: "(555) 123-4567",
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_call as Record<string, unknown>).caller_category).toBe("unclear");
+    const caller = args.p_caller as Record<string, unknown>;
+    expect(caller).not.toBeNull();
+    expect(caller.phone).toBe("+15551234567");
+    expect(caller.name).toBe("Tyrone");
+  });
+
+  it("also recovers buyer/seller contact fields when caller_category VALIDLY resolves to unclear (not just a malformed extraction)", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-12", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-12",
+      rawBody: makePayload({
+        // A genuine, validly-extracted "unclear" — not a formatting defect —
+        // but the model still filled in buyer_* fields.
+        caller_category: "unclear",
+        seller_name: "Pat",
+        seller_phone_number: "(555) 987-6543",
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_call as Record<string, unknown>).caller_category).toBe("unclear");
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("unreviewed");
+    const caller = args.p_caller as Record<string, unknown>;
+    expect(caller).not.toBeNull();
+    expect(caller.phone).toBe("+15559876543");
+    expect(caller.name).toBe("Pat");
+  });
+
+  it("does not guess when buyer and seller fields disagree during unclear-category recovery — flags for review instead", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-13", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    const result = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-13",
+      rawBody: makePayload({
+        caller_category: "unclear",
+        buyer_name: "Tyrone",
+        buyer_phone_number: "(555) 123-4567",
+        seller_name: "Pat",
+        seller_phone_number: "(555) 987-6543",
+      }),
+      log: noopLog,
+    });
+
+    expect(result.ok).toBe(true);
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    // Neither value is guessed — no caller row at all, since phone
+    // couldn't be reconciled.
+    expect(args.p_caller).toBeNull();
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("flagged");
+    expect((args.p_call as Record<string, unknown>).call_outcome).toBe("incomplete");
+  });
+
+  it("does not flag a conflict when buyer and seller fields happen to agree", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-14", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-14",
+      rawBody: makePayload({
+        caller_category: "unclear",
+        buyer_name: "Tyrone",
+        buyer_phone_number: "(555) 123-4567",
+        seller_phone_number: "(555) 123-4567", // same number, not a conflict
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("unreviewed");
+    const caller = args.p_caller as Record<string, unknown>;
+    expect(caller.phone).toBe("+15551234567");
+  });
+
+  it("accepts a callback_from_bo claim when transcript_summary independently supports it", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-15", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-15",
+      rawBody: {
+        type: "post_call_transcription",
+        data: {
+          transcript: [],
+          analysis: {
+            data_collection_results: {
+              caller_category: { data_collection_id: "caller_category", rationale: "x", value: "buyer" },
+              callback_reason: { data_collection_id: "callback_reason", rationale: "x", value: "callback_from_bo" },
+              buyer_name: { data_collection_id: "buyer_name", rationale: "x", value: "Tyrone" },
+            },
+            transcript_summary: "Caller explicitly says they're returning a call from Bo.",
+          },
+          metadata: {
+            start_time_unix_secs: 1700000000,
+            call_duration_secs: 90,
+            phone_call: { agent_number: "+15555550100", external_number: "+15555550199", direction: "inbound" },
+          },
+        },
+      },
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_lead as Record<string, unknown>).callback_reason).toBe("callback_from_bo");
+  });
+
+  it("downgrades a callback_from_bo claim with no supporting transcript evidence to unclear", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-16", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-16",
+      rawBody: makePayload({
+        caller_category: "buyer",
+        callback_reason: "callback_from_bo",
+        buyer_name: "Tyrone",
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    // makePayload's default transcript_summary is "A summary." — no Bo
+    // evidence anywhere.
+    expect((args.p_lead as Record<string, unknown>).callback_reason).toBe("unclear");
+  });
+
+  it("downgrades a callback_reason that contradicts caller_category to unclear, rather than trusting it at face value", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-11", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-11",
+      // A plain buyer call, but the extraction contradictorily also
+      // claims existing_client_urgent — should not be trusted, and must
+      // not elevate urgency on that basis alone.
+      rawBody: makePayload({
+        caller_category: "buyer",
+        callback_reason: "existing_client_urgent",
+        buyer_name: "Tyrone",
+        buyer_phone_number: "(555) 123-4567",
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    const lead = args.p_lead as Record<string, unknown>;
+    expect(lead.callback_reason).toBe("unclear");
+    expect(lead.urgency).not.toBe("high");
+  });
+});

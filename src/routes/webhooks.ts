@@ -102,7 +102,8 @@
  * `post_call_transcription` — the one this design depends on; the only
  * event type whose payload shape has actually been exercised end-to-end
  * in this project. Full pipeline: version/environment approval check,
- * durable idempotent recording, mark-processed.
+ * durable idempotent recording, calls/callers/leads/notifications write
+ * (src/lib/postCallProcessing.ts), mark-processed.
  *
  * Per-request flow, in order — each step can only run if the previous one
  * passed:
@@ -136,45 +137,53 @@
  *      uniqueness conflict on retried delivery must NOT always mean
  *      "already processed, skip"). `call_initiation_failure` records only
  *      its allowlisted fields (see above), not the raw payload verbatim.
+ *   5a. `post_call_transcription` only: extract and validate Data
+ *       Collection/Success Evaluation results (src/lib/
+ *       postCallExtraction.ts) and atomically write calls/callers/leads/
+ *       notifications (record_post_call_result RPC,
+ *       src/lib/postCallProcessing.ts) — see that file's own header
+ *       comment for the full extraction/validation/fail-safe design.
+ *       `call_initiation_failure` carries no analysis and skips this step
+ *       entirely, going straight to step 6.
  *   6. Log the outcome (resolved business_id, event type, conversation_id
  *      — never the full raw payload, which carries the transcript and
  *      caller PII), mark the event `processed` (releasing its processing
- *      claim), and return 200 — but only once that update is verified to
- *      have actually affected the claimed row. Supabase does not surface
- *      a zero-row UPDATE as an error, so a lost claim (this request's
- *      lease lapsed and another request reclaimed the row before the
- *      UPDATE ran) would look identical to success unless the affected
- *      row is explicitly selected back and counted. If it wasn't
- *      affected — error or zero rows — this route returns 5xx instead of
- *      200, so the sender has a reason to redeliver; there is no internal
- *      worker that otherwise revisits an abandoned `received` row (see
- *      the paragraph below on that standing gap). Steps 5–6 are shared by
- *      `post_call_transcription` and `call_initiation_failure`.
+ *      claim) ONLY if step 5a succeeded (or was skipped), and return 200 —
+ *      but only once that update is verified to have actually affected the
+ *      claimed row. Supabase does not surface a zero-row UPDATE as an
+ *      error, so a lost claim (this request's lease lapsed and another
+ *      request reclaimed the row before the UPDATE ran) would look
+ *      identical to success unless the affected row is explicitly selected
+ *      back and counted. If step 5a failed, the row is marked `failed`
+ *      instead (same fencing-token guard) and this route returns 5xx; if
+ *      the `processed`/`failed` UPDATE itself wasn't affected — error or
+ *      zero rows — this route also returns 5xx, so the sender has a reason
+ *      to redeliver either way; there is no internal worker that otherwise
+ *      revisits an abandoned `received` row (see the paragraph below on
+ *      that standing gap). Steps 5–6 are shared by `post_call_transcription`
+ *      and `call_initiation_failure`; step 5a is `post_call_transcription`
+ *      only.
  *
- * Step 6's "processed" transition is a stub-appropriate stand-in for real
- * downstream work, not a placeholder to skip: record_webhook_event leaves
- * every row `received` with an active claim, and nothing else in this
- * codebase ever advances that status. Without an explicit transition here,
- * every event — success or not — would sit `received` until its 300s lease
- * expires, at which point a genuine ElevenLabs redelivery becomes
- * indistinguishable from "still being processed" and gets silently
- * reclaimed and re-logged. Once real calls/leads/notifications writes
- * exist, that work and this status transition must happen together
- * (`processed` only once downstream writes actually succeed; `failed`
- * otherwise) — per this phase's explicit scope, there is no downstream
- * work yet, so logging IS the entire unit of work and can't itself fail,
- * making an immediate `processed` transition correct today. The one piece
- * of ARCHITECTURE.md's Phase 7 atomicity requirement (calls/leads/
- * notifications must all succeed or fail together with the webhook_events
- * write) that's actually relevant yet is record_webhook_event's own
- * atomicity — there's nothing else to wrap in the same transaction until
- * that processing exists.
+ * Step 6's `processed`/`failed` branch is what ARCHITECTURE.md's Phase 7
+ * atomicity requirement (calls/leads/notifications must all succeed or fail
+ * together with the webhook_events write) actually resolves to in this
+ * codebase: record_post_call_result (step 5a) is its own single-transaction
+ * atomic write across calls/callers/leads/notifications, and is fully
+ * idempotent (ON CONFLICT DO NOTHING/DO UPDATE against stable keys — see
+ * its migration's comment) — so a crash between step 5a succeeding and this
+ * step's UPDATE leaves the row `received` with an expired claim, and a
+ * redelivery safely reclaims and reprocesses it with zero duplicate rows,
+ * rather than needing webhook_events' own status folded into the same
+ * transaction as record_post_call_result.
  *
- * "Return fast (2xx) and process heavier work asynchronously" — not yet
- * applicable: everything this route currently does (one signature check,
- * one indexed lookup, one atomic upsert) is already fast. Deferred/async
- * processing becomes relevant once real downstream work (transcript
- * parsing, notification composition) exists to defer.
+ * "Return fast (2xx) and process heavier work asynchronously" — still not
+ * applicable: step 5a's extraction/validation is synchronous, in-process
+ * work over an already-delivered payload (no further network calls beyond
+ * the one atomic Supabase RPC), not a slow background job. Deferred/async
+ * processing would become relevant for genuinely slow downstream work (e.g.
+ * the not-yet-built SMS/email sending worker that drains the `notifications`
+ * outbox this route now populates — see ARCHITECTURE.md's "Recommended
+ * architecture" and §7).
  *
  * Standing gap, not fixed here: correctness for an abandoned claim
  * (original request crashed after record_webhook_event but before the
@@ -207,6 +216,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 // its own error handling — not just fail this one route.
 import type { verifyElevenLabsSignature as VerifyElevenLabsSignatureFn } from "../lib/elevenlabsWebhookAuth";
 import type { supabase as SupabaseClientInstance } from "../lib/supabase";
+import type { processPostCallTranscription as ProcessPostCallTranscriptionFn } from "../lib/postCallProcessing";
 
 // Fastify's content-type parser (registered below) captures the exact
 // bytes ElevenLabs signed, before JSON parsing — the parsed-then-
@@ -420,6 +430,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
     let verifyElevenLabsSignature: typeof VerifyElevenLabsSignatureFn;
     let elevenLabsWebhookSecret: string;
     let supabase: typeof SupabaseClientInstance;
+    let processPostCallTranscription: typeof ProcessPostCallTranscriptionFn;
     try {
       ({
         verifyElevenLabsSignature,
@@ -428,6 +439,11 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
       } = require("../lib/elevenlabsWebhookAuth"));
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       ({ supabase } = require("../lib/supabase"));
+      // Pulls in config.ts (eager env validation) transitively — same
+      // reasoning as the two requires above, deferred until a request
+      // actually arrives.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      ({ processPostCallTranscription } = require("../lib/postCallProcessing"));
     } catch (err) {
       log.error(
         { err: err instanceof Error ? err.message : String(err) },
@@ -460,7 +476,9 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
 
     const { data: business, error: businessLookupError } = await supabase
       .from("businesses")
-      .select("business_id, approved_agent_version_id, approved_agent_environment")
+      .select(
+        "business_id, approved_agent_version_id, approved_agent_environment, store_transcripts, store_recordings, store_summaries, notification_channels, notification_recipient_phone, notification_recipient_email"
+      )
       .eq("agent_id", parsed.agentId)
       .maybeSingle();
 
@@ -579,9 +597,6 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(200).send({ received: true, duplicate: true });
     }
 
-    // Stub for now, per this phase's explicit scope — no calls/leads/
-    // notifications writes yet, just confirmation the event was durably
-    // recorded and which business it resolved to.
     log.info(
       {
         businessId: business.business_id,
@@ -592,8 +607,65 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
       "webhook event received and recorded"
     );
 
-    // Logging is the entire unit of work today (see this file's header
-    // comment), and it cannot itself fail — so it's always safe to mark
+    // post_call_transcription only: write calls/callers/leads/notifications
+    // (record_post_call_result, 20260808120000) before this event is
+    // allowed to be marked processed — per this file's header comment,
+    // "processed only once downstream writes actually succeed; failed
+    // otherwise." call_initiation_failure carries no analysis to process
+    // (see buildCallInitiationFailureAllowlist above) and goes straight to
+    // the processed transition, unchanged from before this was added.
+    let downstreamWriteFailureReason: string | null = null;
+    if (parsed.type === "post_call_transcription") {
+      const result = await processPostCallTranscription({
+        supabase,
+        business,
+        conversationId: parsed.conversationId,
+        rawBody: request.body,
+        log,
+      });
+      if (!result.ok) {
+        downstreamWriteFailureReason = result.reason;
+      } else {
+        log.info(
+          {
+            businessId: business.business_id,
+            conversationId: parsed.conversationId,
+            callId: result.callId,
+            alreadyExisted: result.alreadyExisted,
+          },
+          "post_call_transcription: calls/callers/leads/notifications recorded"
+        );
+      }
+    }
+
+    if (downstreamWriteFailureReason !== null) {
+      // Mirrors the fencing-token pattern below: only this request's own
+      // still-valid claim may transition the row, and only to 'failed' —
+      // never 'processed' when the downstream write it was supposed to
+      // gate did not actually succeed. A non-2xx response (below) gives
+      // ElevenLabs a reason to redeliver, which will reclaim this same
+      // 'failed' row and try the whole pipeline again — safely, since
+      // record_post_call_result is idempotent (see its migration's
+      // comment).
+      const { error: markFailedError } = await supabase
+        .from("webhook_events")
+        .update({ processing_status: "failed", processing_claimed_at: null, processing_claimed_by: null })
+        .eq("webhook_event_id", recorded[0].webhook_event_id)
+        .eq("processing_claimed_by", claimant);
+      log.error(
+        {
+          err: downstreamWriteFailureReason,
+          markFailedErr: markFailedError?.message,
+          webhookEventId: recorded[0].webhook_event_id,
+        },
+        "post_call_transcription: failed to record calls/callers/leads/notifications"
+      );
+      return reply.code(500).send({ error: "internal error" });
+    }
+
+    // Logging (and, for post_call_transcription, the downstream write
+    // above) is the entire unit of work today, and it cannot itself fail
+    // without already having returned above — so it's always safe to mark
     // the event processed immediately after. Filtered on this request's
     // own claimant so a lease that already lapsed and was reclaimed by
     // someone else can't have its outcome overwritten by this stale

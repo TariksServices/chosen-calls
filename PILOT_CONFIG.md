@@ -181,17 +181,19 @@ a footnote.
 ## Buyer qualification
 
 - **Required questions:** name, phone number, whether they're already
-  working with an agent, preapproval status, general area/price range,
-  reason for calling. Validated against a fixed 9-value allowlist shared
+  working with an agent, preapproval status, general area, budget/price
+  range, reason for calling — area and budget are asked as two separate
+  questions (Section 4.1 of the spoken prompt), not one combined question.
+  Validated against a fixed 10-value allowlist shared
   with the optional questions below (`name`, `phone_number`,
   `already_working_with_agent`, `preapproval_status`,
-  `area_or_price_range`, `reason_for_calling`, `timeline`,
+  `area`, `budget`, `reason_for_calling`, `timeline`,
   `financing_type`, `specific_property_interest`) — unknown values,
   duplicates, blank entries, and an empty list all fail startup, so an env
   override can't silently reduce this to nothing. **On top of that
   allowlist check, the resulting list is required to contain every field
   the qualification rule below structurally depends on** — `name`,
-  `phone_number`, `already_working_with_agent`, `area_or_price_range`,
+  `phone_number`, `already_working_with_agent`, `area`, `budget`,
   `reason_for_calling`, and at least one of `preapproval_status`/`timeline`
   — an override that drops any of these fails startup even if every
   remaining question is otherwise valid. ⚠️ PLACEHOLDER — CONFIRM WITH BO
@@ -1279,6 +1281,28 @@ than silently assumed to be handled:
   resurrect" means. If restoring cancelled notifications is ever wanted,
   it needs a real decision — a confirmed staleness cutoff, an explicit
   operator-approval step, or both — not a guess baked into a trigger.
+- **The spam/wrong_number misclassification safety net and the
+  callback_from_bo/bo_requested_transfer evidence check
+  (`src/lib/postCallExtraction.ts`'s `detectPossibleMisclassification` and
+  `isCallbackReasonConsistentWithCategory`) are keyword-based, not real
+  semantic analysis, and have inherent false-positive/false-negative
+  limits that no amount of keyword tuning fully closes.** Both check
+  `transcript_summary`/`caller_summary` text against a fixed regex of
+  real-estate/Bo-related words. A caller who genuinely wants to buy or sell
+  but whose transcript summary happens not to contain any listed keyword
+  ("I'm looking to relocate for work" with no "buy"/"house"/"property"
+  mentioned) produces a false negative — the safety net stays silent. A
+  wrong-number or spam call whose summary happens to mention an unrelated
+  keyword (e.g. someone explaining "wrong house number") produces a false
+  positive — an unnecessary review flag. The asymmetric cost (a missed real
+  lead is much worse than an extra reviewed call) is why the keyword lists
+  are deliberately broad rather than narrow, but broad keywords still can't
+  substitute for actually understanding what was said. A materially
+  stronger version of either check would need real semantic
+  analysis/classification of the transcript content — a separate LLM call
+  or equivalent — which is out of scope for this fix and not built here.
+  Accepted as a real, permanent limitation of a fast, dependency-free
+  heuristic, not a bug to keep chasing with more regex.
 
 ### Accepted limitations (not config bugs — future application code or operational practice, not more validation)
 
