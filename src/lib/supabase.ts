@@ -463,6 +463,30 @@ export type RecordWebhookEventArgs = {
   p_received_lease_seconds?: number;
 };
 
+// Args/Returns for record_post_call_result
+// (20260808120000_record_post_call_result.sql) — the atomic calls/callers/
+// leads/notifications writer called from src/lib/postCallProcessing.ts
+// after record_webhook_event succeeds, for post_call_transcription only.
+// p_call/p_caller/p_lead are jsonb on the Postgres side (loosely typed
+// there deliberately — see that migration's comment); typed as plain
+// `object`/`null` here rather than duplicating CallsInsert/CallersInsert/
+// LeadsInsert's exact shape a second time, since postCallProcessing.ts
+// builds these objects using those very types before this call and the
+// duplication would only be able to drift, not add safety.
+export type RecordPostCallResultArgs = {
+  p_business_id: string;
+  p_conversation_id: string;
+  p_call: object;
+  p_caller: object | null;
+  p_lead: object | null;
+  p_notifications: { type: NotificationType; recipient: string }[];
+};
+
+export type RecordPostCallResultRow = {
+  call_id: string;
+  already_existed: boolean;
+};
+
 // Matches the shape @supabase/supabase-js expects from `supabase gen types
 // typescript`, so createClient<Database>() gives real `.from("calls")`
 // autocomplete and type-checking without needing a live project to
@@ -536,6 +560,10 @@ export interface Database {
       record_webhook_event: {
         Args: RecordWebhookEventArgs;
         Returns: WebhookEventsRow[];
+      };
+      record_post_call_result: {
+        Args: RecordPostCallResultArgs;
+        Returns: RecordPostCallResultRow[];
       };
     };
   };

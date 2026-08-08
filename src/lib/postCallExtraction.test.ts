@@ -1,0 +1,665 @@
+import { describe, it, expect } from "vitest";
+import {
+  isCallerCategory,
+  isCallbackReason,
+  extractDataCollectionResults,
+  extractEvaluationCriteriaResults,
+  extractCallMetadata,
+  extractTranscript,
+  extractSummary,
+  resolveCallerCategory,
+  resolveCallbackReason,
+  resolveConfidence,
+  normalizePhoneNumber,
+  normalizeEmail,
+  extractBuyerAnswers,
+  extractSellerAnswers,
+  extractExistingClientAnswers,
+  extractVendorAnswers,
+  extractSharedAnswers,
+  detectPossibleMisclassification,
+  resolveCallOutcome,
+  isBuyerQualified,
+  isSellerQualified,
+  resolveLeadUrgency,
+  reconcileBuyerSellerField,
+  type QualificationRule,
+} from "./postCallExtraction";
+
+// Builds a minimal post_call_transcription-shaped payload with the given
+// data_collection_results values, matching ElevenLabs' documented shape
+// (each entry: {data_collection_id, rationale, value, json_schema}).
+function payloadWithDataCollection(values: Record<string, unknown>): unknown {
+  const data_collection_results: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(values)) {
+    data_collection_results[key] = { data_collection_id: key, rationale: "because", value };
+  }
+  return {
+    type: "post_call_transcription",
+    data: { analysis: { data_collection_results } },
+  };
+}
+
+describe("isCallerCategory / isCallbackReason", () => {
+  it("accepts every allowlisted value", () => {
+    for (const category of ["buyer", "seller", "existing_client", "vendor", "wrong_number", "spam", "unclear"]) {
+      expect(isCallerCategory(category)).toBe(true);
+    }
+  });
+  it("rejects unknown strings, numbers, null, undefined", () => {
+    expect(isCallerCategory("prospect")).toBe(false);
+    expect(isCallerCategory(42)).toBe(false);
+    expect(isCallerCategory(null)).toBe(false);
+    expect(isCallerCategory(undefined)).toBe(false);
+  });
+  it("accepts every allowlisted callback reason and rejects anything else", () => {
+    for (const reason of [
+      "qualified_buyer",
+      "qualified_seller",
+      "existing_client_urgent",
+      "callback_from_bo",
+      "bo_requested_transfer",
+      "unclear",
+    ]) {
+      expect(isCallbackReason(reason)).toBe(true);
+    }
+    expect(isCallbackReason("maybe_qualified")).toBe(false);
+    expect(isCallbackReason(true)).toBe(false);
+  });
+});
+
+describe("extractDataCollectionResults", () => {
+  it("returns an empty map when data/analysis/data_collection_results is missing at any depth", () => {
+    expect(extractDataCollectionResults(null)).toEqual({});
+    expect(extractDataCollectionResults({})).toEqual({});
+    expect(extractDataCollectionResults({ data: {} })).toEqual({});
+    expect(extractDataCollectionResults({ data: { analysis: {} } })).toEqual({});
+    expect(extractDataCollectionResults({ data: { analysis: { data_collection_results: null } } })).toEqual({});
+  });
+
+  it("extracts value and rationale per field, tolerating malformed entries", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({ caller_category: "buyer", buyer_name: "Tyrone" })
+    );
+    expect(results.caller_category.value).toBe("buyer");
+    expect(results.caller_category.rationale).toBe("because");
+    expect(results.buyer_name.value).toBe("Tyrone");
+  });
+
+  it("does not throw on a non-object entry for a field", () => {
+    const raw = { data: { analysis: { data_collection_results: { caller_category: "not an object" } } } };
+    const results = extractDataCollectionResults(raw);
+    expect(results.caller_category.value).toBeUndefined();
+    expect(results.caller_category.rationale).toBeNull();
+  });
+});
+
+describe("extractEvaluationCriteriaResults", () => {
+  it("returns an empty map when missing (expected — Success Evaluation is unapproved/draft)", () => {
+    expect(extractEvaluationCriteriaResults({ data: { analysis: {} } })).toEqual({});
+  });
+
+  it("only accepts the three documented result values", () => {
+    const raw = {
+      data: {
+        analysis: {
+          evaluation_criteria_results: {
+            no_transfer_offered: { criteria_id: "no_transfer_offered", result: "success", rationale: "ok" },
+            disclosed_automated: { criteria_id: "disclosed_automated", result: "bogus_value", rationale: "ok" },
+          },
+        },
+      },
+    };
+    const results = extractEvaluationCriteriaResults(raw);
+    expect(results.no_transfer_offered.result).toBe("success");
+    expect(results.disclosed_automated.result).toBeNull();
+  });
+});
+
+describe("extractCallMetadata", () => {
+  it("extracts start time, duration, and inbound phone_call fields", () => {
+    const raw = {
+      data: {
+        metadata: {
+          start_time_unix_secs: 1700000000,
+          call_duration_secs: 125,
+          phone_call: { agent_number: "+15555550100", external_number: "+15555550199", direction: "inbound" },
+        },
+      },
+    };
+    const metadata = extractCallMetadata(raw);
+    expect(metadata.startTime).toEqual(new Date(1700000000 * 1000));
+    expect(metadata.durationSeconds).toBe(125);
+    expect(metadata.callerPhone).toBe("+15555550199");
+    expect(metadata.calledPhone).toBe("+15555550100");
+  });
+
+  it("does not trust phone_call fields on an outbound call", () => {
+    const raw = {
+      data: {
+        metadata: {
+          phone_call: { agent_number: "+15555550100", external_number: "+15555550199", direction: "outbound" },
+        },
+      },
+    };
+    const metadata = extractCallMetadata(raw);
+    expect(metadata.callerPhone).toBeNull();
+    expect(metadata.calledPhone).toBeNull();
+  });
+
+  it("degrades every field independently to null rather than discarding the whole block", () => {
+    const metadata = extractCallMetadata({ data: { metadata: { start_time_unix_secs: "not a number" } } });
+    expect(metadata.startTime).toBeNull();
+    expect(metadata.durationSeconds).toBeNull();
+    expect(metadata.callerPhone).toBeNull();
+  });
+});
+
+describe("extractTranscript / extractSummary", () => {
+  it("extracts transcript as an array and summary as a string", () => {
+    const raw = { data: { transcript: [{ role: "agent", message: "hi" }], analysis: { transcript_summary: "A call." } } };
+    expect(extractTranscript(raw)).toEqual([{ role: "agent", message: "hi" }]);
+    expect(extractSummary(raw)).toBe("A call.");
+  });
+
+  it("returns null for a missing or malformed transcript/summary", () => {
+    expect(extractTranscript({ data: { transcript: "not an array" } })).toBeNull();
+    expect(extractSummary({ data: { analysis: { transcript_summary: "" } } })).toBeNull();
+    expect(extractSummary({})).toBeNull();
+  });
+});
+
+describe("resolveCallerCategory — fail safe to unclear", () => {
+  it("returns the valid extracted category", () => {
+    const results = extractDataCollectionResults(payloadWithDataCollection({ caller_category: "seller" }));
+    expect(resolveCallerCategory(results)).toEqual({ category: "seller", wasValidExtraction: true });
+  });
+
+  it("falls back to unclear when the field is missing entirely (null case)", () => {
+    expect(resolveCallerCategory({})).toEqual({ category: "unclear", wasValidExtraction: false });
+  });
+
+  it("falls back to unclear when the value is not in the allowlist (malformed case)", () => {
+    const results = extractDataCollectionResults(payloadWithDataCollection({ caller_category: "prospective_buyer" }));
+    expect(resolveCallerCategory(results)).toEqual({ category: "unclear", wasValidExtraction: false });
+  });
+
+  it("falls back to unclear when the value is the wrong JS type (e.g. a number)", () => {
+    const results = extractDataCollectionResults(payloadWithDataCollection({ caller_category: 7 }));
+    expect(resolveCallerCategory(results)).toEqual({ category: "unclear", wasValidExtraction: false });
+  });
+});
+
+describe("resolveCallbackReason — fail safe to unclear", () => {
+  const noEvidence = { isQualifiedBuyer: false, isQualifiedSeller: false, transcriptSummary: null, sharedSummary: null };
+  const boEvidenceInTranscript = { ...noEvidence, transcriptSummary: "Caller says they're returning Bo's call." };
+  const boEvidenceInSharedSummary = { ...noEvidence, sharedSummary: "returning a call from Bo" };
+
+  it("falls back to unclear when missing (partial answer case)", () => {
+    expect(resolveCallbackReason({}, "buyer", noEvidence)).toEqual({
+      callbackReason: "unclear",
+      wasValidExtraction: false,
+    });
+  });
+
+  it("rejects existing_client_urgent for a non-existing_client category", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({ callback_reason: "existing_client_urgent" })
+    );
+    expect(resolveCallbackReason(results, "vendor", noEvidence).wasValidExtraction).toBe(false);
+  });
+
+  it("accepts existing_client_urgent for existing_client", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({ callback_reason: "existing_client_urgent" })
+    );
+    expect(resolveCallbackReason(results, "existing_client", noEvidence)).toEqual({
+      callbackReason: "existing_client_urgent",
+      wasValidExtraction: true,
+    });
+  });
+
+  it("always accepts unclear regardless of category or evidence", () => {
+    const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "unclear" }));
+    expect(resolveCallbackReason(results, "spam", noEvidence)).toEqual({
+      callbackReason: "unclear",
+      wasValidExtraction: true,
+    });
+  });
+
+  describe("qualified_buyer / qualified_seller — reconciled against the calculated qualification result", () => {
+    it("accepts qualified_buyer when category matches AND the calculated result says qualified", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "qualified_buyer" }));
+      expect(
+        resolveCallbackReason(results, "buyer", { ...noEvidence, isQualifiedBuyer: true })
+      ).toEqual({ callbackReason: "qualified_buyer", wasValidExtraction: true });
+    });
+
+    it("downgrades qualified_buyer to unclear when the calculated result contradicts it (self-contradictory record)", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "qualified_buyer" }));
+      // category matches, but isQualifiedBuyer is false — the calculated
+      // result must win over the model's self-reported label.
+      expect(resolveCallbackReason(results, "buyer", { ...noEvidence, isQualifiedBuyer: false }).wasValidExtraction).toBe(
+        false
+      );
+    });
+
+    it("downgrades qualified_buyer to unclear when category doesn't even match, regardless of the calculated result", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "qualified_buyer" }));
+      expect(
+        resolveCallbackReason(results, "seller", { ...noEvidence, isQualifiedBuyer: true }).wasValidExtraction
+      ).toBe(false);
+    });
+
+    it("accepts qualified_seller only when category matches AND the calculated result says qualified", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "qualified_seller" }));
+      expect(
+        resolveCallbackReason(results, "seller", { ...noEvidence, isQualifiedSeller: true })
+      ).toEqual({ callbackReason: "qualified_seller", wasValidExtraction: true });
+      expect(
+        resolveCallbackReason(results, "seller", { ...noEvidence, isQualifiedSeller: false }).wasValidExtraction
+      ).toBe(false);
+    });
+  });
+
+  describe("callback_from_bo / bo_requested_transfer — require independent transcript evidence", () => {
+    it("rejects the claim with no supporting evidence anywhere, even for an otherwise-valid category", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "callback_from_bo" }));
+      expect(resolveCallbackReason(results, "buyer", noEvidence).wasValidExtraction).toBe(false);
+    });
+
+    it("accepts the claim when transcript_summary independently mentions Bo", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "callback_from_bo" }));
+      expect(resolveCallbackReason(results, "buyer", boEvidenceInTranscript)).toEqual({
+        callbackReason: "callback_from_bo",
+        wasValidExtraction: true,
+      });
+    });
+
+    it("accepts the claim when only caller_summary (shared field) mentions Bo", () => {
+      const results = extractDataCollectionResults(
+        payloadWithDataCollection({ callback_reason: "bo_requested_transfer" })
+      );
+      expect(resolveCallbackReason(results, "vendor", boEvidenceInSharedSummary).wasValidExtraction).toBe(true);
+    });
+
+    it("rejects the claim for wrong_number/spam even with supporting evidence text present", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "callback_from_bo" }));
+      expect(resolveCallbackReason(results, "spam", boEvidenceInTranscript).wasValidExtraction).toBe(false);
+      expect(resolveCallbackReason(results, "wrong_number", boEvidenceInTranscript).wasValidExtraction).toBe(false);
+    });
+
+    it("accepts the claim for any other category (buyer/seller/existing_client/vendor/unclear) given evidence", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "callback_from_bo" }));
+      for (const category of ["buyer", "seller", "existing_client", "vendor", "unclear"] as const) {
+        expect(resolveCallbackReason(results, category, boEvidenceInTranscript).wasValidExtraction).toBe(true);
+      }
+    });
+  });
+});
+
+describe("resolveConfidence", () => {
+  it("returns null when no confidence-shaped field exists (the documented ElevenLabs shape has none)", () => {
+    const results = extractDataCollectionResults(payloadWithDataCollection({ caller_category: "buyer" }));
+    expect(resolveConfidence(results)).toBeNull();
+  });
+
+  it("accepts a numeric confidence in [0,1] if one is ever present, defensively", () => {
+    const results = extractDataCollectionResults(payloadWithDataCollection({ caller_category: "buyer" }));
+    (results.caller_category as unknown as { confidence: number }).confidence = 0.87;
+    expect(resolveConfidence(results)).toBe(0.87);
+  });
+
+  it("rejects an out-of-range or non-numeric confidence value", () => {
+    const results = extractDataCollectionResults(payloadWithDataCollection({ caller_category: "buyer" }));
+    (results.caller_category as unknown as { confidence: number }).confidence = 1.5;
+    expect(resolveConfidence(results)).toBeNull();
+  });
+});
+
+describe("normalizePhoneNumber", () => {
+  it("normalizes a plain 10-digit US number to E.164", () => {
+    expect(normalizePhoneNumber("(555) 123-4567")).toBe("+15551234567");
+  });
+  it("normalizes an 11-digit number already carrying a leading 1", () => {
+    expect(normalizePhoneNumber("1-555-123-4567")).toBe("+15551234567");
+  });
+  it("accepts an already-E.164 value", () => {
+    expect(normalizePhoneNumber("+15551234567")).toBe("+15551234567");
+  });
+  it("rejects a garbled/short transcription, e.g. the real 9-digit misread from a live test call", () => {
+    expect(normalizePhoneNumber("436-891-234")).toBeNull();
+  });
+  it("rejects too many digits, non-string input, and empty string", () => {
+    expect(normalizePhoneNumber("155512345678901")).toBeNull();
+    expect(normalizePhoneNumber(null)).toBeNull();
+    expect(normalizePhoneNumber(undefined)).toBeNull();
+    expect(normalizePhoneNumber("")).toBeNull();
+  });
+});
+
+describe("normalizeEmail", () => {
+  it("accepts a well-formed email, trimmed", () => {
+    expect(normalizeEmail("  tyrone@example.com  ")).toBe("tyrone@example.com");
+  });
+  it("rejects malformed input and non-strings", () => {
+    expect(normalizeEmail("not-an-email")).toBeNull();
+    expect(normalizeEmail(null)).toBeNull();
+  });
+});
+
+describe("extractBuyerAnswers / extractSellerAnswers — null, partial, and full", () => {
+  it("extracts a fully-populated buyer answer set", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({
+        buyer_name: "Tyrone",
+        buyer_phone_number: "436-891-234", // matches the real test-call transcript's garbled number
+        buyer_already_working_with_agent: false,
+        buyer_preapproval_status: "preapproved",
+        buyer_area: "Fairfax",
+        buyer_budget: "~$1M",
+        buyer_reason_for_calling: "wants to buy a home",
+        buyer_timeline: "3 months",
+      })
+    );
+    const buyer = extractBuyerAnswers(results);
+    expect(buyer.name).toBe("Tyrone");
+    // Garbled/short number fails format validation — treated as no usable
+    // phone number, not passed through as-is.
+    expect(buyer.phoneNumber).toBeNull();
+    expect(buyer.alreadyWorkingWithAgent).toBe(false);
+    expect(buyer.area).toBe("Fairfax");
+    expect(buyer.budget).toBe("~$1M");
+  });
+
+  it("returns all-null for a completely empty extraction (null case)", () => {
+    const buyer = extractBuyerAnswers({});
+    expect(buyer).toEqual({
+      name: null,
+      phoneNumber: null,
+      alreadyWorkingWithAgent: null,
+      preapprovalStatus: null,
+      area: null,
+      budget: null,
+      reasonForCalling: null,
+      timeline: null,
+      financingType: null,
+      specificPropertyInterest: null,
+    });
+  });
+
+  describe("buyer_area / buyer_budget — independently sourced, either/both/neither may be present", () => {
+    it("extracts both when both are given", () => {
+      const results = extractDataCollectionResults(
+        payloadWithDataCollection({ buyer_area: "Fairfax", buyer_budget: "~$1M" })
+      );
+      const buyer = extractBuyerAnswers(results);
+      expect(buyer.area).toBe("Fairfax");
+      expect(buyer.budget).toBe("~$1M");
+    });
+
+    it("extracts area alone when only area is given", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ buyer_area: "Fairfax" }));
+      const buyer = extractBuyerAnswers(results);
+      expect(buyer.area).toBe("Fairfax");
+      expect(buyer.budget).toBeNull();
+    });
+
+    it("extracts budget alone when only budget is given", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ buyer_budget: "~$1M" }));
+      const buyer = extractBuyerAnswers(results);
+      expect(buyer.area).toBeNull();
+      expect(buyer.budget).toBe("~$1M");
+    });
+
+    it("extracts neither as null when neither is given", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ buyer_name: "Tyrone" }));
+      const buyer = extractBuyerAnswers(results);
+      expect(buyer.area).toBeNull();
+      expect(buyer.budget).toBeNull();
+    });
+  });
+
+  it("handles a partial answer set (some fields present, others missing) independently per field", () => {
+    const results = extractDataCollectionResults(payloadWithDataCollection({ buyer_name: "Tyrone" }));
+    const buyer = extractBuyerAnswers(results);
+    expect(buyer.name).toBe("Tyrone");
+    expect(buyer.phoneNumber).toBeNull();
+    expect(buyer.reasonForCalling).toBeNull();
+  });
+
+  it("accepts a Boolean field returned as the string 'true'/'false' (ElevenLabs has no enforced type)", () => {
+    const results = extractDataCollectionResults(payloadWithDataCollection({ buyer_already_working_with_agent: "true" }));
+    expect(extractBuyerAnswers(results).alreadyWorkingWithAgent).toBe(true);
+  });
+
+  it("maps seller_reason_or_timeline (the real §9.1 field id) into reasonOrTimeline", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({ seller_reason_or_timeline: "relocating in 2 months" })
+    );
+    expect(extractSellerAnswers(results).reasonOrTimeline).toBe("relocating in 2 months");
+  });
+});
+
+describe("extractExistingClientAnswers / extractVendorAnswers / extractSharedAnswers", () => {
+  it("extracts existing_client_expressed_urgency verbatim, without judging it", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({ existing_client_expressed_urgency: "needs this resolved before Friday" })
+    );
+    expect(extractExistingClientAnswers(results).expressedUrgency).toBe("needs this resolved before Friday");
+  });
+
+  it("extracts vendor_company", () => {
+    const results = extractDataCollectionResults(payloadWithDataCollection({ vendor_company: "Acme Title Co." }));
+    expect(extractVendorAnswers(results).company).toBe("Acme Title Co.");
+  });
+
+  it("extracts shared fields and normalizes caller_phone_number/caller_email", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({
+        caller_name: "Pat",
+        caller_phone_number: "(555) 987-6543",
+        caller_email: "pat@example.com",
+        caller_summary: "Wants a callback from Bo.",
+      })
+    );
+    const shared = extractSharedAnswers(results);
+    expect(shared.name).toBe("Pat");
+    expect(shared.phoneNumber).toBe("+15559876543");
+    expect(shared.email).toBe("pat@example.com");
+    expect(shared.summary).toBe("Wants a callback from Bo.");
+  });
+});
+
+describe("reconcileBuyerSellerField — refuses to guess between conflicting buyer/seller values", () => {
+  it("returns null with no conflict when neither side has a value", () => {
+    expect(reconcileBuyerSellerField(null, null)).toEqual({ value: null, conflict: false });
+  });
+
+  it("returns the buyer value when only buyer has one", () => {
+    expect(reconcileBuyerSellerField("+15551234567", null)).toEqual({ value: "+15551234567", conflict: false });
+  });
+
+  it("returns the seller value when only seller has one", () => {
+    expect(reconcileBuyerSellerField(null, "+15559876543")).toEqual({ value: "+15559876543", conflict: false });
+  });
+
+  it("returns the shared value, no conflict, when both sides agree", () => {
+    expect(reconcileBuyerSellerField("Tyrone", "Tyrone")).toEqual({ value: "Tyrone", conflict: false });
+  });
+
+  it("returns null WITH conflict=true when both sides disagree — does not guess which is correct", () => {
+    expect(reconcileBuyerSellerField("+15551234567", "+15559876543")).toEqual({ value: null, conflict: true });
+    expect(reconcileBuyerSellerField("Tyrone", "Pat")).toEqual({ value: null, conflict: true });
+  });
+});
+
+describe("detectPossibleMisclassification — the spam/wrong_number safety net", () => {
+  it("flags spam/wrong_number when buyer-shaped structured signal is present (contradictory extraction case)", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({
+        caller_category: "spam",
+        buyer_name: "Tyrone",
+        buyer_area: "Fairfax",
+      })
+    );
+    expect(detectPossibleMisclassification("spam", results, null)).toBe(true);
+    expect(detectPossibleMisclassification("wrong_number", results, null)).toBe(true);
+  });
+
+  it("flags on buyer_budget alone, independent of buyer_area", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({ caller_category: "wrong_number", buyer_budget: "~$1M" })
+    );
+    expect(detectPossibleMisclassification("wrong_number", results, null)).toBe(true);
+  });
+
+  it("does not flag spam/wrong_number with no buyer/seller signal anywhere", () => {
+    const results = extractDataCollectionResults(payloadWithDataCollection({ caller_category: "spam" }));
+    expect(detectPossibleMisclassification("spam", results, null)).toBe(false);
+    expect(detectPossibleMisclassification("spam", results, "Caller hung up quickly.")).toBe(false);
+  });
+
+  it("never flags a caller_category that isn't spam/wrong_number, regardless of content", () => {
+    const results = extractDataCollectionResults(payloadWithDataCollection({ buyer_name: "Tyrone" }));
+    expect(detectPossibleMisclassification("buyer", results, null)).toBe(false);
+  });
+
+  it("uses keyword matching, not an arbitrary length floor, for caller_summary", () => {
+    // Short but clearly buyer-shaped — previously missed by the old >=20-char rule.
+    const shortButClear = extractDataCollectionResults(payloadWithDataCollection({ caller_summary: "wants to buy" }));
+    expect(detectPossibleMisclassification("wrong_number", shortButClear, null)).toBe(true);
+
+    // Long but genuinely just a wrong-number explanation, no real-estate content —
+    // previously flagged by the old >=20-char rule regardless of content.
+    const longButIrrelevant = extractDataCollectionResults(
+      payloadWithDataCollection({ caller_summary: "Caller said they dialed the wrong number by mistake, apologized, and hung up." })
+    );
+    expect(detectPossibleMisclassification("wrong_number", longButIrrelevant, null)).toBe(false);
+  });
+
+  it("catches an internally-CONSISTENT misclassification via transcript_summary alone, when every caller-type field is correctly left empty per §9.1's own conditional-population guidance", () => {
+    // No buyer_*/seller_*/caller_summary populated at all — exactly what
+    // §9.1 instructs the extraction model to do when it's confident about
+    // (a wrong) spam/wrong_number classification. Only transcript_summary,
+    // which isn't gated the same way, carries the signal.
+    const results = extractDataCollectionResults(payloadWithDataCollection({ caller_category: "spam" }));
+    expect(detectPossibleMisclassification("spam", results, "Caller wants to buy a three bedroom house in Fairfax")).toBe(
+      true
+    );
+  });
+});
+
+describe("resolveCallOutcome", () => {
+  it("wrong_number/spam are always no_action_needed, regardless of phone number", () => {
+    expect(resolveCallOutcome("wrong_number", true)).toBe("no_action_needed");
+    expect(resolveCallOutcome("spam", false)).toBe("no_action_needed");
+  });
+  it("other categories are message_taken with a usable number, incomplete without one", () => {
+    expect(resolveCallOutcome("buyer", true)).toBe("message_taken");
+    expect(resolveCallOutcome("buyer", false)).toBe("incomplete");
+    expect(resolveCallOutcome("unclear", false)).toBe("incomplete");
+  });
+});
+
+describe("isBuyerQualified / isSellerQualified", () => {
+  const approvedBuyerRule: QualificationRule = {
+    approved: true,
+    disqualifyIfAlreadyWorkingWithAgent: true,
+    requiredForQualification: ["name", "phone_number"],
+    requiresAtLeastOneOf: ["preapproval_status", "timeline"],
+  };
+  const approvedSellerRule: QualificationRule = {
+    approved: true,
+    disqualifyIfAlreadyListedWithAgent: true,
+    requiredForQualification: ["name", "phone_number", "property_address"],
+  };
+
+  it("qualifies a buyer with all required fields and at least one of the optional set", () => {
+    const buyer = extractBuyerAnswers(
+      extractDataCollectionResults(
+        payloadWithDataCollection({
+          buyer_name: "Tyrone",
+          buyer_phone_number: "(555) 123-4567",
+          buyer_preapproval_status: "preapproved",
+        })
+      )
+    );
+    expect(isBuyerQualified(approvedBuyerRule, buyer)).toBe(true);
+  });
+
+  it("never qualifies against an unapproved rule, even with perfect answers", () => {
+    const buyer = extractBuyerAnswers(
+      extractDataCollectionResults(
+        payloadWithDataCollection({
+          buyer_name: "Tyrone",
+          buyer_phone_number: "(555) 123-4567",
+          buyer_timeline: "soon",
+        })
+      )
+    );
+    expect(isBuyerQualified({ ...approvedBuyerRule, approved: false }, buyer)).toBe(false);
+  });
+
+  it("disqualifies a buyer already working with an agent even if everything else is present", () => {
+    const buyer = extractBuyerAnswers(
+      extractDataCollectionResults(
+        payloadWithDataCollection({
+          buyer_name: "Tyrone",
+          buyer_phone_number: "(555) 123-4567",
+          buyer_already_working_with_agent: true,
+          buyer_timeline: "soon",
+        })
+      )
+    );
+    expect(isBuyerQualified(approvedBuyerRule, buyer)).toBe(false);
+  });
+
+  it("does not qualify a buyer missing a required field (partial answer case)", () => {
+    const buyer = extractBuyerAnswers(
+      extractDataCollectionResults(payloadWithDataCollection({ buyer_name: "Tyrone" }))
+    );
+    expect(isBuyerQualified(approvedBuyerRule, buyer)).toBe(false);
+  });
+
+  it("qualifies a seller with all three required fields, disqualifies if already listed", () => {
+    const seller = extractSellerAnswers(
+      extractDataCollectionResults(
+        payloadWithDataCollection({
+          seller_name: "Pat",
+          seller_phone_number: "(555) 123-4567",
+          seller_property_address: "123 Main St",
+        })
+      )
+    );
+    expect(isSellerQualified(approvedSellerRule, seller)).toBe(true);
+
+    const alreadyListed = extractSellerAnswers(
+      extractDataCollectionResults(
+        payloadWithDataCollection({
+          seller_name: "Pat",
+          seller_phone_number: "(555) 123-4567",
+          seller_property_address: "123 Main St",
+          seller_already_listed_with_agent: true,
+        })
+      )
+    );
+    expect(isSellerQualified(approvedSellerRule, alreadyListed)).toBe(false);
+  });
+});
+
+describe("resolveLeadUrgency", () => {
+  it("is high whenever callback_reason signals urgency, regardless of category/qualification", () => {
+    expect(resolveLeadUrgency("existing_client", "existing_client_urgent", false)).toBe("high");
+    expect(resolveLeadUrgency("unclear", "callback_from_bo", false)).toBe("high");
+    expect(resolveLeadUrgency("unclear", "bo_requested_transfer", false)).toBe("high");
+  });
+  it("is medium for a qualified buyer/seller lead", () => {
+    expect(resolveLeadUrgency("buyer", "qualified_buyer", true)).toBe("medium");
+    expect(resolveLeadUrgency("seller", "qualified_seller", true)).toBe("medium");
+  });
+  it("is low otherwise, including an unqualified buyer/seller", () => {
+    expect(resolveLeadUrgency("buyer", "unclear", false)).toBe("low");
+    expect(resolveLeadUrgency("vendor", "unclear", false)).toBe("low");
+  });
+});

@@ -1,0 +1,379 @@
+/**
+ * Orchestrates writing a post_call_transcription webhook's structured
+ * results to Supabase: extracts/validates via src/lib/postCallExtraction.ts
+ * (pure, unit-tested), then calls the record_post_call_result RPC
+ * (20260808120000_record_post_call_result.sql) to atomically write
+ * calls/callers/leads/notifications.
+ *
+ * Called from src/routes/webhooks.ts's route handler, via dynamic
+ * require(), the same deferred-load pattern that file already uses for
+ * src/lib/supabase.ts and src/lib/elevenlabsWebhookAuth.ts — this module
+ * imports src/config/config.ts (for notifyOnCategories/urgentCategories/
+ * buyerQualification/sellerQualification), which validates the entire
+ * deployment environment eagerly at import time. A static top-level import
+ * here would crash the whole process before main() gets a chance to run,
+ * not just fail this one route.
+ */
+
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { config } from "../config/config";
+import type { Database, NotificationType, CallsInsert, CallersInsert, LeadsInsert } from "./supabase";
+import {
+  extractDataCollectionResults,
+  extractCallMetadata,
+  extractTranscript,
+  extractSummary,
+  resolveCallerCategory,
+  resolveCallbackReason,
+  resolveConfidence,
+  extractBuyerAnswers,
+  extractSellerAnswers,
+  extractExistingClientAnswers,
+  extractVendorAnswers,
+  extractSharedAnswers,
+  detectPossibleMisclassification,
+  resolveCallOutcome,
+  normalizePhoneNumber,
+  isBuyerQualified,
+  isSellerQualified,
+  resolveLeadUrgency,
+  reconcileBuyerSellerField,
+  type CallerCategory,
+} from "./postCallExtraction";
+
+// record_post_call_result (20260808120000) takes business_id and
+// call_id/conversation_id as their own top-level RPC parameters
+// (p_business_id, p_conversation_id) — it never reads them out of
+// p_call/p_caller/p_lead's jsonb bodies (see that migration's SQL: each
+// INSERT selects `p_business_id`/`v_call_id` directly, not
+// `p_call->>'business_id'` etc.). These local types reflect exactly what
+// the RPC actually reads from each jsonb argument, rather than reusing
+// CallsInsert/CallersInsert/LeadsInsert wholesale — those types require
+// business_id/call_id (and, for leads, a real call_id that doesn't exist
+// yet at the time this object is built, since the RPC derives it from the
+// calls insert it performs first).
+type CallFieldsForRpc = Omit<CallsInsert, "business_id" | "elevenlabs_conversation_id" | "call_id" | "created_at">;
+type CallerFieldsForRpc = Omit<CallersInsert, "business_id" | "created_at">;
+type LeadFieldsForRpc = Omit<LeadsInsert, "business_id" | "call_id" | "lead_id" | "created_at">;
+
+export type ResolvedBusinessForPostCall = {
+  business_id: string;
+  store_transcripts: boolean;
+  store_recordings: boolean;
+  store_summaries: boolean;
+  notification_channels: NotificationType[];
+  notification_recipient_phone: string;
+  notification_recipient_email: string;
+};
+
+type MinimalLogger = {
+  warn: (obj: Record<string, unknown>, msg: string) => void;
+};
+
+export type ProcessPostCallTranscriptionParams = {
+  supabase: SupabaseClient<Database>;
+  business: ResolvedBusinessForPostCall;
+  conversationId: string;
+  rawBody: unknown;
+  log: MinimalLogger;
+};
+
+export type ProcessPostCallTranscriptionResult =
+  | { ok: true; callId: string; alreadyExisted: boolean }
+  | { ok: false; reason: string };
+
+// call_id/lead_type-agnostic "what qualification detail do we have" bundle,
+// used to build leads' free-text columns per caller type. Kept local to
+// this function rather than exported — it's an internal shaping step, not
+// a reusable concept.
+function buildLeadFollowUpAction(
+  category: CallerCategory,
+  buyer: ReturnType<typeof extractBuyerAnswers>,
+  seller: ReturnType<typeof extractSellerAnswers>,
+  existingClient: ReturnType<typeof extractExistingClientAnswers>,
+  vendor: ReturnType<typeof extractVendorAnswers>,
+  shared: ReturnType<typeof extractSharedAnswers>
+): string | null {
+  switch (category) {
+    case "buyer":
+      return buyer.reasonForCalling;
+    case "seller":
+      return null; // seller.reasonOrTimeline already carries this into leads.timeline below.
+    case "existing_client":
+      return existingClient.expressedUrgency;
+    case "vendor":
+      // No dedicated leads column for the vendor's company (unlike
+      // buyer/seller's structured fields) — folded into this free-text
+      // column rather than dropped, since it's the one piece of §9.1's
+      // vendor-specific extraction leads has anywhere to put.
+      return vendor.company !== null
+        ? `Company: ${vendor.company}${shared.summary !== null ? ` — ${shared.summary}` : ""}`
+        : shared.summary;
+    case "unclear":
+      return shared.summary;
+    default:
+      return null;
+  }
+}
+
+export async function processPostCallTranscription(
+  params: ProcessPostCallTranscriptionParams
+): Promise<ProcessPostCallTranscriptionResult> {
+  const { supabase, business, conversationId, rawBody, log } = params;
+
+  const dataCollectionResults = extractDataCollectionResults(rawBody);
+  const metadata = extractCallMetadata(rawBody);
+
+  const { category, wasValidExtraction: categoryWasValid } = resolveCallerCategory(dataCollectionResults);
+  const confidence = resolveConfidence(dataCollectionResults);
+
+  if (!categoryWasValid) {
+    log.warn(
+      { businessId: business.business_id, conversationId },
+      "post_call_transcription: caller_category missing or not in the fixed allowlist — failing safe to 'unclear'"
+    );
+  }
+
+  if (metadata.startTime === null) {
+    // start_time is NOT NULL on calls — a payload with no usable timestamp
+    // cannot be written at all, and a fabricated "now()" would corrupt
+    // calls_called_phone_check's history lookup (validated against the
+    // call's actual start_time, not insert time). Fail the whole webhook
+    // rather than guess a timestamp.
+    return { ok: false, reason: "missing or invalid data.metadata.start_time_unix_secs" };
+  }
+
+  const buyer = extractBuyerAnswers(dataCollectionResults);
+  const seller = extractSellerAnswers(dataCollectionResults);
+  const existingClient = extractExistingClientAnswers(dataCollectionResults);
+  const vendor = extractVendorAnswers(dataCollectionResults);
+  const shared = extractSharedAnswers(dataCollectionResults);
+
+  // Read unconditionally (not gated by business.store_summaries) — this is
+  // a transient, in-memory signal for the checks below, never persisted
+  // anywhere itself; only their resulting booleans/values are stored.
+  // callInsert.summary further below still respects store_summaries for
+  // the actual persisted column.
+  const transcriptSummary = extractSummary(rawBody);
+
+  // Computed unconditionally (cheap, pure) so resolveCallbackReason below
+  // can reconcile a claimed qualified_buyer/qualified_seller against the
+  // SAME calculation leadInsert uses further down — one source of truth,
+  // not two independently-derived qualification judgments that could
+  // silently disagree.
+  const isQualifiedBuyerResult = isBuyerQualified(config.buyerQualification.qualifiedLeadRule, buyer);
+  const isQualifiedSellerResult = isSellerQualified(config.sellerQualification.qualifiedLeadRule, seller);
+
+  const { callbackReason, wasValidExtraction: callbackReasonWasValid } = resolveCallbackReason(
+    dataCollectionResults,
+    category,
+    {
+      isQualifiedBuyer: isQualifiedBuyerResult,
+      isQualifiedSeller: isQualifiedSellerResult,
+      transcriptSummary,
+      sharedSummary: shared.summary,
+    }
+  );
+  if (!callbackReasonWasValid) {
+    log.warn(
+      { businessId: business.business_id, conversationId },
+      "post_call_transcription: callback_reason missing, not in the fixed allowlist, inconsistent with caller_category, contradicted by the calculated qualification result, or unsupported by independent transcript evidence — failing safe to 'unclear'"
+    );
+  }
+
+  // Twilio-reported caller ID (via ElevenLabs' metadata.phone_call) — an
+  // objective telecom fact about which line the call came FROM, kept
+  // separately as calls.caller_phone below. It is NOT a substitute for a
+  // callback number: system-prompt.md §2/§4/§5.1 has the agent explicitly
+  // ask for, confirm, and only promise a callback against a number the
+  // caller actually gave — precisely because a caller may be calling from
+  // one line (an office, a forwarded/shared number) while wanting to be
+  // reached on another. Treating caller ID as an interchangeable fallback
+  // for "the callback number" would silently substitute a number the
+  // caller never consented to be called back on, and would also make a
+  // call where the caller explicitly declined to give a number (§5.1: "do
+  // not make that promise") look identical to one where they did — caller
+  // ID is present either way. usablePhoneNumber below is therefore built
+  // from the caller-stated (agent-confirmed) number ONLY.
+  const verifiedCallerPhone = metadata.callerPhone !== null ? normalizePhoneNumber(metadata.callerPhone) : null;
+
+  // Cross-category contact-field recovery: whenever caller_category
+  // resolves to "unclear" — whether because the raw value failed
+  // validation (categoryWasValid=false, e.g. the model output "Buyer" with
+  // a capital B) or because the model genuinely classified the call as
+  // unclear (categoryWasValid=true) — buyer_*/seller_* fields may still be
+  // fully populated and correct even though neither is the trusted
+  // category label. Only ever consulted for the "unclear" branch below;
+  // existing_client/vendor are confidently their own category and don't
+  // get this fallback. reconcileBuyerSellerField refuses to guess when
+  // buyer and seller each independently give a DIFFERENT non-null value
+  // for the same field — that's flagged via hasCrossCategoryFieldConflict
+  // below, not silently resolved by picking one.
+  const crossCategoryPhone =
+    category === "unclear" ? reconcileBuyerSellerField(buyer.phoneNumber, seller.phoneNumber) : { value: null, conflict: false };
+  const crossCategoryName =
+    category === "unclear" ? reconcileBuyerSellerField(buyer.name, seller.name) : { value: null, conflict: false };
+  const hasCrossCategoryFieldConflict = crossCategoryPhone.conflict || crossCategoryName.conflict;
+  if (hasCrossCategoryFieldConflict) {
+    log.warn(
+      { businessId: business.business_id, conversationId },
+      "post_call_transcription: caller_category is unclear and buyer/seller fields disagree with each other — not guessing, flagging for review"
+    );
+  }
+
+  const llmExtractedPhone =
+    category === "buyer"
+      ? buyer.phoneNumber
+      : category === "seller"
+        ? seller.phoneNumber
+        : category === "existing_client" || category === "vendor"
+          ? shared.phoneNumber
+          : category === "unclear"
+            ? (shared.phoneNumber ?? crossCategoryPhone.value)
+            : null;
+  // wrong_number/spam never get a caller/lead row regardless of what a
+  // (should-never-happen) LLM extraction produced — system-prompt.md
+  // §4.5/4.6/5.3 forbid collecting information for these caller types at
+  // all, so this project's own backend must not act on it even if present.
+  // No caller-ID fallback here either, for the same reason as above — a
+  // caller who declined to give a number, or whose extraction genuinely has
+  // none, must not be silently "reachable" via a number they never gave.
+  const usablePhoneNumber = category === "wrong_number" || category === "spam" ? null : llmExtractedPhone;
+
+  const misclassified = detectPossibleMisclassification(category, dataCollectionResults, transcriptSummary);
+
+  const callOutcome = resolveCallOutcome(category, usablePhoneNumber !== null);
+  // review_status covers two distinct safety nets that both land on the
+  // same column: the spam/wrong_number misclassification check
+  // (ARCHITECTURE.md's "Requirements carried into implementation" item 3)
+  // and an unresolved buyer/seller field conflict during unclear-category
+  // recovery just above — neither is a general urgency flag; see
+  // calls.review_status's migration comment.
+  const reviewStatus = misclassified || hasCrossCategoryFieldConflict ? "flagged" : "unreviewed";
+
+  const durationSeconds = metadata.durationSeconds;
+  const endTime =
+    durationSeconds !== null ? new Date(metadata.startTime.getTime() + durationSeconds * 1000) : null;
+
+  const callInsert: CallFieldsForRpc = {
+    elevenlabs_call_sid: null,
+    // Never set from this webhook path — recording delivery is
+    // post_call_audio, which this project deliberately does not process
+    // yet (see src/routes/webhooks.ts's header comment). Not this
+    // function's job to guess a recording_url into existence.
+    recording_url: null,
+    start_time: metadata.startTime.toISOString(),
+    end_time: endTime?.toISOString() ?? null,
+    duration_seconds: durationSeconds,
+    caller_phone: verifiedCallerPhone,
+    // called_phone is required (NOT NULL) and must exactly match a
+    // business_phone_number_history entry valid at start_time
+    // (calls_called_phone_check, 20260805140000) — enforced by the
+    // database, not this code; a mismatch here means the resolved
+    // business's phone_number configuration doesn't match what ElevenLabs
+    // actually dialed, a data problem this function cannot resolve itself.
+    called_phone: metadata.calledPhone ?? "",
+    caller_category: category,
+    confidence,
+    call_outcome: callOutcome,
+    review_status: reviewStatus,
+    // calls_storage_preference_check (20260805130000) rejects a non-null
+    // transcript/summary when the business's store_transcripts/
+    // store_summaries flag is disabled — gated here too, not just relied
+    // on as a DB-level backstop, so a disabled business never even attempts
+    // to send content the trigger would reject.
+    transcript: business.store_transcripts ? extractTranscript(rawBody) : null,
+    summary: business.store_summaries ? transcriptSummary : null,
+  };
+  if (metadata.calledPhone === null) {
+    log.warn(
+      { businessId: business.business_id, conversationId },
+      "post_call_transcription: metadata.phone_call.agent_number missing or not inbound — called_phone will fail calls_called_phone_check"
+    );
+  }
+
+  const callerInsert: CallerFieldsForRpc | null =
+    usablePhoneNumber !== null
+      ? {
+          phone: usablePhoneNumber,
+          name:
+            category === "buyer"
+              ? buyer.name
+              : category === "seller"
+                ? seller.name
+                : category === "existing_client" || category === "vendor"
+                  ? shared.name
+                  : (shared.name ?? crossCategoryName.value),
+          email: shared.email,
+          preferred_contact_time: null,
+          existing_or_new: category === "existing_client" ? "existing" : null,
+        }
+      : null;
+
+  let leadInsert: LeadFieldsForRpc | null = null;
+  if (category !== "wrong_number" && category !== "spam") {
+    const leadType = category === "buyer" ? "buyer" : category === "seller" ? "seller" : "other";
+    const qualified =
+      category === "buyer" ? isQualifiedBuyerResult : category === "seller" ? isQualifiedSellerResult : false;
+
+    leadInsert = {
+      lead_type: leadType,
+      // §9.1's buyer_area_or_price_range was split into independent
+      // buyer_area/buyer_budget fields, matching Section 4.1's spoken
+      // prompt (which already asks these as two separate questions) —
+      // areas_of_interest and budget are now genuinely independently
+      // sourced, not a duplicated/guessed split of one combined value.
+      areas_of_interest: category === "buyer" ? buyer.area : null,
+      budget: category === "buyer" ? buyer.budget : null,
+      timeline: category === "buyer" ? buyer.timeline : category === "seller" ? seller.reasonOrTimeline : null,
+      preapproval_status: category === "buyer" ? buyer.preapprovalStatus : null,
+      property_address: category === "seller" ? seller.propertyAddress : null,
+      listing_status:
+        category === "seller"
+          ? seller.alreadyListedWithAgent === true
+            ? "already listed with another agent"
+            : seller.alreadyListedWithAgent === false
+              ? "not already listed"
+              : null
+          : null,
+      urgency: resolveLeadUrgency(category, callbackReason, qualified),
+      callback_reason: callbackReason,
+      follow_up_action: buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared),
+    };
+  }
+
+  const shouldNotifyByCategory = (config.notifications.notifyOnCategories as readonly string[]).includes(
+    category
+  );
+  // Misclassification forces a notification even for spam/wrong_number,
+  // which are excluded from notifyOnCategories by default — "some
+  // secondary safety net... not silent unrecoverable suppression," per
+  // this task's own requirement, not something a normal category-based
+  // suppression rule should be allowed to hide.
+  const shouldNotify = shouldNotifyByCategory || misclassified;
+  const notifications: { type: NotificationType; recipient: string }[] = shouldNotify
+    ? business.notification_channels.map((channel) => ({
+        type: channel,
+        recipient: channel === "sms" ? business.notification_recipient_phone : business.notification_recipient_email,
+      }))
+    : [];
+
+  const { data, error } = await supabase.rpc("record_post_call_result", {
+    p_business_id: business.business_id,
+    p_conversation_id: conversationId,
+    p_call: callInsert,
+    p_caller: callerInsert,
+    p_lead: leadInsert,
+    p_notifications: notifications,
+  });
+
+  if (error) {
+    return { ok: false, reason: error.message };
+  }
+  const row = data?.[0];
+  if (!row) {
+    return { ok: false, reason: "record_post_call_result returned no row" };
+  }
+
+  return { ok: true, callId: row.call_id, alreadyExisted: row.already_existed };
+}
