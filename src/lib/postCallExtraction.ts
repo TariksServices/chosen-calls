@@ -152,6 +152,13 @@ export type CallMetadata = {
   calledPhone: string | null;
 };
 
+// Operational plausibility bounds for start_time_unix_secs — see the
+// comment on startTime inside extractCallMetadata for the full reasoning
+// (JS Date range vs. Postgres timestamptz range vs. fabricated-timestamp
+// plausibility). Inclusive on both ends. Exported for tests.
+export const MIN_OPERATIONAL_START_TIME_SECS = 1_577_836_800; // 2020-01-01T00:00:00Z
+export const MAX_OPERATIONAL_START_TIME_SECS = 4_102_444_800; // 2100-01-01T00:00:00Z
+
 // data.metadata.{start_time_unix_secs, call_duration_secs, phone_call.
 // {agent_number, external_number, direction}} — every field independently
 // optional; a missing/malformed one degrades that one field to null rather
@@ -166,12 +173,49 @@ export function extractCallMetadata(rawBody: unknown): CallMetadata {
   const durationSecs = metadata?.call_duration_secs;
 
   return {
+    // Range-checked against an OPERATIONAL window, not just JavaScript's
+    // valid Date range. Two failure layers motivated this:
+    //   1. An out-of-JS-range value constructs an *Invalid Date* — a real
+    //      Date object that passes any null check but whose toISOString()
+    //      throws a RangeError later, turning a malformed payload into an
+    //      uncaught crash mid-processing (a webhook event permanently
+    //      stuck retrying that crash) instead of the normal {ok:false} →
+    //      'failed' path a missing timestamp already takes.
+    //   2. JavaScript's range (±100,000,000 days, back to ~271821 BC) is
+    //      far wider than PostgreSQL timestamptz's (4713 BC floor), so a
+    //      JS-valid extreme value still throws at the RPC's ::timestamptz
+    //      cast — the same permanent retry loop, one layer down.
+    // The window (2020-01-01 .. 2100-01-01 UTC, inclusive) is deliberately
+    // generous — years of margin in both directions, so a legitimately
+    // delayed redelivery or a future reconciliation-worker backfill of an
+    // old call can never be rejected by it — while still excluding every
+    // value that would fail either the JS Date or Postgres cast, and any
+    // grossly fabricated timestamp (a call "from 1970" or "in 2450" would
+    // otherwise sail into retention math and the phone-assignment history
+    // check as if real). Not a tight now-relative window on purpose:
+    // rejecting genuinely delayed deliveries would be worse than the
+    // fabrication it would catch.
     startTime:
-      typeof startSecs === "number" && Number.isFinite(startSecs)
+      typeof startSecs === "number" &&
+      Number.isFinite(startSecs) &&
+      startSecs >= MIN_OPERATIONAL_START_TIME_SECS &&
+      startSecs <= MAX_OPERATIONAL_START_TIME_SECS
         ? new Date(startSecs * 1000)
         : null,
+    // Accepted only as a non-negative integer within PostgreSQL's signed
+    // integer range (0..2_147_483_647) — the calls.duration_seconds
+    // column is `integer` with a non-negative CHECK, and the RPC casts
+    // this value with `::integer`, so anything outside that shape throws
+    // in the database and wedges the webhook event in a permanent retry
+    // loop (the same crash class as the Date-range check on startTime
+    // above, one layer down). Number.isInteger also rejects NaN and the
+    // infinities. Deliberately nulled, never rounded or clamped: a
+    // rounded 90.5 or a clamped 2^31 would be silently fabricated
+    // duration data, and null ("no usable duration") is the honest value.
     durationSeconds:
-      typeof durationSecs === "number" && Number.isFinite(durationSecs) ? durationSecs : null,
+      typeof durationSecs === "number" && Number.isInteger(durationSecs) && durationSecs >= 0 && durationSecs <= 2_147_483_647
+        ? durationSecs
+        : null,
     // Only trust phone_call fields when direction is confirmed inbound —
     // an outbound test/reconciliation call (if this project ever makes one)
     // has agent_number/external_number reversed relative to what

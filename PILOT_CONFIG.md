@@ -694,6 +694,21 @@ version of this quarantine approach, or something simpler once the real
 shape (and real delivery timing relative to `post_call_transcription`) is
 known.
 
+**Stated plainly, because it must be resolved before any real client
+turns recording on — not just noted as a general limitation**: since
+`post_call_audio` is currently discarded entirely, `calls.recording_url`
+is **always null regardless of a business's `store_recordings` setting**.
+Enabling recording today (`CALLS_RECORDED`/`STORE_RECORDINGS` plus the
+legal-review fingerprint) would produce recordings on ElevenLabs' side
+but never a usable recording anywhere in this system — nothing writes
+`recording_url`, so the recordings storage bucket, the deletion queue,
+and every recording retention mechanism sit ready but permanently empty.
+Lifting the `post_call_audio` restriction (previous paragraph) is a hard
+prerequisite of the recording feature, and belongs on the pre-launch
+checklist of any client that wants recording, ahead of the legal/consent
+items — a legally-approved recording setup that silently stores nothing
+is still a broken product promise.
+
 Per request, in order — each step only runs if the previous one passed:
 
 1. **HMAC signature verification** (`src/lib/elevenlabsWebhookAuth.ts`):
@@ -1333,6 +1348,24 @@ than silently assumed to be handled:
   the full original event remains in `webhook_events.raw_payload` either
   way. No code fix — the payload simply doesn't carry the metadata needed
   to do better than this.
+- **First-delivery-wins for call/lead analysis — a deliberate current
+  behavior AND an explicitly deferred product decision, not a bug.**
+  `record_post_call_result` writes `calls` with `ON CONFLICT DO NOTHING`
+  and one unique lead per call, so the first successfully processed
+  delivery for a conversation permanently establishes the stored
+  classification, qualification, and every transcript-derived field — a
+  later, corrected/reconciled delivery for the same call currently cannot
+  update any of that. The deliberate exception: the call→caller *linkage*
+  does refresh on retry and the caller profile accumulates newer non-null
+  values (correcting who the caller is was judged safe; rewriting what
+  the analysis concluded was not). The open question for a future round —
+  should later deliveries ever overwrite earlier analysis, and under what
+  conditions (only if the first write was `unclear`/`incomplete`? never
+  once a qualified lead has been processed/notified? only via the
+  reconciliation worker)? — is a real product decision about what a
+  reviewed lead's data can be trusted to mean, deliberately not decided
+  or half-fixed here. See ARCHITECTURE.md's "First-delivery-wins" section
+  for the fuller discussion.
 
 ### Accepted limitations (not config bugs — future application code or operational practice, not more validation)
 

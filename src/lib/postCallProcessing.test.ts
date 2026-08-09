@@ -78,6 +78,99 @@ describe("processPostCallTranscription", () => {
     expect(rpc).not.toHaveBeenCalled();
   });
 
+  it("fails cleanly (not an uncaught throw) when start_time is finite but outside the valid Date range", async () => {
+    const rpc = vi.fn();
+    const supabase = makeMockSupabase(rpc);
+    const result = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-1b",
+      // Previously this constructed an Invalid Date, passed the null
+      // check, and threw uncaught at toISOString() — leaving the webhook
+      // event permanently stuck retrying the same crash instead of
+      // taking the normal 'failed' path.
+      rawBody: makePayload({ caller_category: "buyer" }, { start_time_unix_secs: 9e15 }),
+      log: noopLog,
+    });
+    expect(result.ok).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("normalizes a formatted agent_number before persisting it as called_phone", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-1c", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+    const result = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-1c",
+      // Semantically the business's own number, delivered in a display
+      // format — persisted verbatim it would fail the exact-match
+      // assignment-history check and block the whole call from recording.
+      rawBody: makePayload(
+        { caller_category: "buyer" },
+        { phone_call: { agent_number: "(555) 555-0100", external_number: "+15555550199", direction: "inbound" } }
+      ),
+      log: noopLog,
+    });
+    expect(result.ok).toBe(true);
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_call as Record<string, unknown>).called_phone).toBe("+15555550100");
+  });
+
+  it("fails before the RPC when agent_number is missing or cannot be normalized, instead of sending a value the DB trigger would reject", async () => {
+    const rpc = vi.fn();
+    const supabase = makeMockSupabase(rpc);
+
+    const missing = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-1e",
+      rawBody: makePayload({ caller_category: "buyer" }, { phone_call: undefined }),
+      log: noopLog,
+    });
+    expect(missing.ok).toBe(false);
+
+    const garbled = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-1f",
+      // 5 digits — not normalizable to any NANP number.
+      rawBody: makePayload(
+        { caller_category: "buyer" },
+        { phone_call: { agent_number: "12345", external_number: "+15555550199", direction: "inbound" } }
+      ),
+      log: noopLog,
+    });
+    expect(garbled.ok).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("persists the rest of the call with duration_seconds and end_time null when the payload duration is malformed", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-1d", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+    const result = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-1d",
+      // 90.5 would fail Postgres's "90.5"::integer cast — it must be
+      // dropped here (null, never rounded) so the rest of the call is
+      // recorded instead of the whole event wedging in a retry loop.
+      rawBody: makePayload(
+        { caller_category: "buyer", buyer_name: "Tyrone", buyer_phone_number: "(555) 123-4567" },
+        { call_duration_secs: 90.5 }
+      ),
+      log: noopLog,
+    });
+    expect(result).toEqual({ ok: true, callId: "call-1d", alreadyExisted: false });
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    const call = args.p_call as Record<string, unknown>;
+    expect(call.duration_seconds).toBeNull();
+    expect(call.end_time).toBeNull();
+    // Everything else about the call still went through.
+    expect(call.caller_category).toBe("buyer");
+    expect((args.p_caller as Record<string, unknown>).phone).toBe("+15551234567");
+  });
+
   it("builds a caller and a qualified buyer lead, and notifies on the business's channels", async () => {
     const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-1", already_existed: false }], error: null });
     const supabase = makeMockSupabase(rpc);

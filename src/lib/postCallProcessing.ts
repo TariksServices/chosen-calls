@@ -212,6 +212,25 @@ export async function processPostCallTranscription(
   // from the caller-stated (agent-confirmed) number ONLY.
   const verifiedCallerPhone = metadata.callerPhone !== null ? normalizePhoneNumber(metadata.callerPhone) : null;
 
+  // called_phone gets the SAME validated normalization as every other
+  // phone number in this pipeline — it was previously persisted verbatim,
+  // and calls_called_phone_check compares it exactly against the
+  // (normalized, E.164) business_phone_number_history: a semantically
+  // identical "(555) 555-0100" or "1-555-555-0100" from the provider
+  // would fail that exact comparison and block the entire call/lead from
+  // being recorded. Missing or unnormalizable → reject before the RPC
+  // (the column is NOT NULL and history-validated; sending "" just moves
+  // the same failure into a database trigger known to reject it).
+  const normalizedCalledPhone =
+    metadata.calledPhone !== null ? normalizePhoneNumber(metadata.calledPhone) : null;
+  if (normalizedCalledPhone === null) {
+    log.warn(
+      { businessId: business.business_id, conversationId },
+      "post_call_transcription: metadata.phone_call.agent_number missing, not inbound, or not normalizable to E.164 — called_phone is required and validated against assignment history"
+    );
+    return { ok: false, reason: "missing or unnormalizable metadata.phone_call.agent_number" };
+  }
+
   // Cross-category contact-field recovery: whenever caller_category
   // resolves to "unclear" — whether because the raw value failed
   // validation (categoryWasValid=false, e.g. the model output "Buyer" with
@@ -272,8 +291,17 @@ export async function processPostCallTranscription(
   const reviewStatus = misclassified || hasCrossCategoryFieldConflict ? "flagged" : "unreviewed";
 
   const durationSeconds = metadata.durationSeconds;
-  const endTime =
+  // Unreachable under the current extraction bounds (max operational
+  // start ≈ 4.1e12 ms plus max integer duration ≈ 2.1e12 ms is far inside
+  // ECMAScript's ±8.64e15 ms Date range) — kept as one line of cheap
+  // insurance so that if either bound is ever widened, an overflowed sum
+  // degrades to a null end_time instead of an Invalid Date whose
+  // toISOString() throws uncaught. end_time is nullable, and the DB's
+  // duration/end-time consistency check only applies when both are
+  // present.
+  const endTimeCandidate =
     durationSeconds !== null ? new Date(metadata.startTime.getTime() + durationSeconds * 1000) : null;
+  const endTime = endTimeCandidate !== null && !Number.isNaN(endTimeCandidate.getTime()) ? endTimeCandidate : null;
 
   const callInsert: CallFieldsForRpc = {
     elevenlabs_call_sid: null,
@@ -286,13 +314,14 @@ export async function processPostCallTranscription(
     end_time: endTime?.toISOString() ?? null,
     duration_seconds: durationSeconds,
     caller_phone: verifiedCallerPhone,
-    // called_phone is required (NOT NULL) and must exactly match a
-    // business_phone_number_history entry valid at start_time
-    // (calls_called_phone_check, 20260805140000) — enforced by the
-    // database, not this code; a mismatch here means the resolved
-    // business's phone_number configuration doesn't match what ElevenLabs
-    // actually dialed, a data problem this function cannot resolve itself.
-    called_phone: metadata.calledPhone ?? "",
+    // Normalized above (and non-null past the early return) — must
+    // exactly match a business_phone_number_history entry valid at
+    // start_time (calls_called_phone_check, 20260805140000), enforced by
+    // the database; a mismatch after normalization means the resolved
+    // business's phone_number configuration genuinely doesn't match what
+    // ElevenLabs actually dialed, a data problem this function cannot
+    // resolve itself.
+    called_phone: normalizedCalledPhone,
     caller_category: category,
     confidence,
     call_outcome: callOutcome,
@@ -305,13 +334,6 @@ export async function processPostCallTranscription(
     transcript: business.store_transcripts ? extractTranscript(rawBody) : null,
     summary: business.store_summaries ? transcriptSummary : null,
   };
-  if (metadata.calledPhone === null) {
-    log.warn(
-      { businessId: business.business_id, conversationId },
-      "post_call_transcription: metadata.phone_call.agent_number missing or not inbound — called_phone will fail calls_called_phone_check"
-    );
-  }
-
   // Built whenever ANY usable contact method exists — phone, or (as of
   // 20260808130000, which made callers.phone nullable) a validated email
   // alone. record_post_call_result upserts phone-keyed profiles on
