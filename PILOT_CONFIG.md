@@ -1448,6 +1448,31 @@ operational practice outside code entirely — not another config-layer check:
   as required — that function needs write access to succeed at all, so a
   write-permission problem surfaces there, not silently at startup or
   every `/health` check.
+- **Two phone-number-history edge cases fail loudly by design and are
+  accepted as-is — closed decisions, not open issues.**
+  `sync_business_phone_number_history` (`supabase/migrations/
+  20260808170000_phone_history_same_transaction_fix.sql`) rejects, with a
+  specific exception, (1) a renumber attempted by a long-running
+  transaction after a newer transaction concurrently committed an
+  assignment for the same business (no timestamp exists at which the
+  older transaction could coherently close the newer assignment), and
+  (2) a renumber of an assignment that was provisioned inside a
+  subtransaction/savepoint of the same transaction (the subxact xid
+  defeats the trigger's transaction-identity check, so it lands in the
+  same conflict branch). Both are abort-with-a-clear-error, never silent
+  history corruption; both require unusual transaction shapes no code
+  path in this project produces (production webhook processing never
+  writes to `businesses` at all); and both are named as sequentially
+  untestable in `supabase/tests/README.md`. No further hardening rounds
+  are planned on this mechanism — the design is settled for the problem
+  it exists to solve (tenant safety across number reassignment plus
+  delayed webhook delivery). **The single outstanding obligation is
+  execution, not design**: `supabase/tests/phone_number_history.sql` has
+  never run against a real database, and this feature carries more
+  transactional subtlety (xid identity, GiST exclusion, trigger
+  interactions) than anything else in this project — running that file
+  is a required first task the next time live Supabase access exists
+  (same category of session as the `verify:rls` run).
 
 ---
 
