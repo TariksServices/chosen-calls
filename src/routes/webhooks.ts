@@ -406,7 +406,24 @@ function buildCallInitiationFailureAllowlist(parsed: ParsedWebhookPayload): obje
   };
 }
 
-export async function webhookRoutes(app: FastifyInstance): Promise<void> {
+// Test-injection seam: the handler's dependencies normally load via
+// dynamic require() (deferred so a missing credential fails one route,
+// not the process — see the handler comment), but dynamic require()
+// resolves against Node's real module registry, which test-runner module
+// mocks never reach. Tests pass real doubles here instead; production
+// registers the plugin with no opts and takes the require() path.
+export type WebhookRouteDeps = {
+  verifyElevenLabsSignature: typeof VerifyElevenLabsSignatureFn;
+  elevenLabsWebhookSecret: string;
+  supabase: typeof SupabaseClientInstance;
+  processPostCallTranscription: typeof ProcessPostCallTranscriptionFn;
+  processCallInitiationFailure: typeof ProcessCallInitiationFailureFn;
+};
+
+export async function webhookRoutes(
+  app: FastifyInstance,
+  opts: { deps?: WebhookRouteDeps } = {}
+): Promise<void> {
   // Encapsulated to this plugin instance (Fastify's default plugin
   // isolation) — does not affect /health or any other route's body
   // parsing.
@@ -440,18 +457,28 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
     let processPostCallTranscription: typeof ProcessPostCallTranscriptionFn;
     let processCallInitiationFailure: typeof ProcessCallInitiationFailureFn;
     try {
-      ({
-        verifyElevenLabsSignature,
-        elevenLabsWebhookSecret,
+      if (opts.deps) {
+        ({
+          verifyElevenLabsSignature,
+          elevenLabsWebhookSecret,
+          supabase,
+          processPostCallTranscription,
+          processCallInitiationFailure,
+        } = opts.deps);
+      } else {
+        ({
+          verifyElevenLabsSignature,
+          elevenLabsWebhookSecret,
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+        } = require("../lib/elevenlabsWebhookAuth"));
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-      } = require("../lib/elevenlabsWebhookAuth"));
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      ({ supabase } = require("../lib/supabase"));
-      // Pulls in config.ts (eager env validation) transitively — same
-      // reasoning as the two requires above, deferred until a request
-      // actually arrives.
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      ({ processPostCallTranscription, processCallInitiationFailure } = require("../lib/postCallProcessing"));
+        ({ supabase } = require("../lib/supabase"));
+        // Pulls in config.ts (eager env validation) transitively — same
+        // reasoning as the two requires above, deferred until a request
+        // actually arrives.
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        ({ processPostCallTranscription, processCallInitiationFailure } = require("../lib/postCallProcessing"));
+      }
     } catch (err) {
       log.error(
         { err: err instanceof Error ? err.message : String(err) },
