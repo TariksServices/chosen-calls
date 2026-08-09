@@ -494,8 +494,14 @@ export async function drainPendingNotifications(params: DrainPendingNotification
       continue;
     }
 
+    // Schedule FIRST, budget test second — and only when this failure
+    // actually consumes an attempt: a long provider-directed park
+    // (countAttempt false) is obedience, not an attempt, and must never
+    // be converted into "retry budget exhausted" — not even on a row
+    // already at the limit.
+    const schedule = resolveRetrySchedule(row.attempts, sendResult);
     const attemptsAfterThis = row.attempts + 1;
-    if (!sendResult.retryable || attemptsAfterThis >= MAX_SEND_ATTEMPTS) {
+    if (!sendResult.retryable || (schedule.countAttempt && attemptsAfterThis >= MAX_SEND_ATTEMPTS)) {
       const reason = sendResult.retryable
         ? `retry budget exhausted after ${attemptsAfterThis} attempts — last error: ${sendResult.error}`
         : sendResult.error;
@@ -513,7 +519,6 @@ export async function drainPendingNotifications(params: DrainPendingNotification
         );
       }
     } else {
-      const schedule = resolveRetrySchedule(row.attempts, sendResult);
       const outcome = await releaseForRetry(supabase, row, claimant, schedule);
       if (!outcome.ok)
         log.error(

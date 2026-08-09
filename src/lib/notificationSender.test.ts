@@ -552,3 +552,32 @@ describe("resolveRetrySchedule — provider instructions honored in full", () =>
     });
   });
 });
+
+describe("final-attempt long park", () => {
+  it("parks a row at the retry limit when the provider directs a long Retry-After — never 'budget exhausted'", async () => {
+    const { supabase, updates, rpcCalls } = makeMockSupabase([makeRow({ attempts: MAX_SEND_ATTEMPTS - 1 })]);
+    const sms: SmsProvider = {
+      name: "rate-limited-sms",
+      send: vi.fn(async () => ({
+        ok: false as const,
+        error: "HTTP 429",
+        retryable: true,
+        retryAfterSeconds: 172_800, // 2 days — park without consuming an attempt
+      })),
+    };
+    const result = await drainPendingNotifications({
+      supabase,
+      providers: { sms, email: null },
+      claimant: CLAIMANT,
+      log: noopLog,
+    });
+    expect(result.failed).toBe(0);
+    expect(result.leftPending).toBe(1);
+    // Parked via the retry RPC with the full delay and no attempt counted
+    // — not marked failed.
+    const release = rpcCalls.find((c) => c.fn === "release_notification_for_retry");
+    expect(release?.args.p_delay_seconds).toBe(172_800);
+    expect(release?.args.p_count_attempt).toBe(false);
+    expect(updates.filter((u) => u.values.delivery_status === "failed")).toHaveLength(0);
+  });
+});
