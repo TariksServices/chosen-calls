@@ -27,6 +27,7 @@ import {
   resolveLeadUrgency,
   expressedUrgencyIndicatesUrgent,
   reconcileBuyerSellerField,
+  transcriptShowsCallerNeverSpoke,
   type QualificationRule,
 } from "./postCallExtraction";
 
@@ -819,5 +820,40 @@ describe("shouldNotifyForCall — urgent callback_reason overrides category-base
     expect(
       shouldNotifyForCall({ ...base, misclassified: true, category: "spam", callbackReason: "unclear" })
     ).toBe(true);
+  });
+});
+
+describe("transcriptShowsCallerNeverSpoke — silence must be proven, never inferred", () => {
+  it("verifies silence from agent-only turns, including blank/absent user messages", () => {
+    expect(transcriptShowsCallerNeverSpoke([{ role: "agent", message: "Hello?" }])).toBe(true);
+    expect(
+      transcriptShowsCallerNeverSpoke([
+        { role: "agent", message: "Hello — are you still there?" },
+        { role: "user", message: "   " },
+        { role: "user", message: null },
+      ])
+    ).toBe(true);
+    // An empty turns array is still a real transcript showing no speech.
+    expect(transcriptShowsCallerNeverSpoke([])).toBe(true);
+  });
+
+  it("any nonblank non-agent turn means the caller spoke", () => {
+    expect(
+      transcriptShowsCallerNeverSpoke([
+        { role: "agent", message: "Hello?" },
+        { role: "user", message: "Hi, I want to sell my house." },
+      ])
+    ).toBe(false);
+    // Unrecognized roles are treated as potential caller speech, not
+    // assumed to be non-caller.
+    expect(transcriptShowsCallerNeverSpoke([{ role: "caller", message: "Hello?" }])).toBe(false);
+  });
+
+  it("fails toward 'may have spoken' on anything unverifiable", () => {
+    expect(transcriptShowsCallerNeverSpoke(null)).toBe(false);
+    expect(transcriptShowsCallerNeverSpoke(undefined)).toBe(false);
+    expect(transcriptShowsCallerNeverSpoke("not an array")).toBe(false);
+    expect(transcriptShowsCallerNeverSpoke([{ role: "user", message: 42 }])).toBe(false);
+    expect(transcriptShowsCallerNeverSpoke(["not a turn object"])).toBe(false);
   });
 });

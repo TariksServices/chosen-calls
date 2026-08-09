@@ -348,7 +348,7 @@ describe("caller-type scenarios", () => {
 // ---------------------------------------------------------------------------
 
 describe("conversational edge-case footprints", () => {
-  it("silent caller: a call with nothing collected records an unclear/incomplete call, no caller, no lead", async () => {
+  it("silent caller: records an unclear/incomplete call, no caller profile, and a labeled no_response placeholder lead", async () => {
     const args = await runScenario(
       makeScenarioPayload({
         transcript: [
@@ -370,10 +370,42 @@ describe("conversational edge-case footprints", () => {
     expect(call.caller_category).toBe("unclear");
     expect(call.call_outcome).toBe("incomplete");
     expect(args.p_caller).toBeNull();
-    // A lead row still exists (lead_type "other", nothing in it) — the
-    // call itself is the record; there is no contact to act on.
+    // The lead row is kept as the call's placeholder record — labeled
+    // 'no_response' (not the generic 'other') with an honest description,
+    // per TEST_PLAN.md's silent-caller row and 20260808230000.
+    const lead = args.p_lead as Record<string, unknown>;
+    expect(lead.lead_type).toBe("no_response");
+    expect(lead.follow_up_action).toBe(
+      "No response from caller — the call connected but the caller never spoke and no information was collected."
+    );
+  });
+
+  it("extraction failure is NOT silence: a substantive user transcript with empty Data Collection stays 'other', never 'no_response'", async () => {
+    const args = await runScenario(
+      makeScenarioPayload({
+        transcript: [
+          { role: "agent", message: "Thanks for calling Checkmate Group, how can I help you today?" },
+          { role: "user", message: "Hi, I'm calling about the house on Elm Street — I'd like to make an offer." },
+          { role: "agent", message: "Great — could I get your name?" },
+          { role: "user", message: "It's Alex Moreau, 703-555-4321." },
+        ],
+        summary: "Caller Alex Moreau wants to make an offer on the Elm Street property.",
+        // The caller clearly spoke, but the extraction came back with
+        // nothing — an extraction problem, not caller silence. The lead
+        // must keep the generic unclear/other footprint and must NOT
+        // claim the caller never spoke.
+        dataCollectionValues: {},
+      })
+    );
+
+    const call = args.p_call as Record<string, unknown>;
+    expect(call.caller_category).toBe("unclear");
     const lead = args.p_lead as Record<string, unknown>;
     expect(lead.lead_type).toBe("other");
+    // No fabricated silence claim — with nothing extracted and the
+    // caller having spoken, the honest value here is null, not a
+    // "caller never spoke" description.
+    expect(lead.follow_up_action).toBeNull();
   });
 
   it("caller refuses contact info: buyer with a name but no number records the call as incomplete with no caller profile", async () => {

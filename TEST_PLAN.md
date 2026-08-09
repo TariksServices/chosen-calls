@@ -56,7 +56,8 @@ what the backend must write afterward is automated in
 
 | Scenario | Type | Where | Status |
 |---|---|---|---|
-| Silent caller — backend records unclear/incomplete, no caller, no lead | Automated | callerScenarios.test.ts | **PASS** |
+| Silent caller — backend records an unclear/incomplete call, no caller profile, and a placeholder lead labeled `no_response` (not the generic `other`): no transcript-derived content, just "call connected, caller never spoke" in `follow_up_action`. Silence is verified from the raw transcript (no nonblank caller turn), never inferred from empty extraction fields | Automated | callerScenarios.test.ts; migration `20260808230000` | **PASS** |
+| Extraction failure is not silence — a call whose transcript shows the caller spoke but whose Data Collection came back empty stays `other`/unclear with no "caller never spoke" claim | Automated | callerScenarios.test.ts, postCallExtraction.test.ts | **PASS** |
 | Silent caller — agent prompts twice, ends gracefully, correct closing | Manual | system prompt §7a (Silence) | NOT RUN |
 | Interrupting caller — agent stops, listens, resumes without re-asking | Manual | ElevenLabs turn-taking + §2; no dedicated prompt section | NOT RUN |
 | Caller refuses contact info — recorded incomplete, no fabricated reachability (no caller-ID fallback) | Automated | callerScenarios.test.ts | **PASS** |
