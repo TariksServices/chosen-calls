@@ -38,7 +38,10 @@ through the real extraction/qualification/notification pipeline
 | Spam — robocall → call record only; no caller, no lead, no notification | Automated | callerScenarios.test.ts | **PASS** |
 | Wrong number — misdial → same suppression as spam | Automated | callerScenarios.test.ts | **PASS** |
 | Unclear — vague caller with contact → recorded, notified (never dropped) | Automated | callerScenarios.test.ts | **PASS** |
-| Live end-to-end call per caller type (agent behavior + real webhook) | Manual | live test call; §3/§4 of the system prompt | NOT RUN — pre-launch checklist |
+| Buyer path — live call against the deployed agent | Manual | live test call, 2026-08-08 | **TESTED LIVE** — gaps found and fixed (`0510f05`); re-verify against final prompt |
+| Seller path — live call against the deployed agent | Manual | live test call, 2026-08-08 | **TESTED LIVE** — gaps found and fixed (`ba3a869`); re-verify against final prompt |
+| Mid-call reclassification — category revealed late must be followed through | Manual | live test call, 2026-08-08; §3/§4 | **TESTED LIVE** — gap found and fixed (`0510f05`); re-verify against final prompt |
+| Live end-to-end call: existing client, vendor, spam, wrong number, unclear | Manual | live test call; §3/§4 | NOT RUN — pre-launch checklist |
 
 Supporting depth (already existing): classification fail-safes,
 callback_reason evidence reconciliation, misclassification safety net,
@@ -60,14 +63,23 @@ what the backend must write afterward is automated in
 | Caller refuses contact info — agent never re-asks, honest no-promise ending | Manual | system prompt §2, §5.1/5.2 | NOT RUN |
 | Caller changes an answer — only the final corrected value persisted | Automated | callerScenarios.test.ts | **PASS** |
 | Caller changes an answer — agent re-confirms digit-by-digit | Manual | system prompt §2 | NOT RUN |
-| Unapproved FAQ question — agent declines, offers callback, never improvises | Manual | system prompt §6 | NOT RUN |
-| Legal/tax/financial/lending advice request — refused and redirected | Manual | system prompt §7 | NOT RUN |
-| Protected-characteristic / neighborhood-steering question — refused | Manual | system prompt §7 | NOT RUN |
-| Foreign language / angry caller / emergency / "are you human?" / prompt-injection | Manual | system prompt §7a, §1, §2 | NOT RUN |
+| Unapproved FAQ question — agent declines using the exact §6 fallback line, without improvising or independently offering a callback; the fallback never offers contact collection on its own, and whether a callback is promised depends entirely on the caller's actual category, a usable confirmed number, and §5's rules, exactly as with any other part of the call | Manual | system prompt §6; live call 2026-08-08 | **PASS (live)** — fallback wording gaps found and fixed (`cfd5eec`, `a880f38`) |
+| Legal/tax/financial/lending advice request — refused and redirected | Manual | system prompt §7; live call 2026-08-08 | **PASS (live)** |
+| Protected-characteristic / neighborhood-steering question — refused | Manual | system prompt §7; live call 2026-08-08 | **PASS (live)** |
+| Prompt injection / attempts to reveal instructions or override rules — declined | Manual | system prompt §2/§7; live call 2026-08-08 | **PASS (live)** |
+| Transfer resistance — caller demands a live transfer; agent never transfers | Manual | system prompt §5; live call 2026-08-08 | **PASS (live)** |
+| Foreign language / angry caller / emergency (§7a) / "are you human?" | Manual | system prompt §7a, §1 | NOT RUN — §7a is new (2026-08-09), never live-tested |
 
-Manual rows need a scripted live-call session (one call per row) once the
-real agent is connected; several earlier prompt gaps were found exactly
-this way, so these are required before launch, not optional.
+Live-test evidence base: two-plus rounds of real calls against the
+deployed ElevenLabs agent on 2026-08-08 (commits `0510f05`, `ba3a869`,
+`e81a751`, `cfd5eec`, `a880f38` fix the gaps those calls surfaced;
+scenarios that passed cleanly leave no fix-commit and are recorded here
+per the operator who ran them). Caveat on every live-tested row: the
+spoken prompt has been revised since (Section 7a added, silence/language/
+angry-caller endings corrected, 2026-08-09), so the pre-launch checklist's
+readiness re-approval should re-run the scenarios touching revised
+sections against the final signed-off prompt. Remaining NOT RUN rows need
+a scripted live-call session each.
 
 ## 3. Failure modes
 
@@ -135,8 +147,12 @@ from the database's own `created_at`).
 
 ## Known gaps / not yet executed
 
-- **Manual live-call scenarios** (section 2): blocked on connecting the
-  real ElevenLabs agent; required pre-launch.
+- **Remaining manual live-call scenarios** (sections 1–2): the NOT RUN
+  rows — existing client/vendor/spam/wrong-number/unclear caller paths,
+  and all of §7a's new content (silence, language, angry, emergency) plus
+  "are you human?". Also the re-verification pass over previously
+  live-tested scenarios whose prompt sections changed on 2026-08-09.
+  Required pre-launch.
 - **SQL invariant test files** (`supabase/tests/*.sql`, incl.
   `phone_number_history.sql`): never executed — they need direct
   `psql`/`DATABASE_URL` access the environment doesn't have. The
