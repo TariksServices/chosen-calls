@@ -47,6 +47,7 @@ import {
   resolveLeadUrgency,
   reconcileBuyerSellerField,
   shouldNotifyForCall,
+  transcriptShowsCallerNeverSpoke,
   type CallerCategory,
 } from "./postCallExtraction";
 import {
@@ -376,7 +377,37 @@ export async function processPostCallTranscription(
 
   let leadInsert: LeadFieldsForRpc | null = null;
   if (category !== "wrong_number" && category !== "spam") {
-    const leadType = category === "buyer" ? "buyer" : category === "seller" ? "seller" : "other";
+    // A completely silent call keeps its lead row as the call's
+    // placeholder record, labeled 'no_response' (20260808230000) rather
+    // than the generic 'other' so it's distinguishable in the leads
+    // table. Three conditions, all required:
+    //   - category "unclear" (a confidently-classified call with no
+    //     collected fields — e.g. a seller who disconnected early —
+    //     keeps its real category label);
+    //   - every extracted caller field null;
+    //   - the RAW TRANSCRIPT positively shows no nonblank caller turn.
+    // The transcript check is what distinguishes "caller genuinely never
+    // spoke" from "caller spoke but extraction failed or returned
+    // malformed data" — empty structured fields alone cannot tell those
+    // apart, and an extraction failure must keep the generic label, not
+    // acquire a false "caller never spoke" description.
+    const allValuesNull = (obj: Record<string, unknown>): boolean =>
+      Object.values(obj).every((value) => value === null);
+    const nothingCollected =
+      allValuesNull(buyer) &&
+      allValuesNull(seller) &&
+      allValuesNull(existingClient) &&
+      allValuesNull(vendor) &&
+      allValuesNull(shared);
+    const callerNeverSpoke = nothingCollected && transcriptShowsCallerNeverSpoke(extractTranscript(rawBody));
+    const leadType =
+      category === "buyer"
+        ? "buyer"
+        : category === "seller"
+          ? "seller"
+          : category === "unclear" && callerNeverSpoke
+            ? "no_response"
+            : "other";
 
     leadInsert = {
       lead_type: leadType,
@@ -400,7 +431,13 @@ export async function processPostCallTranscription(
           : null,
       urgency: leadUrgency,
       callback_reason: callbackReason,
-      follow_up_action: buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared),
+      // A no_response placeholder must say what it is, not sit blank —
+      // buildLeadFollowUpAction would return null here (shared.summary
+      // is null by the nothingCollected definition).
+      follow_up_action:
+        leadType === "no_response"
+          ? "No response from caller — the call connected but the caller never spoke and no information was collected."
+          : buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared),
     };
   }
 

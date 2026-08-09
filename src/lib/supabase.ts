@@ -31,7 +31,10 @@ export type ReviewStatus = "unreviewed" | "reviewed" | "flagged";
 
 export type ExistingOrNew = "existing" | "new";
 
-export type LeadType = "buyer" | "seller" | "other";
+// "no_response": a completely silent call — connected, caller never
+// spoke, no extracted field yielded any value (20260808230000). A
+// placeholder record, not a real lead.
+export type LeadType = "buyer" | "seller" | "other" | "no_response";
 
 export type Urgency = "low" | "medium" | "high";
 
