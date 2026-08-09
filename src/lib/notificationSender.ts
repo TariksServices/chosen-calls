@@ -149,10 +149,18 @@ async function fencedUpdate(
   return { ok: true };
 }
 
-function markSent(supabase: SupabaseClient<Database>, row: NotificationsRow, claimant: string): Promise<UpdateOutcome> {
+function markSent(
+  supabase: SupabaseClient<Database>,
+  row: NotificationsRow,
+  claimant: string,
+  providerMessageId: string | null
+): Promise<UpdateOutcome> {
   return fencedUpdate(supabase, row, claimant, {
     delivery_status: "sent",
     sent_time: new Date().toISOString(),
+    // The provider's own id for the accepted send (20260808190000) —
+    // the future delivery-status receiver's correlation hook.
+    provider_message_id: providerMessageId,
     attempts: row.attempts + 1,
     last_attempt_at: new Date().toISOString(),
     claimed_at: null,
@@ -177,18 +185,82 @@ function markFailed(
   });
 }
 
-// Retryable failure path: stays pending for a later run.
-function releaseForRetry(
+// Retryable failure path: stays pending, with a DATABASE-time backoff
+// (release_notification_for_retry, 20260808200000) so a provider outage
+// can't burn the whole retry budget across a few rapid worker runs. The
+// delay honors the provider's Retry-After when given, else exponential
+// backoff capped at an hour.
+// A provider-specified Retry-After is an instruction, not a suggestion —
+// it is honored in full, however long, because retrying early both burns
+// the attempt budget and gets rate-limited again. Two thresholds shape
+// how, never whether:
+//   - LONG_PARK: an instruction beyond 24h parks the row WITHOUT
+//     consuming an attempt (waiting is obedience, not a failed attempt).
+//   - GARBAGE: an instruction beyond 30 days is clearly a broken header,
+//     not a real instruction — ignored, normal exponential backoff.
+// Our own exponential backoff (no provider instruction) caps at an hour.
+export const LONG_PARK_THRESHOLD_SECONDS = 86_400;
+export const RETRY_AFTER_GARBAGE_THRESHOLD_SECONDS = 30 * 86_400;
+
+export type RetrySchedule = {
+  delaySeconds: number;
+  // Absolute provider timestamp (HTTP-date Retry-After) — passed through
+  // to the database untouched; delaySeconds is ignored when set.
+  retryAtIso: string | null;
+  countAttempt: boolean;
+};
+
+export function resolveRetrySchedule(
+  attemptsSoFar: number,
+  failure: { retryAfterSeconds?: number; retryAtIso?: string }
+): RetrySchedule {
+  const exponential: RetrySchedule = {
+    delaySeconds: Math.min(60 * 2 ** attemptsSoFar, 3600),
+    retryAtIso: null,
+    countAttempt: true,
+  };
+  if (failure.retryAfterSeconds !== undefined) {
+    if (failure.retryAfterSeconds > RETRY_AFTER_GARBAGE_THRESHOLD_SECONDS) return exponential;
+    return {
+      delaySeconds: failure.retryAfterSeconds,
+      retryAtIso: null,
+      countAttempt: failure.retryAfterSeconds <= LONG_PARK_THRESHOLD_SECONDS,
+    };
+  }
+  if (failure.retryAtIso !== undefined) {
+    // The worker clock is used ONLY to classify the instruction's length
+    // (long-park / garbage) — thresholds of a day and a month, where
+    // clock skew is irrelevant. The schedule time itself goes to the
+    // database as the absolute timestamp, compared against Postgres's
+    // own now().
+    const approxSecondsAway = (Date.parse(failure.retryAtIso) - Date.now()) / 1000;
+    if (approxSecondsAway > RETRY_AFTER_GARBAGE_THRESHOLD_SECONDS) return exponential;
+    return {
+      delaySeconds: 0,
+      retryAtIso: failure.retryAtIso,
+      countAttempt: approxSecondsAway <= LONG_PARK_THRESHOLD_SECONDS,
+    };
+  }
+  return exponential;
+}
+
+async function releaseForRetry(
   supabase: SupabaseClient<Database>,
   row: NotificationsRow,
-  claimant: string
+  claimant: string,
+  schedule: RetrySchedule
 ): Promise<UpdateOutcome> {
-  return fencedUpdate(supabase, row, claimant, {
-    attempts: row.attempts + 1,
-    last_attempt_at: new Date().toISOString(),
-    claimed_at: null,
-    claimed_by: null,
+  const { data, error } = await supabase.rpc("release_notification_for_retry", {
+    p_notification_id: row.notification_id,
+    p_claimant: claimant,
+    p_delay_seconds: schedule.delaySeconds,
+    p_retry_at: schedule.retryAtIso,
+    p_count_attempt: schedule.countAttempt,
   });
+  if (error) return { ok: false, lostClaim: false, error: error.message };
+  if (data !== true)
+    return { ok: false, lostClaim: true, error: "retry release affected zero rows — claim lost" };
+  return { ok: true };
 }
 
 // Claim release without recording an attempt — used when this run cannot
@@ -235,27 +307,45 @@ export async function drainPendingNotifications(params: DrainPendingNotification
     return result;
   }
 
-  // Only claim channels this run can actually send — filtering in the
-  // database, not after claiming, so an unprovidered channel's rows can
-  // never starve deliverable ones behind them (see the migration).
+  // Claim PER CHANNEL, one call each — never one mixed oldest-first
+  // batch: a broken channel's old rows could otherwise occupy the whole
+  // batch on every run and starve the other, working channel forever.
   const claimableTypes: ("sms" | "email")[] = [];
   if (providers.sms !== null) claimableTypes.push("sms");
   if (providers.email !== null) claimableTypes.push("email");
 
-  const { data: claimed, error: claimError } = await supabase.rpc("claim_pending_notifications", {
-    p_claimant: claimant,
-    p_lease_seconds: CLAIM_LEASE_SECONDS,
-    p_batch_size: batchSize,
-    p_types: claimableTypes,
-  });
-  if (claimError) {
-    log.error({ err: claimError.message }, "claim_pending_notifications failed — nothing drained");
-    return result;
+  const rows: NotificationsRow[] = [];
+  for (const channel of claimableTypes) {
+    const { data: claimed, error: claimError } = await supabase.rpc("claim_pending_notifications", {
+      p_claimant: claimant,
+      p_lease_seconds: CLAIM_LEASE_SECONDS,
+      p_batch_size: batchSize,
+      p_types: [channel],
+    });
+    if (claimError) {
+      log.error({ channel, err: claimError.message }, "claim_pending_notifications failed for this channel");
+      continue;
+    }
+    rows.push(...(claimed ?? []));
   }
-  const rows = claimed ?? [];
   result.claimed = rows.length;
 
+  // A channel whose provider rejected credentials/sender configuration
+  // in THIS run — its remaining claimed rows are released untouched, the
+  // provider is not called again for them.
+  const deadChannels = new Set<"sms" | "email">();
+
   for (const row of rows) {
+    if (deadChannels.has(row.type)) {
+      const outcome = await releaseUntouched(supabase, row, claimant);
+      if (!outcome.ok)
+        log.error(
+          { notificationId: row.notification_id, err: outcome.error },
+          "failed to release row on dead channel"
+        );
+      else result.leftPending += 1;
+      continue;
+    }
     // Every attempt against this row in this run is logged with its id —
     // the notifications table itself is the durable attempt log
     // (attempts/last_attempt_at/delivery_status/failure_reason); this is
@@ -359,7 +449,7 @@ export async function drainPendingNotifications(params: DrainPendingNotification
     }
 
     if (sendResult.ok) {
-      const outcome = await markSent(supabase, row, claimant);
+      const outcome = await markSent(supabase, row, claimant, sendResult.providerMessageId);
       if (!outcome.ok) {
         // The send DID happen; the record didn't. On a lost claim,
         // another worker may retry this row — the recipient-scoped
@@ -375,6 +465,30 @@ export async function drainPendingNotifications(params: DrainPendingNotification
         log.info(
           { notificationId: row.notification_id, type: row.type, provider: provider.name },
           "notification sent"
+        );
+      }
+      continue;
+    }
+
+    if (sendResult.authFailure === true) {
+      // Credentials/sender configuration rejected — a channel-level
+      // problem, not this row's failure. Defer the row (claim released,
+      // NO attempt counted) and mark the whole channel dead for the rest
+      // of this run so no further row invokes the broken provider;
+      // burning the retry budget here would permanently discard real
+      // leads over a fixable misconfiguration.
+      deadChannels.add(row.type);
+      const outcome = await releaseUntouched(supabase, row, claimant);
+      if (!outcome.ok)
+        log.error(
+          { notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim },
+          "failed to release notification after credential rejection"
+        );
+      else {
+        result.leftPending += 1;
+        log.error(
+          { notificationId: row.notification_id, type: row.type, err: sendResult.error },
+          "provider rejected credentials — channel deferred, notification left pending; fix the credentials"
         );
       }
       continue;
@@ -399,7 +513,8 @@ export async function drainPendingNotifications(params: DrainPendingNotification
         );
       }
     } else {
-      const outcome = await releaseForRetry(supabase, row, claimant);
+      const schedule = resolveRetrySchedule(row.attempts, sendResult);
+      const outcome = await releaseForRetry(supabase, row, claimant, schedule);
       if (!outcome.ok)
         log.error(
           { notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim },
@@ -408,8 +523,15 @@ export async function drainPendingNotifications(params: DrainPendingNotification
       else {
         result.leftPending += 1;
         log.warn(
-          { notificationId: row.notification_id, type: row.type, attempts: attemptsAfterThis, err: sendResult.error },
-          "notification delivery failed (retryable) — left pending for a later run"
+          {
+            notificationId: row.notification_id,
+            type: row.type,
+            attempts: schedule.countAttempt ? attemptsAfterThis : row.attempts,
+            retryInSeconds: schedule.retryAtIso ?? schedule.delaySeconds,
+            attemptCounted: schedule.countAttempt,
+            err: sendResult.error,
+          },
+          "notification delivery failed (retryable) — scheduled for a later retry"
         );
       }
     }
