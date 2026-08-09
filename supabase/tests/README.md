@@ -12,11 +12,24 @@ ready to run, not run-and-passing.
 
 ## Running the sequential tests
 
-Each file except `concurrent_settings_race.sh` wraps its entire body in
-`BEGIN; ... ROLLBACK;` — every test business/call/notification/webhook
-event it creates is undone unconditionally at the end, whether the
-assertions pass or fail, so running these leaves nothing behind in a real
-project and they're safe to re-run repeatedly.
+Each file except `concurrent_settings_race.sh` and
+`phone_number_history.sql` wraps its entire body in `BEGIN; ... ROLLBACK;`
+— every test business/call/notification/webhook event it creates is undone
+unconditionally at the end, whether the assertions pass or fail, so
+running these leaves nothing behind in a real project and they're safe to
+re-run repeatedly.
+
+`phone_number_history.sql` is the exception among the sequential files:
+its first transaction genuinely COMMITS, because the sync trigger
+(`20260808170000`) decides "did this transaction create this assignment?"
+by transaction identity (the row's `xmin` vs `pg_current_xact_id()`), so
+the cross-transaction close path is unreachable from inside a single
+rolled-back transaction no matter how timestamps are staged. It cleans up
+after itself explicitly instead (idempotent pre-clean at the top — which
+also sweeps residue from a previous FAILED run, since `ON_ERROR_STOP`
+aborts before the post-clean — plus a post-clean at the end), so it
+remains safe to re-run, but a failed run can briefly leave its two
+fixed-UUID test businesses behind until the next run's pre-clean.
 
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/storage_preference_purge.sql
@@ -131,16 +144,31 @@ of the tests above — they all assume the schema already exists.
   `retention_expiry`) before the calls row carrying it is deleted, so
   retention expiry never silently drops the pointer either — the enqueued
   `storage_object_key` is a flat key (`20260805184000`), not a path.
-- `phone_number_history.sql` — the history table and rewritten
-  `calls_called_phone_check`: a number reassignment closes the old
-  assignment and opens a new one automatically, a call timestamped during
-  the FORMER assignment period still validates correctly (the actual bug
-  this feature fixes), a call timestamped outside any assignment period is
-  rejected, the EXCLUDE constraint rejects an attempt to assign the same
-  number to two businesses over an overlapping period, and an UPDATE that
-  changes ONLY `start_time` (never touching `called_phone`) is now also
-  re-validated and rejected when it moves outside the assignment period —
-  the trigger-scope gap closed by `20260805174000`.
+- `phone_number_history.sql` — the history table, the rewritten
+  `calls_called_phone_check`, and `20260808170000`'s same-transaction
+  semantics: initial provisioning opens exactly one assignment effective
+  at transaction time (never the future — the abandoned +1µs design's
+  defect, asserted explicitly); a same-transaction provisioning
+  correction with no dependent calls COLLAPSES the never-observable
+  intermediate assignment; a call at plain `now()` under the corrected
+  assignment validates in that same transaction (the future-cutoff
+  regression); a same-transaction number change AFTER a call was
+  recorded under the current assignment is rejected rather than
+  orphaning that call; a cross-transaction reassignment (transaction 2,
+  against transaction 1's committed row) CLOSES the old assignment and
+  opens the new one exactly adjacent; a call timestamped during the
+  FORMER assignment period still validates (the actual bug the history
+  table fixes); a call timestamped outside any assignment period is
+  rejected; the EXCLUDE constraint rejects assigning the same number to
+  two businesses over an overlapping period; and an UPDATE that changes
+  ONLY `start_time` is re-validated and rejected when it moves outside
+  the assignment period (`20260805174000`). NOT covered, and not
+  coverable sequentially: the concurrent-assignment conflict branch (a
+  long-running transaction renumbering after a newer transaction
+  committed an assignment — needs two overlapping sessions, the
+  `concurrent_settings_race.sh` category) and the
+  subtransaction-provisioned edge, both of which fail loudly by design
+  rather than corrupting history.
 - `concurrent_settings_race.sh` — the `FOR SHARE` locking added across
   `calls_storage_preference_check`, `calls_called_phone_check`, and
   `notifications_recipient_check`: a concurrent business-settings UPDATE
