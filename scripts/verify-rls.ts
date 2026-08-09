@@ -66,6 +66,9 @@ interface SeededBusiness {
   label: "A" | "B";
   businessId: string;
   businessPhoneNumber: string;
+  // DB-clock-derived timestamp safely inside the business's phone-number
+  // assignment window — see the comment where it's computed.
+  callStartTime: string;
   callId: string;
   leadId: string;
   notificationId: string;
@@ -129,12 +132,21 @@ async function seedBusiness(
       notification_recipient_phone: "+15555550100",
       notification_recipient_email: `rls-verify-${label.toLowerCase()}@example.com`,
     })
-    .select("business_id")
+    .select("business_id, created_at")
     .single();
   if (businessError || !business) {
     throw new Error(`seed business ${label} failed: ${businessError?.message}`);
   }
   const businessId = business.business_id;
+  // calls.start_time must fall inside the phone-number assignment window
+  // (calls_called_phone_check), whose valid_from is the DATABASE's clock
+  // at the insert above — a local `new Date()` can precede it whenever
+  // this machine's clock lags the database's, failing the seed
+  // nondeterministically (observed live: business A passed, B rejected).
+  // Derived from the row's own created_at (same transaction as the
+  // history row's valid_from) plus a second, so it is always inside the
+  // window regardless of local clock skew.
+  const callStartTime = new Date(Date.parse(business.created_at) + 1000).toISOString();
   cleanupStack.push({
     business: label,
     resource: "businesses",
@@ -150,7 +162,7 @@ async function seedBusiness(
       business_id: businessId,
       elevenlabs_conversation_id: `rls-verify-${label}-${suffix}`,
       elevenlabs_call_sid: null,
-      start_time: new Date().toISOString(),
+      start_time: callStartTime,
       end_time: null,
       duration_seconds: null,
       caller_phone: null,
@@ -303,6 +315,7 @@ async function seedBusiness(
     label,
     businessId,
     businessPhoneNumber,
+    callStartTime,
     callId,
     leadId: lead.lead_id,
     notificationId: notification.notification_id,
@@ -491,7 +504,12 @@ async function main(): Promise<void> {
             business_id: seededA.businessId,
             elevenlabs_conversation_id: `should-not-insert-${randomUUID()}`,
             elevenlabs_call_sid: null,
-            start_time: new Date().toISOString(),
+            // seededA's DB-derived timestamp, not the local clock — a
+            // skewed local clock would make this fail at the
+            // assignment-window trigger instead of at RLS, the "wrong
+            // reason" the called_phone comment above already guards
+            // against.
+            start_time: seededA.callStartTime,
             end_time: null,
             duration_seconds: null,
             caller_phone: null,
