@@ -184,9 +184,10 @@
  * work over an already-delivered payload (no further network calls beyond
  * the one atomic Supabase RPC), not a slow background job. Deferred/async
  * processing would become relevant for genuinely slow downstream work (e.g.
- * the not-yet-built SMS/email sending worker that drains the `notifications`
- * outbox this route now populates — see ARCHITECTURE.md's "Recommended
- * architecture" and §7).
+ * the SMS/email sending worker that drains the `notifications` outbox
+ * this route populates — scripts/send-notifications.ts, which exists but
+ * cannot send until a real provider is decided and configured; see
+ * src/lib/notificationProviders.ts and ARCHITECTURE.md §7).
  *
  * Standing gap, not fixed here: correctness for an abandoned claim
  * (original request crashed after record_webhook_event but before the

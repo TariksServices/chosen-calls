@@ -160,6 +160,18 @@ export type NotificationsRow = {
   call_id: string;
   type: NotificationType;
   recipient: string;
+  // Frozen message content (20260808180000), composed at queue time by
+  // notificationMessage.ts inside record_post_call_result's transaction.
+  // Null only for rows queued before that migration — the sender marks
+  // those failed with an explicit reason rather than improvising a body.
+  message_body: string | null;
+  message_subject: string | null;
+  attempts: number;
+  last_attempt_at: string | null;
+  // Claim lease (20260808180000) — set by claim_pending_notifications(),
+  // same FOR UPDATE SKIP LOCKED + lease pattern as the recording queue.
+  claimed_at: string | null;
+  claimed_by: string | null;
   sent_time: string | null;
   delivery_status: DeliveryStatus;
   failure_reason: string | null;
@@ -170,9 +182,14 @@ export type NotificationsRow = {
 // referenced call's business_id; enforced by the database, not this type).
 export type NotificationsInsert = Omit<
   NotificationsRow,
-  "notification_id" | "delivery_status" | "created_at"
+  "notification_id" | "delivery_status" | "created_at" | "attempts" | "last_attempt_at" | "claimed_at" | "claimed_by"
 > &
-  Partial<Pick<NotificationsRow, "notification_id" | "delivery_status" | "created_at">>;
+  Partial<
+    Pick<
+      NotificationsRow,
+      "notification_id" | "delivery_status" | "created_at" | "attempts" | "last_attempt_at" | "claimed_at" | "claimed_by"
+    >
+  >;
 export type NotificationsUpdate = Partial<NotificationsInsert>;
 
 export type WebhookEventsRow = {
@@ -489,12 +506,34 @@ export type RecordPostCallResultArgs = {
   p_call: object;
   p_caller: object | null;
   p_lead: object | null;
-  p_notifications: { type: NotificationType; recipient: string }[];
+  p_notifications: { type: NotificationType; recipient: string; message_body: string; message_subject: string }[];
 };
 
 export type RecordPostCallResultRow = {
   call_id: string;
   already_existed: boolean;
+};
+
+// Args for claim_pending_notifications (20260808180000) — same FOR UPDATE
+// SKIP LOCKED + lease claiming pattern as the recording-deletions queue,
+// applied to the notifications outbox; called from
+// src/lib/notificationSender.ts (scripts/send-notifications.ts).
+export type ClaimPendingNotificationsArgs = {
+  p_claimant: string;
+  p_lease_seconds: number;
+  p_batch_size: number;
+  // The channels this worker can actually send — claim filtering happens
+  // in the database so an unprovidered channel's rows can't starve the
+  // queue (see the migration's comment).
+  p_types: NotificationType[];
+};
+
+// Args for renew_notification_claim (20260808180000) — pre-send lease
+// renewal in DATABASE time (never the worker host's clock), doubling as
+// the ownership check.
+export type RenewNotificationClaimArgs = {
+  p_notification_id: string;
+  p_claimant: string;
 };
 
 // Matches the shape @supabase/supabase-js expects from `supabase gen types
@@ -574,6 +613,14 @@ export interface Database {
       record_post_call_result: {
         Args: RecordPostCallResultArgs;
         Returns: RecordPostCallResultRow[];
+      };
+      claim_pending_notifications: {
+        Args: ClaimPendingNotificationsArgs;
+        Returns: NotificationsRow[];
+      };
+      renew_notification_claim: {
+        Args: RenewNotificationClaimArgs;
+        Returns: boolean;
       };
     };
   };

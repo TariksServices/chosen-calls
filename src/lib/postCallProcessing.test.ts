@@ -235,11 +235,31 @@ describe("processPostCallTranscription", () => {
     expect(lead.areas_of_interest).toBe("Fairfax");
     expect(lead.budget).toBe("~$1M");
 
-    const notifications = args.p_notifications as { type: string; recipient: string }[];
-    expect(notifications).toEqual([
+    const notifications = args.p_notifications as {
+      type: string;
+      recipient: string;
+      message_body: string;
+      message_subject: string;
+    }[];
+    expect(notifications.map(({ type, recipient }) => ({ type, recipient }))).toEqual([
       { type: "sms", recipient: "+15555550100" },
       { type: "email", recipient: "bo@example.com" },
     ]);
+    // The message content is FROZEN into the outbox at queue time (same
+    // transaction as the call/lead insert) — both channels carry the
+    // identical, correctly-formatted body: caller name, phone, category,
+    // buyer details, reason, and a recommended next action.
+    expect(notifications[0].message_body).toBe(notifications[1].message_body);
+    const body = notifications[0].message_body;
+    expect(body).toContain("Buyer");
+    expect(body).toContain("Caller: Tyrone, +15551234567");
+    expect(body).toContain("preapproval: preapproved");
+    expect(body).toContain("area: Fairfax");
+    expect(body).toContain("budget: ~$1M");
+    expect(body).toContain("Reason for calling: wants to buy");
+    expect(body).toContain("Next: ");
+    expect(body).toContain("call back at +15551234567");
+    expect(notifications[0].message_subject).toContain("New call: Buyer");
   });
 
   it("never builds a caller or a lead for wrong_number/spam, even with contact-shaped data present", async () => {
@@ -284,7 +304,12 @@ describe("processPostCallTranscription", () => {
 
     const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
     expect((args.p_call as Record<string, unknown>).review_status).toBe("flagged");
-    expect(args.p_notifications).toEqual([{ type: "email", recipient: "bo@example.com" }]);
+    const misclassNotifications = args.p_notifications as { type: string; recipient: string; message_body: string }[];
+    expect(misclassNotifications.map(({ type, recipient }) => ({ type, recipient }))).toEqual([
+      { type: "email", recipient: "bo@example.com" },
+    ]);
+    // The frozen message says WHY this call notifies despite its category.
+    expect(misclassNotifications[0].message_body).toContain("Flagged for review");
   });
 
   it("does not notify plain spam with no misclassification signal", async () => {
@@ -816,10 +841,20 @@ describe("processCallInitiationFailure", () => {
 
     expect(args.p_caller).toBeNull();
     expect(args.p_lead).toBeNull();
-    expect(args.p_notifications).toEqual([
+    const notifications = args.p_notifications as {
+      type: string;
+      recipient: string;
+      message_body: string;
+      message_subject: string;
+    }[];
+    expect(notifications.map(({ type, recipient }) => ({ type, recipient }))).toEqual([
       { type: "sms", recipient: "+15555550100" },
       { type: "email", recipient: "bo@example.com" },
     ]);
+    // The failure notification's content is frozen too, and carries the
+    // reported reason regardless of store_summaries (the message is
+    // operational, not stored call content).
+    expect(notifications[0].message_body).toContain("Reported reason: no_agent_available");
   });
 
   it("omits the failure-reason summary when the business has store_summaries disabled", async () => {
