@@ -1,0 +1,120 @@
+import { describe, it, expect } from "vitest";
+import {
+  composeCallNotificationMessage,
+  composeCallFailureNotificationMessage,
+  type NotificationMessageInputs,
+} from "./notificationMessage";
+
+const baseInputs: NotificationMessageInputs = {
+  category: "buyer",
+  urgency: "low",
+  callbackReason: "unclear",
+  qualified: false,
+  flaggedForReview: false,
+  callerName: null,
+  callerPhone: null,
+  callerEmail: null,
+  buyerArea: null,
+  buyerBudget: null,
+  buyerTimeline: null,
+  buyerPreapproval: null,
+  sellerPropertyAddress: null,
+  sellerListingStatus: null,
+  sellerReasonOrTimeline: null,
+  reasonForCalling: null,
+};
+
+describe("composeCallNotificationMessage", () => {
+  it("formats a qualified buyer with every field: name, phone, category, details, reason, urgency, next action", () => {
+    const message = composeCallNotificationMessage({
+      ...baseInputs,
+      category: "buyer",
+      urgency: "medium",
+      callbackReason: "qualified_buyer",
+      qualified: true,
+      callerName: "Tyrone",
+      callerPhone: "+15551234567",
+      buyerArea: "Fairfax",
+      buyerBudget: "~$1M",
+      buyerTimeline: "next 3 months",
+      buyerPreapproval: "preapproved",
+      reasonForCalling: "wants to buy a single-family home",
+    });
+
+    expect(message.subject).toBe("New call: Qualified Buyer — Medium urgency");
+    expect(message.body).toBe(
+      [
+        "Qualified Buyer (Medium urgency)",
+        "Caller: Tyrone, +15551234567",
+        "Buyer details — preapproval: preapproved; area: Fairfax; budget: ~$1M; timeline: next 3 months",
+        "Reason for calling: wants to buy a single-family home",
+        "Next: Qualified buyer — call back at +15551234567 to follow up.",
+      ].join("\n")
+    );
+  });
+
+  it("formats a seller with seller-specific details", () => {
+    const message = composeCallNotificationMessage({
+      ...baseInputs,
+      category: "seller",
+      callerName: "Pat",
+      callerPhone: "+15559876543",
+      sellerPropertyAddress: "123 Main St",
+      sellerListingStatus: "not already listed",
+      sellerReasonOrTimeline: "relocating this fall",
+    });
+    expect(message.body).toContain("Seller details — property: 123 Main St; listing status: not already listed; reason/timeline: relocating this fall");
+  });
+
+  it("elevates the next action for a high-urgency existing client", () => {
+    const message = composeCallNotificationMessage({
+      ...baseInputs,
+      category: "existing_client",
+      urgency: "high",
+      callerName: "Dana",
+      callerPhone: "+15550001111",
+      reasonForCalling: "our closing is Friday and this is urgent",
+    });
+    expect(message.subject).toContain("HIGH urgency");
+    expect(message.body).toContain("Next: The caller's own words indicate urgency — call back at +15550001111 as soon as possible.");
+  });
+
+  it("says so plainly when no contact method was collected", () => {
+    const message = composeCallNotificationMessage({ ...baseInputs, category: "unclear" });
+    expect(message.body).toContain("Caller: name not given, no contact collected");
+    expect(message.body).toContain("Next: No callback contact was collected — review the call record for context.");
+  });
+
+  it("flags a possible misclassification explicitly and routes the next action to review", () => {
+    const message = composeCallNotificationMessage({
+      ...baseInputs,
+      category: "spam",
+      flaggedForReview: true,
+      callerPhone: null,
+      callerEmail: "maybe-real@example.com",
+    });
+    expect(message.body).toContain("Flagged for review: classification may be wrong — treat as a possible real lead.");
+    expect(message.body).toContain("Review this call — it was flagged as possibly misclassified");
+    expect(message.body).toContain("email maybe-real@example.com");
+  });
+
+  it("uses email as the callback method when only an email exists", () => {
+    const message = composeCallNotificationMessage({
+      ...baseInputs,
+      category: "vendor",
+      callerName: "Sam",
+      callerEmail: "sam@vendorco.example.com",
+    });
+    expect(message.body).toContain("Caller: Sam, sam@vendorco.example.com");
+    expect(message.body).toContain("Next: A callback was promised — email sam@vendorco.example.com.");
+  });
+});
+
+describe("composeCallFailureNotificationMessage", () => {
+  it("carries the failure reason and an operational next step", () => {
+    const message = composeCallFailureNotificationMessage("no_agent_available");
+    expect(message.subject).toBe("Call failure: an incoming call could not be connected");
+    expect(message.body).toContain("Reported reason: no_agent_available");
+    expect(message.body).toContain("your phone line/agent configuration needs attention");
+  });
+});

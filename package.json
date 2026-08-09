@@ -11,6 +11,8 @@
     "format": "prettier --write .",
     "verify:rls": "tsx scripts/verify-rls.ts",
     "purge:recordings": "tsx scripts/drain-recording-deletions.ts",
+    "notifications:send": "tsx scripts/send-notifications.ts",
+    "reconcile:conversations": "tsx scripts/reconcile-conversations.ts",
     "test": "vitest run"
   },
   "repository": {

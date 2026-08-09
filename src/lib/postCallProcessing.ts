@@ -49,6 +49,10 @@ import {
   shouldNotifyForCall,
   type CallerCategory,
 } from "./postCallExtraction";
+import {
+  composeCallNotificationMessage,
+  composeCallFailureNotificationMessage,
+} from "./notificationMessage";
 
 // record_post_call_result (20260808120000) takes business_id and
 // call_id/conversation_id as their own top-level RPC parameters
@@ -64,6 +68,14 @@ import {
 type CallFieldsForRpc = Omit<CallsInsert, "business_id" | "elevenlabs_conversation_id" | "call_id" | "created_at">;
 type CallerFieldsForRpc = Omit<CallersInsert, "business_id" | "created_at">;
 type LeadFieldsForRpc = Omit<LeadsInsert, "business_id" | "call_id" | "lead_id" | "created_at">;
+// One outbox entry: recipient plus the FROZEN message content
+// (20260808180000) composed at queue time by notificationMessage.ts.
+type NotificationForRpc = {
+  type: NotificationType;
+  recipient: string;
+  message_body: string;
+  message_subject: string;
+};
 
 export type ResolvedBusinessForPostCall = {
   business_id: string;
@@ -358,11 +370,13 @@ export async function processPostCallTranscription(
         }
       : null;
 
+  const qualified =
+    category === "buyer" ? isQualifiedBuyerResult : category === "seller" ? isQualifiedSellerResult : false;
+  const leadUrgency = resolveLeadUrgency(category, callbackReason, qualified, existingClient.expressedUrgency);
+
   let leadInsert: LeadFieldsForRpc | null = null;
   if (category !== "wrong_number" && category !== "spam") {
     const leadType = category === "buyer" ? "buyer" : category === "seller" ? "seller" : "other";
-    const qualified =
-      category === "buyer" ? isQualifiedBuyerResult : category === "seller" ? isQualifiedSellerResult : false;
 
     leadInsert = {
       lead_type: leadType,
@@ -384,7 +398,7 @@ export async function processPostCallTranscription(
               ? "not already listed"
               : null
           : null,
-      urgency: resolveLeadUrgency(category, callbackReason, qualified, existingClient.expressedUrgency),
+      urgency: leadUrgency,
       callback_reason: callbackReason,
       follow_up_action: buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared),
     };
@@ -402,12 +416,39 @@ export async function processPostCallTranscription(
     callbackReason,
     misclassified,
   });
-  const notifications: { type: NotificationType; recipient: string }[] = shouldNotify
-    ? business.notification_channels.map((channel) => ({
-        type: channel,
-        recipient: channel === "sms" ? business.notification_recipient_phone : business.notification_recipient_email,
-      }))
-    : [];
+  // The message content is composed HERE and frozen into the outbox row
+  // (record_post_call_result stores it in the same transaction as the
+  // call/lead insert) — never re-derived at send time from mutable rows.
+  const composedMessage = shouldNotify
+    ? composeCallNotificationMessage({
+        category,
+        urgency: leadUrgency,
+        callbackReason,
+        qualified,
+        flaggedForReview: misclassified || hasCrossCategoryFieldConflict,
+        callerName: callerInsert?.name ?? null,
+        callerPhone: usablePhoneNumber,
+        callerEmail: usableEmail,
+        buyerArea: category === "buyer" ? buyer.area : null,
+        buyerBudget: category === "buyer" ? buyer.budget : null,
+        buyerTimeline: category === "buyer" ? buyer.timeline : null,
+        buyerPreapproval: category === "buyer" ? buyer.preapprovalStatus : null,
+        sellerPropertyAddress: category === "seller" ? seller.propertyAddress : null,
+        sellerListingStatus: category === "seller" ? (leadInsert?.listing_status ?? null) : null,
+        sellerReasonOrTimeline: category === "seller" ? seller.reasonOrTimeline : null,
+        reasonForCalling: buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared),
+      })
+    : null;
+  const notifications: NotificationForRpc[] =
+    shouldNotify && composedMessage !== null
+      ? business.notification_channels.map((channel) => ({
+          type: channel,
+          recipient:
+            channel === "sms" ? business.notification_recipient_phone : business.notification_recipient_email,
+          message_body: composedMessage.body,
+          message_subject: composedMessage.subject,
+        }))
+      : [];
 
   const { data, error } = await supabase.rpc("record_post_call_result", {
     p_business_id: business.business_id,
@@ -500,12 +541,13 @@ export async function processCallInitiationFailure(
   // never classified, and a business that excluded unclear from its
   // notify list has made a decision about ambiguous callers, not about
   // being told its phone line is failing.
-  const notifications: { type: NotificationType; recipient: string }[] = business.notification_channels.map(
-    (channel) => ({
-      type: channel,
-      recipient: channel === "sms" ? business.notification_recipient_phone : business.notification_recipient_email,
-    })
-  );
+  const failureMessage = composeCallFailureNotificationMessage(failureReason);
+  const notifications: NotificationForRpc[] = business.notification_channels.map((channel) => ({
+    type: channel,
+    recipient: channel === "sms" ? business.notification_recipient_phone : business.notification_recipient_email,
+    message_body: failureMessage.body,
+    message_subject: failureMessage.subject,
+  }));
 
   log.warn(
     { businessId: business.business_id, conversationId },

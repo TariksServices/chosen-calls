@@ -1,0 +1,151 @@
+/**
+ * Pure notification-message composer — builds the FROZEN message content
+ * that record_post_call_result stores into the notifications outbox
+ * (message_body/message_subject, 20260808180000) in the same transaction
+ * as the call/lead insert. Frozen deliberately: the message describes
+ * what was true when the call was processed; composing it later, at send
+ * time, from the (mutable) calls/leads/callers rows could silently say
+ * something different.
+ *
+ * No env/config dependency — pure and unit-testable, same posture as
+ * postCallExtraction.ts. The one body is used verbatim for both SMS and
+ * email (email additionally gets the subject); it is therefore written
+ * SMS-first: front-loaded, plain text, no markup, most important facts
+ * first so truncation by an SMS gateway degrades gracefully.
+ */
+
+import type { CallerCategory, CallbackReason, LeadUrgency } from "./postCallExtraction";
+
+export type NotificationMessageInputs = {
+  category: CallerCategory;
+  urgency: LeadUrgency;
+  callbackReason: CallbackReason;
+  qualified: boolean;
+  // Flagged by the spam/wrong_number misclassification safety net or a
+  // buyer/seller field conflict — the reason this call notifies despite
+  // its category, so the message must say so.
+  flaggedForReview: boolean;
+  callerName: string | null;
+  // The caller-stated (agent-confirmed) callback number — NOT carrier
+  // caller ID (see postCallProcessing.ts on why these differ).
+  callerPhone: string | null;
+  callerEmail: string | null;
+  // Buyer detail (null when not a buyer call)
+  buyerArea: string | null;
+  buyerBudget: string | null;
+  buyerTimeline: string | null;
+  buyerPreapproval: string | null;
+  // Seller detail (null when not a seller call)
+  sellerPropertyAddress: string | null;
+  sellerListingStatus: string | null;
+  sellerReasonOrTimeline: string | null;
+  // Free-text reason/context (buyer reason-for-calling, existing-client
+  // urgency words, vendor company+summary, unclear summary — whatever
+  // buildLeadFollowUpAction produced for this category)
+  reasonForCalling: string | null;
+};
+
+export type ComposedNotificationMessage = {
+  subject: string;
+  body: string;
+};
+
+const CATEGORY_LABELS: Record<CallerCategory, string> = {
+  buyer: "Buyer",
+  seller: "Seller",
+  existing_client: "Existing client",
+  vendor: "Vendor",
+  wrong_number: "Wrong number",
+  spam: "Possible spam",
+  unclear: "Unclassified caller",
+};
+
+function urgencyLabel(urgency: LeadUrgency): string {
+  return urgency === "high" ? "HIGH urgency" : urgency === "medium" ? "Medium urgency" : "Low urgency";
+}
+
+// The recommended next action is derived from the same validated signals
+// the rest of the pipeline runs on (urgency, callback_reason, contact
+// availability) — a fixed rule, not free text the model wrote.
+function recommendNextAction(inputs: NotificationMessageInputs): string {
+  const contact =
+    inputs.callerPhone !== null
+      ? `call back at ${inputs.callerPhone}`
+      : inputs.callerEmail !== null
+        ? `email ${inputs.callerEmail}`
+        : "no contact method was collected — review the call record";
+
+  if (inputs.flaggedForReview) {
+    return `Review this call — it was flagged as possibly misclassified; if it is a real lead, ${contact}.`;
+  }
+  if (inputs.callbackReason === "callback_from_bo" || inputs.callbackReason === "bo_requested_transfer") {
+    return `Caller says this call relates to you directly — ${contact} as soon as possible.`;
+  }
+  if (inputs.urgency === "high") {
+    return `The caller's own words indicate urgency — ${contact} as soon as possible.`;
+  }
+  if (inputs.callerPhone === null && inputs.callerEmail === null) {
+    return "No callback contact was collected — review the call record for context.";
+  }
+  if ((inputs.category === "buyer" || inputs.category === "seller") && inputs.qualified) {
+    return `Qualified ${inputs.category} — ${contact} to follow up.`;
+  }
+  return `A callback was promised — ${contact}.`;
+}
+
+export function composeCallNotificationMessage(inputs: NotificationMessageInputs): ComposedNotificationMessage {
+  const lines: string[] = [];
+  const label = CATEGORY_LABELS[inputs.category];
+  const qualifiedPrefix =
+    (inputs.category === "buyer" || inputs.category === "seller") && inputs.qualified ? "Qualified " : "";
+
+  const subject = `New call: ${qualifiedPrefix}${label} — ${urgencyLabel(inputs.urgency)}`;
+
+  lines.push(`${qualifiedPrefix}${label} (${urgencyLabel(inputs.urgency)})`);
+  lines.push(
+    `Caller: ${inputs.callerName ?? "name not given"}${
+      inputs.callerPhone !== null ? `, ${inputs.callerPhone}` : ""
+    }${inputs.callerEmail !== null ? `, ${inputs.callerEmail}` : ""}${
+      inputs.callerPhone === null && inputs.callerEmail === null ? ", no contact collected" : ""
+    }`
+  );
+
+  if (inputs.category === "buyer") {
+    const details: string[] = [];
+    if (inputs.buyerPreapproval !== null) details.push(`preapproval: ${inputs.buyerPreapproval}`);
+    if (inputs.buyerArea !== null) details.push(`area: ${inputs.buyerArea}`);
+    if (inputs.buyerBudget !== null) details.push(`budget: ${inputs.buyerBudget}`);
+    if (inputs.buyerTimeline !== null) details.push(`timeline: ${inputs.buyerTimeline}`);
+    if (details.length > 0) lines.push(`Buyer details — ${details.join("; ")}`);
+  }
+  if (inputs.category === "seller") {
+    const details: string[] = [];
+    if (inputs.sellerPropertyAddress !== null) details.push(`property: ${inputs.sellerPropertyAddress}`);
+    if (inputs.sellerListingStatus !== null) details.push(`listing status: ${inputs.sellerListingStatus}`);
+    if (inputs.sellerReasonOrTimeline !== null) details.push(`reason/timeline: ${inputs.sellerReasonOrTimeline}`);
+    if (details.length > 0) lines.push(`Seller details — ${details.join("; ")}`);
+  }
+
+  if (inputs.reasonForCalling !== null) {
+    lines.push(`Reason for calling: ${inputs.reasonForCalling}`);
+  }
+  if (inputs.flaggedForReview) {
+    lines.push("Flagged for review: classification may be wrong — treat as a possible real lead.");
+  }
+  lines.push(`Next: ${recommendNextAction(inputs)}`);
+
+  return { subject, body: lines.join("\n") };
+}
+
+// call_initiation_failure notifications carry an operational message, not
+// a lead message — composed here so it is frozen the same way.
+export function composeCallFailureNotificationMessage(failureReason: string): ComposedNotificationMessage {
+  return {
+    subject: "Call failure: an incoming call could not be connected",
+    body: [
+      "An incoming call to your line failed before it could be answered.",
+      `Reported reason: ${failureReason}`,
+      "Next: if this repeats, your phone line/agent configuration needs attention — the caller was not helped and no callback information exists.",
+    ].join("\n"),
+  };
+}

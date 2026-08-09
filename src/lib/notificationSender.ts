@@ -1,0 +1,419 @@
+/**
+ * Notification-outbox sender — drains pending notifications rows
+ * (20260808180000) by actually sending each one through the configured
+ * SMS/email provider. Separated from scripts/send-notifications.ts (the
+ * thin CLI wrapper) so this logic is unit-testable with a mocked Supabase
+ * client and mocked providers.
+ *
+ * Safety properties, in the order they matter:
+ *   - Never sends without a real provider: a channel with no configured
+ *     provider has its rows' claims RELEASED and left pending (a future
+ *     run with a real provider sends them), never marked sent or failed.
+ *   - Never double-sends: rows are claimed atomically
+ *     (claim_pending_notifications — FOR UPDATE SKIP LOCKED + lease), and
+ *     every send passes the row's own notification_id as the provider
+ *     idempotency key, so even a retry after a crash-between-send-and-
+ *     record lands on the provider's dedupe rather than the recipient's
+ *     phone twice.
+ *   - Never invents content: a row with no frozen message_body (queued
+ *     before 20260808180000) is marked failed with an explicit reason —
+ *     recomposing a message at send time from mutable call/lead rows is
+ *     exactly what the frozen-content design exists to prevent.
+ *   - Fails gracefully: a retryable provider failure (network/5xx/rate
+ *     limit) increments attempts and releases the claim so the next run
+ *     retries it — up to MAX_SEND_ATTEMPTS, after which it is marked
+ *     failed (a row must not retry forever). A non-retryable failure
+ *     (invalid recipient, rejected content) is marked failed immediately.
+ *     Nothing in this module throws for a per-row failure.
+ *   - Fencing-token-scoped writes: every UPDATE filters on
+ *     claimed_by = this run's claimant, same as
+ *     scripts/drain-recording-deletions.ts — a stale worker whose lease
+ *     lapsed matches zero rows instead of overwriting a newer claimant's
+ *     outcome — AND is verified (selected back), since a zero-row update
+ *     otherwise looks identical to success.
+ *   - Pre-send claim renewal: immediately before each provider call, one
+ *     fenced UPDATE re-verifies ownership and pushes the lease forward —
+ *     prevention, not just post-send detection. A row reclaimed
+ *     mid-batch or retargeted by a settings correction is skipped with
+ *     the provider never invoked; the residual window is the
+ *     renewal-to-invoke interval only.
+ */
+
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database, NotificationsRow } from "./supabase";
+import type { ConfiguredProviders, ProviderSendResult } from "./notificationProviders";
+
+export const MAX_SEND_ATTEMPTS = 8;
+export const CLAIM_LEASE_SECONDS = 300;
+// Hard bound on any single provider call, well under the lease: a hung
+// request must never outlive this run's claim (another worker reclaiming
+// mid-hang and re-invoking the provider is exactly the double-send the
+// claim exists to prevent). A timed-out call is treated as a RETRYABLE
+// failure — the underlying request may still complete later, which is
+// one of the two cases the recipient-scoped idempotency key exists for
+// (the retry dedupes against the late success at the provider).
+export const PROVIDER_CALL_TIMEOUT_MS = 60_000;
+
+type MinimalLogger = {
+  info: (obj: Record<string, unknown>, msg: string) => void;
+  warn: (obj: Record<string, unknown>, msg: string) => void;
+  error: (obj: Record<string, unknown>, msg: string) => void;
+};
+
+export type DrainPendingNotificationsParams = {
+  supabase: SupabaseClient<Database>;
+  providers: ConfiguredProviders;
+  claimant: string;
+  log: MinimalLogger;
+  batchSize?: number;
+  providerCallTimeoutMs?: number;
+};
+
+// Bounds a provider call AND actually cancels it: on timeout the
+// controller is aborted — the adapter contract (notificationProviders.ts)
+// requires the underlying network request to be torn down on that signal
+// — before the retryable failure is returned and the row released. The
+// residual "in-flight request survives past release" case therefore only
+// exists for an adapter that violates the contract by ignoring its
+// signal; provider-side idempotency (mandatory, same contract) remains
+// the second, independent layer for the genuinely unknowable case (the
+// request completed server-side before the abort landed).
+function withTimeout(
+  call: Promise<ProviderSendResult>,
+  ms: number,
+  controller: AbortController
+): Promise<ProviderSendResult> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      controller.abort();
+      resolve({
+        ok: false,
+        error: `provider call exceeded ${ms}ms and was aborted — retryable; if it completed server-side before the abort landed, the idempotency key dedupes the retry`,
+        retryable: true,
+      });
+    }, ms);
+    call.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        resolve({ ok: false, error: err instanceof Error ? err.message : String(err), retryable: true });
+      }
+    );
+  });
+}
+
+export type DrainResult = {
+  claimed: number;
+  sent: number;
+  failed: number;
+  leftPending: number;
+  // Rows whose claim was no longer this run's at the pre-send renewal —
+  // reclaimed by another worker after a slow batch, or invalidated/
+  // retargeted by a settings change. The provider was NOT invoked for
+  // these.
+  skippedLostClaim: number;
+};
+
+// Every state transition is fenced AND verified: filtered on claimed_by
+// (a stale worker cannot overwrite a newer claimant's outcome) and
+// SELECTed back — Supabase treats a zero-row UPDATE as success, so
+// without counting affected rows a worker whose lease was reclaimed
+// would report an outcome it never actually recorded.
+type UpdateOutcome = { ok: true } | { ok: false; lostClaim: boolean; error: string };
+
+async function fencedUpdate(
+  supabase: SupabaseClient<Database>,
+  row: NotificationsRow,
+  claimant: string,
+  values: Partial<NotificationsRow>
+): Promise<UpdateOutcome> {
+  const { data, error } = await supabase
+    .from("notifications")
+    .update(values)
+    .eq("notification_id", row.notification_id)
+    .eq("claimed_by", claimant)
+    .select("notification_id");
+  if (error) {
+    return { ok: false, lostClaim: false, error: error.message };
+  }
+  if (!data || data.length === 0) {
+    return {
+      ok: false,
+      lostClaim: true,
+      error: "update affected zero rows — this run's claim was lost (lease reclaimed or row invalidated)",
+    };
+  }
+  return { ok: true };
+}
+
+function markSent(supabase: SupabaseClient<Database>, row: NotificationsRow, claimant: string): Promise<UpdateOutcome> {
+  return fencedUpdate(supabase, row, claimant, {
+    delivery_status: "sent",
+    sent_time: new Date().toISOString(),
+    attempts: row.attempts + 1,
+    last_attempt_at: new Date().toISOString(),
+    claimed_at: null,
+    claimed_by: null,
+  });
+}
+
+function markFailed(
+  supabase: SupabaseClient<Database>,
+  row: NotificationsRow,
+  claimant: string,
+  reason: string,
+  countAttempt: boolean
+): Promise<UpdateOutcome> {
+  return fencedUpdate(supabase, row, claimant, {
+    delivery_status: "failed",
+    failure_reason: reason,
+    attempts: countAttempt ? row.attempts + 1 : row.attempts,
+    last_attempt_at: new Date().toISOString(),
+    claimed_at: null,
+    claimed_by: null,
+  });
+}
+
+// Retryable failure path: stays pending for a later run.
+function releaseForRetry(
+  supabase: SupabaseClient<Database>,
+  row: NotificationsRow,
+  claimant: string
+): Promise<UpdateOutcome> {
+  return fencedUpdate(supabase, row, claimant, {
+    attempts: row.attempts + 1,
+    last_attempt_at: new Date().toISOString(),
+    claimed_at: null,
+    claimed_by: null,
+  });
+}
+
+// Claim release without recording an attempt — used when this run cannot
+// act on the row at all (no provider configured for its channel), which
+// is not a delivery attempt.
+function releaseUntouched(
+  supabase: SupabaseClient<Database>,
+  row: NotificationsRow,
+  claimant: string
+): Promise<UpdateOutcome> {
+  return fencedUpdate(supabase, row, claimant, { claimed_at: null, claimed_by: null });
+}
+
+// The provider idempotency key includes the RECIPIENT, not just the row
+// id: retries of the same notification to the same recipient dedupe at
+// the provider, but a recipient corrected mid-queue (the
+// invalidate_stale_pending_notifications case-1 path) produces a NEW key
+// — without this, the provider would dedupe the corrected-recipient send
+// as a duplicate of the old-recipient one and the new recipient would
+// never receive it.
+export function providerIdempotencyKey(row: Pick<NotificationsRow, "notification_id" | "recipient">): string {
+  return `${row.notification_id}:${row.recipient}`;
+}
+
+export async function drainPendingNotifications(params: DrainPendingNotificationsParams): Promise<DrainResult> {
+  // Default batch deliberately small relative to the lease: 10 rows ×
+  // even a pathological ~30s provider timeout stays inside the 300s
+  // lease, so later rows in a batch don't silently become reclaimable
+  // mid-run the way a 50-row batch under slow provider calls could. The
+  // per-row pre-send renewal below is the hard guarantee; this sizing
+  // keeps it from ever being load-bearing in the common case.
+  const { supabase, providers, claimant, log, batchSize = 10, providerCallTimeoutMs = PROVIDER_CALL_TIMEOUT_MS } =
+    params;
+  const result: DrainResult = { claimed: 0, sent: 0, failed: 0, leftPending: 0, skippedLostClaim: 0 };
+
+  if (providers.sms === null && providers.email === null) {
+    // Refuse outright rather than claiming rows this run can do nothing
+    // with — see notificationProviders.ts for why "no provider" must
+    // never become "silently sent" or "permanently failed."
+    log.warn(
+      {},
+      "no SMS or email provider is configured (NOTIFICATION_SMS_PROVIDER/NOTIFICATION_EMAIL_PROVIDER) — refusing to drain; all pending notifications remain queued"
+    );
+    return result;
+  }
+
+  // Only claim channels this run can actually send — filtering in the
+  // database, not after claiming, so an unprovidered channel's rows can
+  // never starve deliverable ones behind them (see the migration).
+  const claimableTypes: ("sms" | "email")[] = [];
+  if (providers.sms !== null) claimableTypes.push("sms");
+  if (providers.email !== null) claimableTypes.push("email");
+
+  const { data: claimed, error: claimError } = await supabase.rpc("claim_pending_notifications", {
+    p_claimant: claimant,
+    p_lease_seconds: CLAIM_LEASE_SECONDS,
+    p_batch_size: batchSize,
+    p_types: claimableTypes,
+  });
+  if (claimError) {
+    log.error({ err: claimError.message }, "claim_pending_notifications failed — nothing drained");
+    return result;
+  }
+  const rows = claimed ?? [];
+  result.claimed = rows.length;
+
+  for (const row of rows) {
+    // Every attempt against this row in this run is logged with its id —
+    // the notifications table itself is the durable attempt log
+    // (attempts/last_attempt_at/delivery_status/failure_reason); this is
+    // the operational trail.
+    if (row.message_body === null) {
+      const reason =
+        "no frozen message_body exists for this notification (queued before 20260808180000) — content cannot be honestly reconstructed after the fact";
+      const outcome = await markFailed(supabase, row, claimant, reason, false);
+      if (!outcome.ok)
+        log.error(
+          { notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim },
+          "failed to mark bodyless notification failed"
+        );
+      else result.failed += 1;
+      continue;
+    }
+
+    const idempotencyKey = providerIdempotencyKey(row);
+    let provider: { name: string; invoke: (signal: AbortSignal) => Promise<ProviderSendResult> } | null = null;
+    if (row.type === "sms" && providers.sms !== null) {
+      const sms = providers.sms;
+      provider = {
+        name: sms.name,
+        invoke: (signal) => sms.send({ to: row.recipient, body: row.message_body as string, idempotencyKey, signal }),
+      };
+    } else if (row.type === "email" && providers.email !== null) {
+      const email = providers.email;
+      provider = {
+        name: email.name,
+        invoke: (signal) =>
+          email.send({
+            to: row.recipient,
+            subject: row.message_subject ?? "New call notification",
+            body: row.message_body as string,
+            idempotencyKey,
+            signal,
+          }),
+      };
+    }
+
+    if (provider !== null) {
+      // Pre-send claim renewal — the prevention half of the claim story
+      // (the fenced sent/failed transitions are only detection, after
+      // the provider was already invoked). One fenced UPDATE that both
+      // re-verifies this run still owns the row RIGHT NOW and pushes the
+      // lease forward: a row reclaimed by another worker mid-batch, or
+      // invalidated/retargeted by a concurrent settings change (the
+      // recipient-correction trigger clears claims), fails this check
+      // and the provider is never invoked with the stale copy. The
+      // residual race shrinks to the interval between this statement and
+      // the provider call — milliseconds, the irreducible minimum for an
+      // external side effect that can't join a database transaction.
+      // Renewal in DATABASE time (renew_notification_claim sets
+      // claimed_at = now() server-side) — never the worker host's clock,
+      // which claim expiry doesn't consult and whose skew could make a
+      // fresh renewal look expired (double-send) or far-future
+      // (unrecoverable after a crash).
+      const { data: renewed, error: renewError } = await supabase.rpc("renew_notification_claim", {
+        p_notification_id: row.notification_id,
+        p_claimant: claimant,
+      });
+      if (renewError || renewed !== true) {
+        result.skippedLostClaim += 1;
+        log.warn(
+          { notificationId: row.notification_id, err: renewError?.message ?? null, lostClaim: !renewError },
+          "claim no longer this run's at pre-send renewal — provider not invoked; the current claimant owns the row"
+        );
+        continue;
+      }
+    }
+
+    if (provider === null) {
+      // This channel has no provider — not this row's failure. Release
+      // untouched so a future run with the provider configured sends it.
+      const outcome = await releaseUntouched(supabase, row, claimant);
+      if (!outcome.ok)
+        log.error(
+          { notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim },
+          "failed to release unprovidered notification"
+        );
+      else {
+        result.leftPending += 1;
+        log.warn(
+          { notificationId: row.notification_id, type: row.type },
+          "no provider configured for this channel — left pending"
+        );
+      }
+      continue;
+    }
+
+    let sendResult: ProviderSendResult;
+    const abortController = new AbortController();
+    try {
+      // withTimeout also converts a thrown adapter error into a
+      // retryable failure — a throw or a hang must not kill the drain
+      // or outlive this run's lease; on timeout the controller aborts
+      // the underlying request before the row is released.
+      sendResult = await withTimeout(provider.invoke(abortController.signal), providerCallTimeoutMs, abortController);
+    } catch (err) {
+      sendResult = { ok: false, error: err instanceof Error ? err.message : String(err), retryable: true };
+    }
+
+    if (sendResult.ok) {
+      const outcome = await markSent(supabase, row, claimant);
+      if (!outcome.ok) {
+        // The send DID happen; the record didn't. On a lost claim,
+        // another worker may retry this row — the recipient-scoped
+        // idempotency key is what keeps that retry from delivering
+        // twice. Never counted as sent: this run cannot truthfully
+        // claim an outcome it failed to record.
+        log.error(
+          { notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim },
+          "notification was sent but could not be marked sent — the provider idempotency key is what makes the retry safe"
+        );
+      } else {
+        result.sent += 1;
+        log.info(
+          { notificationId: row.notification_id, type: row.type, provider: provider.name },
+          "notification sent"
+        );
+      }
+      continue;
+    }
+
+    const attemptsAfterThis = row.attempts + 1;
+    if (!sendResult.retryable || attemptsAfterThis >= MAX_SEND_ATTEMPTS) {
+      const reason = sendResult.retryable
+        ? `retry budget exhausted after ${attemptsAfterThis} attempts — last error: ${sendResult.error}`
+        : sendResult.error;
+      const outcome = await markFailed(supabase, row, claimant, reason, true);
+      if (!outcome.ok)
+        log.error(
+          { notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim },
+          "failed to mark notification failed"
+        );
+      else {
+        result.failed += 1;
+        log.error(
+          { notificationId: row.notification_id, type: row.type, reason },
+          "notification delivery failed permanently"
+        );
+      }
+    } else {
+      const outcome = await releaseForRetry(supabase, row, claimant);
+      if (!outcome.ok)
+        log.error(
+          { notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim },
+          "failed to release notification for retry"
+        );
+      else {
+        result.leftPending += 1;
+        log.warn(
+          { notificationId: row.notification_id, type: row.type, attempts: attemptsAfterThis, err: sendResult.error },
+          "notification delivery failed (retryable) — left pending for a later run"
+        );
+      }
+    }
+  }
+
+  return result;
+}

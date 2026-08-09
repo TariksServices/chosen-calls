@@ -1448,6 +1448,32 @@ operational practice outside code entirely — not another config-layer check:
   as required — that function needs write access to succeed at all, so a
   write-permission problem surfaces there, not silently at startup or
   every `/health` check.
+- **The notification sender and reconciliation workers exist but are
+  gated on decisions/credentials that do not exist yet — built, honest
+  about it, and inert until unblocked.** Three distinct gates:
+  (1) `scripts/send-notifications.ts` (the transactional-outbox sender,
+  20260808180000) refuses to drain until a real SMS/email provider is
+  decided and configured — no provider decision exists (ARCHITECTURE.md
+  §7: "still not decided"; no email provider is set up anywhere in this
+  project, and no Twilio/other SMS credential exists in the environment)
+  and `src/lib/notificationProviders.ts` deliberately implements none
+  until that decision is made per CLAUDE.md's build-vs-buy rule. Until
+  then every queued notification stays `pending` — composed, frozen, and
+  ready, but not sent. (2) `scripts/reconcile-conversations.ts` (the
+  dropped-webhook backstop ARCHITECTURE.md requires) needs
+  `ELEVENLABS_API_KEY`, which does not exist in this environment — only
+  the webhook secret does. It enforces the same agent
+  version/environment approval gate as the webhook route, fail closed:
+  a conversation is recovered only when the fetched details carry
+  `version_id`/`environment` matching the business's approved values —
+  and since whether the conversations API actually returns those fields
+  has never been confirmed against a real response, a response missing
+  them is skipped (counted as `skippedUnapproved`, warned loudly), not
+  recovered. If real responses omit the fields, the backstop is inert
+  until that's resolved — visible, not silent. (3) Neither worker is
+  scheduled anywhere — running
+  them on an interval is part of the open hosting decision, same as
+  `scripts/drain-recording-deletions.ts`.
 - **Two phone-number-history edge cases fail loudly by design and are
   accepted as-is — closed decisions, not open issues.**
   `sync_business_phone_number_history` (`supabase/migrations/

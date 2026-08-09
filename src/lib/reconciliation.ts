@@ -1,0 +1,398 @@
+/**
+ * Reconciliation worker core — the backstop for dropped webhook
+ * deliveries that ARCHITECTURE.md ("Reconciliation worker — … a required
+ * component") has required since the transfer-free redesign: with no
+ * mid-call data source, a lost post_call_transcription delivery means a
+ * real call silently produces no lead and no notification. This module
+ * periodically asks ElevenLabs which conversations actually completed
+ * and recovers any that this backend never successfully processed.
+ *
+ * Flow, per business with a configured agent_id:
+ *   1. GET /v1/convai/conversations?agent_id=…&call_successful/status
+ *      filters — list conversations with status "done" inside the
+ *      lookback window (cursor-paginated). ARCHITECTURE.md confirmed
+ *      this endpoint and that conversation details carry the SAME
+ *      analysis (data_collection_results etc.) the webhook delivers.
+ *   2. For each conversation_id: skip if webhook_events already has a
+ *      PROCESSED post_call_transcription row for this business —
+ *      checked cheaply BEFORE fetching details, so the API details call
+ *      happens only for genuinely missing/unfinished conversations.
+ *   3. Otherwise GET /v1/convai/conversations/{id}, wrap the response as
+ *      a post_call_transcription-shaped body ({type, data: <details>}),
+ *      and push it through the SAME pipeline a real delivery takes:
+ *      record_webhook_event (atomic insert-or-reclaim; a concurrent real
+ *      delivery being processed right now safely wins the claim race) →
+ *      processPostCallTranscription (idempotent record_post_call_result)
+ *      → mark processed/failed with the same fencing-token guard
+ *      src/routes/webhooks.ts uses.
+ *
+ * Deliberate differences from the webhook route, stated rather than
+ * hidden:
+ *   - No signature verification — the data comes from ElevenLabs' API
+ *     over an authenticated request WE make (xi-api-key), not from an
+ *     inbound request claiming to be ElevenLabs.
+ *   - The agent version/environment approval gate IS enforced, fail
+ *     closed, exactly like the webhook route: a conversation is only
+ *     recovered when the business has approval values set AND the
+ *     fetched details carry version_id/environment matching them. A
+ *     details response missing either field is SKIPPED (counted and
+ *     warned), not recovered — whether the conversations API actually
+ *     returns these fields has never been confirmed against a real
+ *     response, and recovering unverifiable data would let a call made
+ *     under an unreviewed prompt/classifier/recording configuration
+ *     create leads and notifications merely because its webhook was
+ *     missed. If real responses turn out to omit the fields, that
+ *     surfaces as a loud skippedUnapproved count, not silent
+ *     acceptance.
+ *
+ * Requires ELEVENLABS_API_KEY — which does NOT exist in this
+ * environment yet (only ELEVENLABS_WEBHOOK_SECRET does; verified before
+ * this module was written). The worker refuses to run without it.
+ */
+
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "./supabase";
+import type { ResolvedBusinessForPostCall } from "./postCallProcessing";
+import { processPostCallTranscription } from "./postCallProcessing";
+
+const ELEVENLABS_API_BASE = "https://api.elevenlabs.io";
+
+type MinimalLogger = {
+  info: (obj: Record<string, unknown>, msg: string) => void;
+  warn: (obj: Record<string, unknown>, msg: string) => void;
+  error: (obj: Record<string, unknown>, msg: string) => void;
+};
+
+export type ReconcileParams = {
+  supabase: SupabaseClient<Database>;
+  apiKey: string;
+  claimant: string;
+  log: MinimalLogger;
+  lookbackHours?: number;
+  // Injectable for tests; defaults to global fetch.
+  fetchImpl?: typeof fetch;
+};
+
+export type ReconcileResult = {
+  businessesChecked: number;
+  conversationsListed: number;
+  alreadyProcessed: number;
+  skippedUnapproved: number;
+  recovered: number;
+  failed: number;
+};
+
+// Same strict extraction the webhook route applies to data.version_id /
+// data.environment (src/routes/webhooks.ts's extractStrictDataField).
+function strictStringField(record: Record<string, unknown>, field: string): string | null {
+  const value = record[field];
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+type ListedConversation = { conversation_id: string };
+
+async function listDoneConversations(
+  fetchImpl: typeof fetch,
+  apiKey: string,
+  agentId: string,
+  callStartAfterUnix: number,
+  log: MinimalLogger
+): Promise<ListedConversation[] | null> {
+  const conversations: ListedConversation[] = [];
+  let cursor: string | null = null;
+
+  // Hard page cap so a bad cursor loop can never spin forever.
+  for (let page = 0; page < 50; page++) {
+    const url = new URL("/v1/convai/conversations", ELEVENLABS_API_BASE);
+    url.searchParams.set("agent_id", agentId);
+    url.searchParams.set("call_start_after_unix", String(callStartAfterUnix));
+    url.searchParams.set("page_size", "100");
+    if (cursor !== null) url.searchParams.set("cursor", cursor);
+
+    const response = await fetchImpl(url.toString(), { headers: { "xi-api-key": apiKey } });
+    if (!response.ok) {
+      log.error({ agentId, status: response.status }, "ElevenLabs conversations list request failed");
+      return null;
+    }
+    const body = (await response.json()) as {
+      conversations?: { conversation_id?: unknown; status?: unknown }[];
+      has_more?: unknown;
+      next_cursor?: unknown;
+    };
+    for (const entry of body.conversations ?? []) {
+      // Only fully finished conversations are recoverable — an
+      // in-progress/processing one will produce its own webhook (or be
+      // picked up by a later reconciliation run once done).
+      if (typeof entry.conversation_id === "string" && entry.status === "done") {
+        conversations.push({ conversation_id: entry.conversation_id });
+      }
+    }
+    if (body.has_more !== true || typeof body.next_cursor !== "string" || body.next_cursor === "") {
+      return conversations;
+    }
+    cursor = body.next_cursor;
+  }
+  log.warn({ agentId }, "conversation listing stopped at the page cap — remaining pages picked up next run");
+  return conversations;
+}
+
+export type BusinessForReconciliation = ResolvedBusinessForPostCall & {
+  agent_id: string;
+  approved_agent_version_id: string | null;
+  approved_agent_environment: string | null;
+};
+
+export async function reconcileMissedConversations(params: ReconcileParams): Promise<ReconcileResult> {
+  const { supabase, apiKey, claimant, log, lookbackHours = 24, fetchImpl = fetch } = params;
+  const result: ReconcileResult = {
+    businessesChecked: 0,
+    conversationsListed: 0,
+    alreadyProcessed: 0,
+    skippedUnapproved: 0,
+    recovered: 0,
+    failed: 0,
+  };
+
+  const { data: businesses, error: businessesError } = await supabase
+    .from("businesses")
+    .select(
+      "business_id, agent_id, approved_agent_version_id, approved_agent_environment, phone_number, store_transcripts, store_recordings, store_summaries, notification_channels, notification_recipient_phone, notification_recipient_email"
+    )
+    .not("agent_id", "is", null);
+  if (businessesError) {
+    log.error({ err: businessesError.message }, "reconciliation: businesses lookup failed");
+    return result;
+  }
+
+  const callStartAfterUnix = Math.floor(Date.now() / 1000) - lookbackHours * 3600;
+
+  for (const business of (businesses ?? []) as unknown as BusinessForReconciliation[]) {
+    result.businessesChecked += 1;
+
+    // Same fail-closed rule as the webhook route: nothing is approved
+    // until an operator explicitly approved something — a business with
+    // no approval values recorded gets nothing recovered.
+    if (business.approved_agent_version_id === null || business.approved_agent_environment === null) {
+      log.warn(
+        { businessId: business.business_id },
+        "reconciliation: business has no approved agent version/environment — skipping (nothing is approved until an operator sets one)"
+      );
+      continue;
+    }
+
+    // A thrown fetch/JSON error (timeout, DNS, truncated body) must cost
+    // this one business's pass, never abort recovery for every remaining
+    // business.
+    let listed: ListedConversation[] | null;
+    try {
+      listed = await listDoneConversations(fetchImpl, apiKey, business.agent_id, callStartAfterUnix, log);
+    } catch (err) {
+      log.error(
+        { businessId: business.business_id, err: err instanceof Error ? err.message : String(err) },
+        "reconciliation: conversation listing threw — skipping this business for this pass"
+      );
+      continue;
+    }
+    if (listed === null) continue; // non-2xx — logged; other businesses still proceed
+    result.conversationsListed += listed.length;
+
+    for (const conversation of listed) {
+      // Cheap pre-check before any details fetch: a conversation whose
+      // webhook delivery already fully succeeded needs nothing from us.
+      const { data: existing, error: existingError } = await supabase
+        .from("webhook_events")
+        .select("webhook_event_id, processing_status")
+        .eq("business_id", business.business_id)
+        .eq("elevenlabs_conversation_id", conversation.conversation_id)
+        .eq("event_type", "post_call_transcription")
+        .maybeSingle();
+      if (existingError) {
+        log.error(
+          { conversationId: conversation.conversation_id, err: existingError.message },
+          "reconciliation: webhook_events pre-check failed — skipping this conversation"
+        );
+        result.failed += 1;
+        continue;
+      }
+      if (existing?.processing_status === "processed") {
+        result.alreadyProcessed += 1;
+        continue;
+      }
+
+      // Per-conversation exception isolation — one timeout or malformed
+      // JSON body costs this conversation, not the rest of the pass.
+      let details: Record<string, unknown>;
+      try {
+        const detailsResponse = await fetchImpl(
+          new URL(`/v1/convai/conversations/${encodeURIComponent(conversation.conversation_id)}`, ELEVENLABS_API_BASE).toString(),
+          { headers: { "xi-api-key": apiKey } }
+        );
+        if (!detailsResponse.ok) {
+          log.error(
+            { conversationId: conversation.conversation_id, status: detailsResponse.status },
+            "reconciliation: conversation details request failed"
+          );
+          result.failed += 1;
+          continue;
+        }
+        const parsed = (await detailsResponse.json()) as unknown;
+        if (typeof parsed !== "object" || parsed === null) {
+          log.error(
+            { conversationId: conversation.conversation_id },
+            "reconciliation: conversation details response is not a JSON object"
+          );
+          result.failed += 1;
+          continue;
+        }
+        details = parsed as Record<string, unknown>;
+      } catch (err) {
+        log.error(
+          { conversationId: conversation.conversation_id, err: err instanceof Error ? err.message : String(err) },
+          "reconciliation: conversation details fetch/decode threw — skipping this conversation"
+        );
+        result.failed += 1;
+        continue;
+      }
+
+      // Tenant-identity check BEFORE anything else about the payload is
+      // trusted: the webhook route derives the business from the
+      // authoritative payload's own agent_id; here the association came
+      // from which list request returned the conversation — so the
+      // fetched details must confirm both that they describe the
+      // conversation we asked for AND that it belongs to this business's
+      // agent. An API inconsistency, stale pagination result, or wrong
+      // response body must never persist one agent's caller data under
+      // another business or notify the wrong recipient.
+      const detailsAgentId = strictStringField(details, "agent_id");
+      const detailsConversationId = strictStringField(details, "conversation_id");
+      if (detailsAgentId !== business.agent_id || detailsConversationId !== conversation.conversation_id) {
+        log.error(
+          {
+            businessId: business.business_id,
+            requestedConversationId: conversation.conversation_id,
+            detailsAgentIdMatches: detailsAgentId === business.agent_id,
+            detailsConversationIdMatches: detailsConversationId === conversation.conversation_id,
+          },
+          "reconciliation: fetched details do not confirm the requested conversation/agent identity — not recovered"
+        );
+        result.failed += 1;
+        continue;
+      }
+
+      // The approval gate, applied to the fetched data exactly as the
+      // webhook route applies it to a delivered payload (fail closed —
+      // see this file's header): version_id/environment must be present
+      // AND match the operator-approved values.
+      const detailsVersionId = strictStringField(details, "version_id");
+      const detailsEnvironment = strictStringField(details, "environment");
+      if (
+        detailsVersionId !== business.approved_agent_version_id ||
+        detailsEnvironment !== business.approved_agent_environment
+      ) {
+        result.skippedUnapproved += 1;
+        log.warn(
+          {
+            businessId: business.business_id,
+            conversationId: conversation.conversation_id,
+            versionPresent: detailsVersionId !== null,
+            environmentPresent: detailsEnvironment !== null,
+          },
+          "reconciliation: conversation's agent version/environment is missing or not the approved one — not recovered (fail closed)"
+        );
+        continue;
+      }
+
+      // Same envelope shape the real webhook delivers (ARCHITECTURE.md
+      // §5a confirmed details carry the same analysis/transcript/metadata
+      // content under the conversation object itself).
+      const syntheticBody = { type: "post_call_transcription", data: details };
+
+      // Same atomic insert-or-reclaim the webhook route uses. An empty
+      // array back means another processor (a real delivery, or another
+      // reconciliation run) owns it or already finished — never race it.
+      const { data: recorded, error: recordError } = await supabase.rpc("record_webhook_event", {
+        p_business_id: business.business_id,
+        p_event_type: "post_call_transcription",
+        p_conversation_id: conversation.conversation_id,
+        p_raw_payload: syntheticBody,
+        p_claimant: claimant,
+      });
+      if (recordError) {
+        log.error(
+          { conversationId: conversation.conversation_id, err: recordError.message },
+          "reconciliation: record_webhook_event failed"
+        );
+        result.failed += 1;
+        continue;
+      }
+      if (!recorded || recorded.length === 0) {
+        result.alreadyProcessed += 1;
+        continue;
+      }
+
+      const processing = await processPostCallTranscription({
+        supabase,
+        business,
+        conversationId: conversation.conversation_id,
+        rawBody: syntheticBody,
+        log,
+      });
+
+      if (processing.ok) {
+        const { data: marked, error: markError } = await supabase
+          .from("webhook_events")
+          .update({
+            processing_status: "processed",
+            processed_at: new Date().toISOString(),
+            processing_claimed_at: null,
+            processing_claimed_by: null,
+          })
+          .eq("webhook_event_id", recorded[0].webhook_event_id)
+          .eq("processing_claimed_by", claimant)
+          .select("webhook_event_id");
+        if (markError || !marked || marked.length === 0) {
+          log.error(
+            { conversationId: conversation.conversation_id, err: markError?.message ?? "zero rows (claim lost)" },
+            "reconciliation: recovered but could not mark processed — a later run will safely redo it"
+          );
+          result.failed += 1;
+        } else {
+          result.recovered += 1;
+          log.info(
+            { businessId: business.business_id, conversationId: conversation.conversation_id, callId: processing.callId },
+            "reconciliation: recovered a dropped conversation"
+          );
+        }
+      } else {
+        // Fenced conclusively, same as the processed transition above: a
+        // zero-row update means this run's claim was lost — the event is
+        // someone else's now (or stuck `received` until its lease
+        // expires), and claiming it was "marked failed" would be false.
+        const { data: markedFailed, error: markFailedError } = await supabase
+          .from("webhook_events")
+          .update({ processing_status: "failed", processing_claimed_at: null, processing_claimed_by: null })
+          .eq("webhook_event_id", recorded[0].webhook_event_id)
+          .eq("processing_claimed_by", claimant)
+          .select("webhook_event_id");
+        if (markFailedError || !markedFailed || markedFailed.length === 0) {
+          log.error(
+            {
+              conversationId: conversation.conversation_id,
+              processingErr: processing.reason,
+              markFailedErr: markFailedError?.message ?? "zero rows (claim lost) — event may sit `received` until its lease expires",
+            },
+            "reconciliation: processing failed AND the failed transition did not land"
+          );
+        } else {
+          log.error(
+            { conversationId: conversation.conversation_id, err: processing.reason },
+            "reconciliation: recovered conversation failed processing — marked failed for a later retry"
+          );
+        }
+        result.failed += 1;
+      }
+    }
+  }
+
+  return result;
+}

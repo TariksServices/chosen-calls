@@ -1,0 +1,232 @@
+import { describe, it, expect, vi } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "./supabase";
+import { reconcileMissedConversations } from "./reconciliation";
+
+const BUSINESS = {
+  business_id: "9d98a522-ae0d-4d32-aa5a-a22b1d4154c3",
+  agent_id: "agent-1",
+  approved_agent_version_id: "v7",
+  approved_agent_environment: "production",
+  phone_number: "+15555550100",
+  store_transcripts: true,
+  store_recordings: false,
+  store_summaries: true,
+  notification_channels: ["sms", "email"],
+  notification_recipient_phone: "+15555550100",
+  notification_recipient_email: "bo@example.com",
+};
+
+const noopLog = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+// Minimal mock covering exactly what reconcileMissedConversations calls:
+// from("businesses").select().not(), from("webhook_events")
+// .select().eq().eq().eq().maybeSingle(), and the same table's fenced
+// update chain; plus rpc(record_webhook_event).
+function makeMockSupabase(options: {
+  businesses?: object[];
+  existingEventStatus?: string | null;
+}) {
+  const rpcCalls: { fn: string; args: Record<string, unknown> }[] = [];
+  const supabase = {
+    rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
+      rpcCalls.push({ fn, args });
+      if (fn === "record_webhook_event") {
+        return { data: [{ webhook_event_id: "we-1" }], error: null };
+      }
+      if (fn === "record_post_call_result") {
+        return { data: [{ call_id: "call-1", already_existed: false }], error: null };
+      }
+      return { data: null, error: { message: `unexpected rpc ${fn}` } };
+    }),
+    from: vi.fn((table: string) => {
+      if (table === "businesses") {
+        return {
+          select: () => ({
+            not: async () => ({ data: options.businesses ?? [BUSINESS], error: null }),
+          }),
+        };
+      }
+      // webhook_events
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        maybeSingle: async () =>
+          options.existingEventStatus != null
+            ? { data: { webhook_event_id: "we-0", processing_status: options.existingEventStatus }, error: null }
+            : { data: null, error: null },
+        update: () => ({
+          eq: () => ({
+            eq: () => ({
+              select: async () => ({ data: [{ webhook_event_id: "we-1" }], error: null }),
+            }),
+          }),
+        }),
+      };
+      return chain;
+    }),
+  } as unknown as SupabaseClient<Database>;
+  return { supabase, rpcCalls };
+}
+
+function makeFetch(details: Record<string, unknown>) {
+  return vi.fn(async (url: string) => {
+    if (url.includes("/v1/convai/conversations/")) {
+      return { ok: true, json: async () => details } as unknown as Response;
+    }
+    return {
+      ok: true,
+      json: async () => ({
+        conversations: [{ conversation_id: "conv-x", status: "done" }],
+        has_more: false,
+      }),
+    } as unknown as Response;
+  }) as unknown as typeof fetch;
+}
+
+// A details payload that passes processPostCallTranscription end-to-end
+// (real metadata shape) AND carries the approval fields.
+const approvedDetails: Record<string, unknown> = {
+  agent_id: "agent-1",
+  conversation_id: "conv-x",
+  version_id: "v7",
+  environment: "production",
+  transcript: [{ role: "agent", message: "hi" }],
+  analysis: {
+    data_collection_results: {
+      caller_category: { data_collection_id: "caller_category", rationale: "r", value: "buyer" },
+    },
+    transcript_summary: "A summary.",
+  },
+  metadata: {
+    start_time_unix_secs: 1700000000,
+    call_duration_secs: 90,
+    phone_call: { agent_number: "+15555550100", external_number: "+15555550199", direction: "inbound" },
+  },
+};
+
+describe("reconcileMissedConversations", () => {
+  it("recovers an unprocessed done conversation whose version/environment match the approved values", async () => {
+    const { supabase, rpcCalls } = makeMockSupabase({});
+    const result = await reconcileMissedConversations({
+      supabase,
+      apiKey: "key",
+      claimant: "22222222-2222-2222-2222-222222222222",
+      log: noopLog,
+      fetchImpl: makeFetch(approvedDetails),
+    });
+    expect(result.recovered).toBe(1);
+    expect(result.skippedUnapproved).toBe(0);
+    expect(rpcCalls.map((c) => c.fn)).toEqual(["record_webhook_event", "record_post_call_result"]);
+  });
+
+  it("skips an already-processed conversation without fetching its details", async () => {
+    const { supabase, rpcCalls } = makeMockSupabase({ existingEventStatus: "processed" });
+    const fetchImpl = makeFetch(approvedDetails);
+    const result = await reconcileMissedConversations({
+      supabase,
+      apiKey: "key",
+      claimant: "22222222-2222-2222-2222-222222222222",
+      log: noopLog,
+      fetchImpl,
+    });
+    expect(result.alreadyProcessed).toBe(1);
+    expect(result.recovered).toBe(0);
+    expect(rpcCalls).toHaveLength(0);
+    // Only the LIST call happened — never the details fetch.
+    expect((fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1);
+  });
+
+  it("fails closed: a conversation whose details lack (or mismatch) version/environment is skipped, never recovered", async () => {
+    for (const details of [
+      { ...approvedDetails, version_id: "v8" }, // wrong version
+      { ...approvedDetails, environment: "staging" }, // wrong environment
+      (() => {
+        const d = { ...approvedDetails };
+        delete d.version_id;
+        return d; // field missing entirely — unconfirmed API shape
+      })(),
+    ]) {
+      const { supabase, rpcCalls } = makeMockSupabase({});
+      const result = await reconcileMissedConversations({
+        supabase,
+        apiKey: "key",
+        claimant: "22222222-2222-2222-2222-222222222222",
+        log: noopLog,
+        fetchImpl: makeFetch(details),
+      });
+      expect(result.skippedUnapproved).toBe(1);
+      expect(result.recovered).toBe(0);
+      expect(rpcCalls).toHaveLength(0);
+    }
+  });
+
+  it("refuses to recover details that do not confirm the requested conversation/agent identity", async () => {
+    for (const details of [
+      { ...approvedDetails, agent_id: "someone-elses-agent" },
+      { ...approvedDetails, conversation_id: "different-conversation" },
+      (() => {
+        const d = { ...approvedDetails };
+        delete d.agent_id;
+        return d;
+      })(),
+    ]) {
+      const { supabase, rpcCalls } = makeMockSupabase({});
+      const result = await reconcileMissedConversations({
+        supabase,
+        apiKey: "key",
+        claimant: "22222222-2222-2222-2222-222222222222",
+        log: noopLog,
+        fetchImpl: makeFetch(details),
+      });
+      expect(result.failed).toBe(1);
+      expect(result.recovered).toBe(0);
+      expect(rpcCalls).toHaveLength(0);
+    }
+  });
+
+  it("skips a business with no approval values recorded — nothing is approved until an operator sets one", async () => {
+    const { supabase, rpcCalls } = makeMockSupabase({
+      businesses: [{ ...BUSINESS, approved_agent_version_id: null }],
+    });
+    const fetchImpl = makeFetch(approvedDetails);
+    const result = await reconcileMissedConversations({
+      supabase,
+      apiKey: "key",
+      claimant: "22222222-2222-2222-2222-222222222222",
+      log: noopLog,
+      fetchImpl,
+    });
+    expect(result.recovered).toBe(0);
+    expect(rpcCalls).toHaveLength(0);
+    expect((fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(0);
+  });
+
+  it("a thrown fetch error costs one business's pass, not the whole run", async () => {
+    const businessB = { ...BUSINESS, business_id: "aaaaaaaa-0000-0000-0000-00000000000b", agent_id: "agent-2" };
+    const { supabase } = makeMockSupabase({ businesses: [BUSINESS, businessB] });
+    let calls = 0;
+    const fetchImpl = vi.fn(async (url: string) => {
+      calls += 1;
+      if (url.includes("agent_id=agent-1")) {
+        throw new Error("ETIMEDOUT");
+      }
+      // Business B's details must carry B's own agent identity to pass
+      // the tenant-identity check.
+      const good = makeFetch({ ...approvedDetails, agent_id: "agent-2" });
+      return good(url);
+    }) as unknown as typeof fetch;
+
+    const result = await reconcileMissedConversations({
+      supabase,
+      apiKey: "key",
+      claimant: "22222222-2222-2222-2222-222222222222",
+      log: noopLog,
+      fetchImpl,
+    });
+    // Business A's listing threw; business B still fully recovered.
+    expect(result.businessesChecked).toBe(2);
+    expect(result.recovered).toBe(1);
+    expect(calls).toBeGreaterThanOrEqual(2);
+  });
+});
