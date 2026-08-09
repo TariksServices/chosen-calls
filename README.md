@@ -122,3 +122,68 @@ curl http://localhost:3000/health
 See [.env.example](.env.example) for the full list, including which
 variables are actively validated by `config.ts` today versus which are
 placeholders reserved for integrations not yet built.
+
+## Deploying (Render)
+
+Hosting decision (2026-08-09): **Render** — free plan pre-launch,
+upgraded to the always-on **Starter** plan at go-live. The service shape
+lives in [render.yaml](render.yaml); secrets never do.
+
+### One-time setup
+
+1. In the Render dashboard: **New → Blueprint**, connect the
+   `TariksServices/checkmate-ai-receptionist` GitHub repo, and accept the
+   blueprint (`render.yaml`). This creates one web service named
+   `checkmate-ai-receptionist` on the free plan.
+2. Before (or right after) the first deploy, open the service's
+   **Environment** tab and use **Add from .env** to bulk-paste the
+   contents of your local `.env` file — pasted directly into Render,
+   never committed anywhere. Then adjust:
+   - **Delete the `PORT` line** — Render injects its own `PORT` and the
+     app reads it.
+   - **Leave `APP_MODE=development` and `NODE_ENV=production`** as set by
+     the blueprint (do not override them from the pasted values).
+3. First deploy runs automatically. It is healthy when the **Health
+   Check** shows passing — `/health` returns 200 only when config is
+   valid and Supabase is actually reachable, so a green check is a real
+   end-to-end signal, not just "process started".
+4. Note the service URL (`https://checkmate-ai-receptionist.onrender.com`
+   or similar) — it is the base for the ElevenLabs webhook URL:
+   `<service-url>/webhooks/elevenlabs/post-call`.
+
+### Redeploying after changes
+
+- **Code changes:** merge/push to `main` — Render auto-deploys every
+  commit, builds (`npm ci && npm run build`), and only switches traffic
+  once `/health` passes on the new instance. Nothing else to do.
+- **Environment variable changes:** edit in the service's Environment
+  tab and save — Render redeploys automatically with the new values.
+  Never put a real value in `render.yaml`, `.env.example`, or any
+  committed file.
+- **Manual redeploy** (same commit, e.g. after a Supabase-side fix):
+  service page → **Manual Deploy → Deploy latest commit**.
+- **Logs:** service page → Logs tab. Webhook rejections (bad signature,
+  unrecognized agent, unapproved version) are logged with reasons there.
+
+### Free-plan caveat (pre-launch only)
+
+The free plan spins the service down after ~15 idle minutes; the next
+request cold-starts it (~1 min). Before any test-call session, warm it:
+
+```bash
+curl https://<service-url>/health
+```
+
+ElevenLabs retries webhook deliveries, and the whole pipeline is
+idempotent, so a cold start during testing delays but does not lose
+data. **At go-live this caveat must not exist:** upgrade the service to
+the Starter plan (always-on) in the dashboard.
+
+### Go-live checklist (when the pilot launches)
+
+1. Upgrade the service to the **Starter** plan.
+2. Set `APP_MODE=production` in the Environment tab. Startup will now
+   correctly REFUSE until the readiness gate passes — that's the launch
+   checklist enforcing itself: `BO_READINESS_SIGNOFF=true`, a matching
+   `READINESS_APPROVED_FINGERPRINT` (re-approved by Bo against the final
+   prompt/config), and real (non-placeholder) notification recipients.
