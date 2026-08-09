@@ -633,10 +633,24 @@ Source: [Conversation flow](https://elevenlabs.io/docs/eleven-agents/customizati
 
 ## 7. SMS/email provider — don't assume equivalence
 
-Unchanged, still not decided. Once a provider is chosen, needs its own
-dedicated check of webhook authentication, delivery-status reporting, and
-(if also being considered for the phone number) telephony capabilities —
-not assumed equivalent across providers.
+**Decided (2026-08-08, user-confirmed): Twilio for SMS, Twilio SendGrid
+for email** — one account, two products. Adapters live in
+src/lib/notificationProviders.ts. Verified against current docs at
+implementation time: neither product offers a native send-side
+idempotency key, so delivery is deliberately at-least-once (see that
+module's header).
+
+**Open, phase-scale gap — provider acceptance ≠ confirmed delivery.** A
+2xx from Twilio/SendGrid means "accepted," not "delivered": carrier
+filtering, bounces, and spam placement all happen afterward, and today
+nothing observes them — `notifications.delivery_status = 'sent'` records
+acceptance only. Closing this requires a delivery-status webhook
+receiver for both products (authenticated inbound webhooks, the same
+shape of work as the ElevenLabs webhook route — signature verification,
+idempotent recording, tenant resolution), which is a future phase. The
+correlation prerequisite already exists: `provider_message_id`
+(20260808190000) stores each accepted send's Twilio Message SID /
+SendGrid X-Message-Id.
 
 ---
 

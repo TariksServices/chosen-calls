@@ -127,7 +127,13 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
   }
 
   if (inputs.reasonForCalling !== null) {
-    lines.push(`Reason for calling: ${inputs.reasonForCalling}`);
+    // The one free-text (AI-derived) field in the message — bounded so an
+    // unusually long summary can never balloon the frozen body (the SMS
+    // adapter additionally hard-caps the whole body at the provider
+    // limit; this keeps the stored/email copy sane too).
+    const reason =
+      inputs.reasonForCalling.length > 400 ? `${inputs.reasonForCalling.slice(0, 400)}…` : inputs.reasonForCalling;
+    lines.push(`Reason for calling: ${reason}`);
   }
   if (inputs.flaggedForReview) {
     lines.push("Flagged for review: classification may be wrong — treat as a possible real lead.");

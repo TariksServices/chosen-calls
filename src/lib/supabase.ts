@@ -175,6 +175,13 @@ export type NotificationsRow = {
   sent_time: string | null;
   delivery_status: DeliveryStatus;
   failure_reason: string | null;
+  // Next retry eligibility (20260808200000), written in DB time by
+  // release_notification_for_retry.
+  next_attempt_at: string | null;
+  // The provider's own identifier for an accepted send (Twilio Message
+  // SID / SendGrid X-Message-Id, 20260808190000) — the hook for future
+  // delivery-status reconciliation; acceptance is not confirmed delivery.
+  provider_message_id: string | null;
   created_at: string;
 };
 // business_id required — see the comment on CallsInsert above, and the
@@ -182,12 +189,28 @@ export type NotificationsRow = {
 // referenced call's business_id; enforced by the database, not this type).
 export type NotificationsInsert = Omit<
   NotificationsRow,
-  "notification_id" | "delivery_status" | "created_at" | "attempts" | "last_attempt_at" | "claimed_at" | "claimed_by"
+  | "notification_id"
+  | "delivery_status"
+  | "created_at"
+  | "attempts"
+  | "last_attempt_at"
+  | "claimed_at"
+  | "claimed_by"
+  | "provider_message_id"
+  | "next_attempt_at"
 > &
   Partial<
     Pick<
       NotificationsRow,
-      "notification_id" | "delivery_status" | "created_at" | "attempts" | "last_attempt_at" | "claimed_at" | "claimed_by"
+      | "notification_id"
+      | "delivery_status"
+      | "created_at"
+      | "attempts"
+      | "last_attempt_at"
+      | "claimed_at"
+      | "claimed_by"
+      | "provider_message_id"
+      | "next_attempt_at"
     >
   >;
 export type NotificationsUpdate = Partial<NotificationsInsert>;
@@ -518,6 +541,18 @@ export type RecordPostCallResultRow = {
 // SKIP LOCKED + lease claiming pattern as the recording-deletions queue,
 // applied to the notifications outbox; called from
 // src/lib/notificationSender.ts (scripts/send-notifications.ts).
+export type ReleaseNotificationForRetryArgs = {
+  p_notification_id: string;
+  p_claimant: string;
+  p_delay_seconds: number;
+  // Absolute Retry-After (HTTP-date form) — the database uses it as-is,
+  // floored at its own now(); p_delay_seconds is ignored when set.
+  p_retry_at?: string | null;
+  // false for a long provider-instructed park: waiting is not a failed
+  // attempt and must not consume the retry budget.
+  p_count_attempt?: boolean;
+};
+
 export type ClaimPendingNotificationsArgs = {
   p_claimant: string;
   p_lease_seconds: number;
@@ -620,6 +655,10 @@ export interface Database {
       };
       renew_notification_claim: {
         Args: RenewNotificationClaimArgs;
+        Returns: boolean;
+      };
+      release_notification_for_retry: {
+        Args: ReleaseNotificationForRetryArgs;
         Returns: boolean;
       };
     };

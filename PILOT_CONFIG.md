@@ -1452,14 +1452,31 @@ operational practice outside code entirely — not another config-layer check:
   gated on decisions/credentials that do not exist yet — built, honest
   about it, and inert until unblocked.** Three distinct gates:
   (1) `scripts/send-notifications.ts` (the transactional-outbox sender,
-  20260808180000) refuses to drain until a real SMS/email provider is
-  decided and configured — no provider decision exists (ARCHITECTURE.md
-  §7: "still not decided"; no email provider is set up anywhere in this
-  project, and no Twilio/other SMS credential exists in the environment)
-  and `src/lib/notificationProviders.ts` deliberately implements none
-  until that decision is made per CLAUDE.md's build-vs-buy rule. Until
-  then every queued notification stays `pending` — composed, frozen, and
-  ready, but not sent. (2) `scripts/reconcile-conversations.ts` (the
+  20260808180000): the provider decision is now MADE (Twilio for SMS,
+  Twilio SendGrid for email — one account, two products) and real
+  adapters exist in `src/lib/notificationProviders.ts`, but no
+  credentials exist in the environment yet
+  (TWILIO_ACCOUNT_SID/AUTH_TOKEN/PHONE_NUMBER,
+  SENDGRID_API_KEY/FROM_EMAIL — see .env.example) and both provider
+  selectors default to "none", so every queued notification stays
+  `pending` — composed, frozen, and ready. Note, verified against
+  current official docs at implementation time: NEITHER product offers a
+  native idempotency key on sends, so delivery is deliberately
+  at-least-once — a crash between provider-accept and the sent
+  transition can produce a rare duplicate on retry (see the module
+  header for why a duplicate beats a silently lost lead). **Separate,
+  phase-scale deferral: provider ACCEPTANCE is not confirmed DELIVERY.**
+  A "sent" row means Twilio/SendGrid accepted the request (2xx), not
+  that the SMS/email reached the recipient — carrier filtering, bounces,
+  and spam folders all happen after acceptance. Closing this needs a
+  real Twilio/SendGrid delivery-status webhook receiver (same
+  authenticated-inbound shape as the ElevenLabs webhook route) — a
+  future phase, not a quick fix. The cheap half is done now: the
+  provider's returned message id (Twilio Message SID / SendGrid
+  X-Message-Id) is stored on the notification row
+  (`provider_message_id`, 20260808190000), so the future receiver — and
+  manual reconciliation against provider logs in the meantime — has a
+  correlation hook. (2) `scripts/reconcile-conversations.ts` (the
   dropped-webhook backstop ARCHITECTURE.md requires) needs
   `ELEVENLABS_API_KEY`, which does not exist in this environment — only
   the webhook secret does. It enforces the same agent

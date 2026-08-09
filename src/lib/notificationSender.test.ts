@@ -23,6 +23,7 @@ function makeRow(overrides: Partial<NotificationsRow> = {}): NotificationsRow {
     sent_time: null,
     delivery_status: "pending",
     failure_reason: null,
+    provider_message_id: null,
     created_at: new Date().toISOString(),
     ...overrides,
   };
@@ -44,8 +45,13 @@ function makeMockSupabase(
   const supabase = {
     rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
       rpcCalls.push({ fn, args });
-      if (fn === "claim_pending_notifications") return { data: claimRows, error: null };
+      if (fn === "claim_pending_notifications") {
+        // Mirrors the real per-channel type filter.
+        const types = args.p_types as string[];
+        return { data: claimRows.filter((r) => types.includes(r.type)), error: null };
+      }
       if (fn === "renew_notification_claim") return { data: options.renewalFails ? false : true, error: null };
+      if (fn === "release_notification_for_retry") return { data: true, error: null };
       return { data: null, error: { message: `unexpected rpc ${fn}` } };
     }),
     from: vi.fn(() => ({
@@ -215,7 +221,7 @@ describe("drainPendingNotifications", () => {
   });
 
   it("releases a retryable failure back to pending with attempts incremented", async () => {
-    const { supabase, updates } = makeMockSupabase([makeRow()]);
+    const { supabase, updates, rpcCalls } = makeMockSupabase([makeRow()]);
     const sms: SmsProvider = {
       name: "flaky-sms",
       send: vi.fn(async () => ({ ok: false as const, error: "HTTP 503", retryable: true })),
@@ -227,9 +233,11 @@ describe("drainPendingNotifications", () => {
       log: noopLog,
     });
     expect(result).toEqual({ claimed: 1, sent: 0, failed: 0, leftPending: 1, skippedLostClaim: 0 });
-    expect(updates[OUTCOME].values.delivery_status).toBeUndefined(); // stays pending
-    expect(updates[OUTCOME].values.attempts).toBe(1);
-    expect(updates[OUTCOME].values.claimed_at).toBeNull();
+    // Retry release is now an RPC with DB-time exponential backoff:
+    // attempts 0 → 60s delay.
+    const release = rpcCalls.find((c) => c.fn === "release_notification_for_retry");
+    expect(release?.args.p_delay_seconds).toBe(60);
+    expect(updates).toHaveLength(0); // no fenced update on this path
   });
 
   it("marks a non-retryable failure failed immediately, logging the provider error", async () => {
@@ -266,19 +274,52 @@ describe("drainPendingNotifications", () => {
     expect(String(updates[OUTCOME].values.failure_reason)).toContain("retry budget exhausted");
   });
 
-  it("leaves a row pending (claim released, no attempt recorded) when its channel has no provider", async () => {
+  it("never claims an unprovidered channel's rows at all — per-channel claiming leaves them untouched in the queue", async () => {
     const emailRow = makeRow({ type: "email", recipient: "bo@example.com" });
-    const { supabase, updates } = makeMockSupabase([emailRow]);
+    const { supabase, updates, rpcCalls } = makeMockSupabase([emailRow]);
     const sms = okSms();
     const result = await drainPendingNotifications({
       supabase,
-      // SMS provider only — the email row cannot be acted on.
+      // SMS provider only — the email row is filtered out at the claim,
+      // so it cannot occupy a batch slot (starvation) or be touched.
       providers: { sms, email: null },
       claimant: CLAIMANT,
       log: noopLog,
     });
-    expect(result.leftPending).toBe(1);
-    expect(updates[0].values).toEqual({ claimed_at: null, claimed_by: null });
+    expect(result.claimed).toBe(0);
+    expect(updates).toHaveLength(0);
+    expect(rpcCalls.filter((c) => c.fn === "claim_pending_notifications").map((c) => c.args.p_types)).toEqual([
+      ["sms"],
+    ]);
+  });
+
+  it("marks a channel dead for the rest of the run after a credential/sender rejection — later rows never invoke the broken provider", async () => {
+    const smsRow1 = makeRow({ notification_id: "aaaaaaaa-0000-0000-0000-00000000dead", type: "sms" });
+    const smsRow2 = makeRow({ notification_id: "aaaaaaaa-0000-0000-0000-00000000dea2", type: "sms" });
+    const emailRow = makeRow({
+      notification_id: "aaaaaaaa-0000-0000-0000-00000000mail",
+      type: "email",
+      recipient: "bo@example.com",
+    });
+    const { supabase } = makeMockSupabase([smsRow1, smsRow2, emailRow]);
+    const sms: SmsProvider = {
+      name: "badcreds-sms",
+      send: vi.fn(async () => ({ ok: false as const, error: "HTTP 401", retryable: true, authFailure: true })),
+    };
+    const email = okEmail();
+    const result = await drainPendingNotifications({
+      supabase,
+      providers: { sms, email },
+      claimant: CLAIMANT,
+      log: noopLog,
+    });
+    // The broken provider was invoked exactly ONCE; the second SMS row
+    // was released without a call, and email still delivered.
+    expect(sms.send).toHaveBeenCalledTimes(1);
+    expect(email.calls).toHaveLength(1);
+    expect(result.sent).toBe(1);
+    expect(result.leftPending).toBe(2);
+    expect(result.failed).toBe(0);
   });
 
   it("does not count a send whose claim was lost between the pre-send renewal and recording — logs it instead of reporting a false outcome", async () => {
@@ -337,7 +378,7 @@ describe("drainPendingNotifications", () => {
   });
 
   it("bounds a hung provider call with a timeout well under the lease and releases the row for retry", async () => {
-    const { supabase, updates } = makeMockSupabase([makeRow()]);
+    const { supabase, rpcCalls } = makeMockSupabase([makeRow()]);
     let aborted = false;
     const sms: SmsProvider = {
       name: "hung-sms",
@@ -359,15 +400,14 @@ describe("drainPendingNotifications", () => {
       providerCallTimeoutMs: 20,
     });
     expect(result.leftPending).toBe(1);
-    expect(updates[OUTCOME].values.attempts).toBe(1);
-    expect(updates[OUTCOME].values.claimed_at).toBeNull();
+    expect(rpcCalls.some((c) => c.fn === "release_notification_for_retry")).toBe(true);
     // The timeout ABORTED the underlying request before releasing the
     // row — not merely stopped waiting for it.
     expect(aborted).toBe(true);
   });
 
   it("treats a throwing provider adapter as a retryable failure rather than crashing the drain", async () => {
-    const { supabase, updates } = makeMockSupabase([makeRow()]);
+    const { supabase, rpcCalls } = makeMockSupabase([makeRow()]);
     const sms: SmsProvider = {
       name: "throwing-sms",
       send: vi.fn(async () => {
@@ -381,6 +421,134 @@ describe("drainPendingNotifications", () => {
       log: noopLog,
     });
     expect(result.leftPending).toBe(1);
-    expect(updates[OUTCOME].values.attempts).toBe(1);
+    expect(rpcCalls.some((c) => c.fn === "release_notification_for_retry")).toBe(true);
+  });
+});
+
+describe("end-to-end through the REAL provider adapters (mocked fetch)", () => {
+  it("drains a qualified-buyer notification through createTwilioSmsProvider and createSendGridEmailProvider", async () => {
+    const { createTwilioSmsProvider, createSendGridEmailProvider } = await import("./notificationProviders");
+    const fetchCalls: { url: string; init: RequestInit }[] = [];
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      fetchCalls.push({ url: String(url), init: init ?? {} });
+      const isTwilio = String(url).includes("api.twilio.com");
+      return {
+        ok: true,
+        status: isTwilio ? 201 : 202,
+        text: async () => "",
+        json: async () => ({ sid: "SMreal" }),
+        headers: { get: (n: string) => (n.toLowerCase() === "x-message-id" ? "sg-real" : null) },
+      };
+    }) as unknown as typeof fetch;
+
+    const sms = createTwilioSmsProvider(
+      { TWILIO_ACCOUNT_SID: "AC1", TWILIO_AUTH_TOKEN: "t", TWILIO_PHONE_NUMBER: "+15550009999" } as NodeJS.ProcessEnv,
+      fetchImpl
+    );
+    const email = createSendGridEmailProvider(
+      { SENDGRID_API_KEY: "SG.k", SENDGRID_FROM_EMAIL: "notify@cg.example.com" } as NodeJS.ProcessEnv,
+      fetchImpl
+    );
+
+    const smsRow = makeRow({ notification_id: "aaaaaaaa-0000-0000-0000-0000000e2e01", type: "sms" });
+    const emailRow = makeRow({
+      notification_id: "aaaaaaaa-0000-0000-0000-0000000e2e02",
+      type: "email",
+      recipient: "bo@example.com",
+    });
+    const { supabase, updates } = makeMockSupabase([smsRow, emailRow]);
+
+    const result = await drainPendingNotifications({
+      supabase,
+      providers: { sms, email },
+      claimant: CLAIMANT,
+      log: noopLog,
+    });
+
+    expect(result).toEqual({ claimed: 2, sent: 2, failed: 0, leftPending: 0, skippedLostClaim: 0 });
+    // The real adapters were exercised: Twilio got the frozen body as the
+    // SMS Body param, SendGrid got it as plain-text content.
+    expect(fetchCalls[0].url).toContain("api.twilio.com");
+    // URLSearchParams encodes spaces as "+".
+    expect(String(fetchCalls[0].init.body)).toContain("Body=Qualified+Buyer");
+    expect(fetchCalls[1].url).toBe("https://api.sendgrid.com/v3/mail/send");
+    expect(String(fetchCalls[1].init.body)).toContain("Qualified Buyer");
+    // Both rows recorded sent.
+    expect(updates.filter((u) => u.values.delivery_status === "sent")).toHaveLength(2);
+  });
+});
+
+describe("auth-failure channel deferral and provider id storage", () => {
+  it("defers the row without counting an attempt when the provider rejects credentials", async () => {
+    const { supabase, updates } = makeMockSupabase([makeRow()]);
+    const sms: SmsProvider = {
+      name: "badcreds-sms",
+      send: vi.fn(async () => ({ ok: false as const, error: "HTTP 401: bad", retryable: true, authFailure: true })),
+    };
+    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const result = await drainPendingNotifications({
+      supabase,
+      providers: { sms, email: null },
+      claimant: CLAIMANT,
+      log,
+    });
+    expect(result.leftPending).toBe(1);
+    expect(result.failed).toBe(0);
+    // Claim released untouched — no attempt burned on a fixable config problem.
+    expect(updates[OUTCOME].values).toEqual({ claimed_at: null, claimed_by: null });
+    expect(log.error).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "sms" }),
+      expect.stringContaining("channel deferred")
+    );
+  });
+
+  it("stores the provider's returned message id on the sent row", async () => {
+    const { supabase, updates } = makeMockSupabase([makeRow()]);
+    const sms = okSms(); // returns providerMessageId "sms-123"
+    await drainPendingNotifications({ supabase, providers: { sms, email: null }, claimant: CLAIMANT, log: noopLog });
+    const sent = updates.find((u) => u.values.delivery_status === "sent");
+    expect(sent?.values.provider_message_id).toBe("sms-123");
+  });
+});
+
+describe("resolveRetrySchedule — provider instructions honored in full", () => {
+  it("honors any non-garbage Retry-After verbatim; beyond 24h it parks WITHOUT consuming an attempt", async () => {
+    const { resolveRetrySchedule, RETRY_AFTER_GARBAGE_THRESHOLD_SECONDS } = await import("./notificationSender");
+    // Normal instruction: honored, attempt counted.
+    expect(resolveRetrySchedule(0, { retryAfterSeconds: 120 })).toEqual({
+      delaySeconds: 120,
+      retryAtIso: null,
+      countAttempt: true,
+    });
+    // Long instruction (2 days): honored IN FULL, no attempt consumed.
+    expect(resolveRetrySchedule(0, { retryAfterSeconds: 172_800 })).toEqual({
+      delaySeconds: 172_800,
+      retryAtIso: null,
+      countAttempt: false,
+    });
+    // Garbage (> 30 days): ignored, normal exponential backoff.
+    expect(resolveRetrySchedule(0, { retryAfterSeconds: RETRY_AFTER_GARBAGE_THRESHOLD_SECONDS + 1 })).toEqual({
+      delaySeconds: 60,
+      retryAtIso: null,
+      countAttempt: true,
+    });
+    // Exponential path unchanged when no instruction exists.
+    expect(resolveRetrySchedule(3, {})).toEqual({ delaySeconds: 480, retryAtIso: null, countAttempt: true });
+  });
+
+  it("passes an HTTP-date instruction through as the absolute timestamp for the database to compare", async () => {
+    const { resolveRetrySchedule } = await import("./notificationSender");
+    const twoDaysOut = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    expect(resolveRetrySchedule(0, { retryAtIso: twoDaysOut })).toEqual({
+      delaySeconds: 0,
+      retryAtIso: twoDaysOut,
+      countAttempt: false, // beyond 24h — parked, budget untouched
+    });
+    const tenMinutesOut = new Date(Date.now() + 600_000).toISOString();
+    expect(resolveRetrySchedule(0, { retryAtIso: tenMinutesOut })).toEqual({
+      delaySeconds: 0,
+      retryAtIso: tenMinutesOut,
+      countAttempt: true,
+    });
   });
 });
