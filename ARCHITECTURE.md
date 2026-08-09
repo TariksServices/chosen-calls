@@ -479,6 +479,19 @@ and discarded); it's not subscribing to `post_call_audio` at all in
 ElevenLabs' agent configuration until this restriction is actually
 lifted.
 
+**Direct consequence, stated plainly rather than left to be inferred:
+because `post_call_audio` is discarded entirely, `calls.recording_url`
+is always null — regardless of a business's `store_recordings` setting.**
+A business that flips `store_recordings` (and `CALLS_RECORDED`, and
+clears the legal-review gate) on today would get calls recorded on
+ElevenLabs' side but never a usable recording in this system: nothing
+ever writes `recording_url`, so the storage bucket, the recording
+deletion queue, and every recording-related retention mechanism sit
+ready but permanently empty. **This must be resolved — the
+`post_call_audio` restriction actually lifted, per the steps above —
+before any real client turns recording on**; it is a launch blocker for
+the recording feature specifically, not just a general known limitation.
+
 `call_initiation_failure`, by contrast, IS recorded — it carries no
 audio/transcript/caller PII, only an operational diagnostic. Dropping it
 too would mean failed call attempts — a missed buyer or seller — vanish
@@ -664,6 +677,35 @@ just simpler in scope:
    transaction — the external call can't be part of the DB transaction, so
    this stays a two-step pattern exactly as before.
 3. Failures retry with backoff, reusing the same idempotency key.
+
+### First-delivery-wins for call/lead analysis — deliberate, and a deferred product decision
+
+As implemented (`record_post_call_result`,
+`supabase/migrations/20260808140000_record_post_call_result_caller_linkage.sql`),
+the idempotency above has a directional consequence worth stating
+explicitly rather than leaving implied: **the first successfully processed
+delivery for a conversation permanently wins for call and lead data.**
+`calls` inserts are `ON CONFLICT DO NOTHING` and `leads` are unique per
+call — so a later, corrected/reconciled webhook delivery for the same
+conversation (an ElevenLabs redelivery whose analysis populated further
+between attempts, or a reconciliation-worker fetch that disagrees with
+what the webhook wrote) currently **cannot** update the stored
+classification, qualification, transcript-derived fields, or lead once
+the first delivery has written them. The one exception, added
+deliberately: the call→caller **linkage** does refresh on retry (the
+call is relinked to the caller profile the newer delivery resolves), and
+the caller profile itself accumulates newer non-null values — profile
+identity was judged safe to correct; analysis was not.
+
+This is not a bug to patch quietly — it is an open product decision for a
+future round: **should later deliveries ever be allowed to overwrite
+earlier analysis, and under what conditions?** (E.g.: only when the first
+write was `unclear`/`incomplete`; never overwrite a lead that has already
+been acted on/notified; only from the reconciliation worker, never from a
+bare redelivery.) Each option changes what a human reviewing a lead can
+trust about when its data was established, so it needs an actual decision
+— deliberately not decided or half-fixed in the current implementation.
+See PILOT_CONFIG.md's known-limitations entry for the same item.
 
 ### Reconciliation worker — the backstop for dropped webhooks, a required component
 

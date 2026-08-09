@@ -5,6 +5,8 @@ import {
   extractDataCollectionResults,
   extractEvaluationCriteriaResults,
   extractCallMetadata,
+  MIN_OPERATIONAL_START_TIME_SECS,
+  MAX_OPERATIONAL_START_TIME_SECS,
   extractTranscript,
   extractSummary,
   resolveCallerCategory,
@@ -154,6 +156,51 @@ describe("extractCallMetadata", () => {
     expect(metadata.startTime).toBeNull();
     expect(metadata.durationSeconds).toBeNull();
     expect(metadata.callerPhone).toBeNull();
+  });
+
+  it("accepts a timestamp only within the operational window (2020..2100), rejecting JS-valid values that would still fail Postgres or plausibility", () => {
+    const startOf = (value: unknown) =>
+      extractCallMetadata({ data: { metadata: { start_time_unix_secs: value } } }).startTime;
+
+    // Far outside JavaScript's Date range — previously an Invalid Date
+    // whose toISOString() threw uncaught later in processing.
+    expect(startOf(9e15)).toBeNull();
+    expect(startOf(-9e15)).toBeNull();
+    // JS-valid but implausible/Postgres-hostile values: a deeply negative
+    // timestamp (JS goes to ~271821 BC; timestamptz stops at 4713 BC)
+    // would throw at the RPC's ::timestamptz cast, and epoch-adjacent or
+    // far-future values are fabricated, not real calls.
+    expect(startOf(-8e12)).toBeNull();
+    expect(startOf(0)).toBeNull();
+    expect(startOf(8.64e12)).toBeNull(); // year ~275760 — JS-valid, rejected
+
+    // Inclusive operational boundaries.
+    expect(startOf(MIN_OPERATIONAL_START_TIME_SECS)).toEqual(new Date(MIN_OPERATIONAL_START_TIME_SECS * 1000));
+    expect(startOf(MAX_OPERATIONAL_START_TIME_SECS)).toEqual(new Date(MAX_OPERATIONAL_START_TIME_SECS * 1000));
+    expect(startOf(MIN_OPERATIONAL_START_TIME_SECS - 1)).toBeNull();
+    expect(startOf(MAX_OPERATIONAL_START_TIME_SECS + 1)).toBeNull();
+  });
+
+  it("accepts a duration only as a non-negative integer within PostgreSQL's signed integer range", () => {
+    const durationOf = (value: unknown) =>
+      extractCallMetadata({ data: { metadata: { call_duration_secs: value } } }).durationSeconds;
+
+    // Valid: zero and the exact PostgreSQL integer maximum.
+    expect(durationOf(0)).toBe(0);
+    expect(durationOf(2_147_483_647)).toBe(2_147_483_647);
+
+    // One past the column's maximum — the RPC's ::integer cast would
+    // throw and wedge the event in a permanent retry loop.
+    expect(durationOf(2_147_483_648)).toBeNull();
+    // Non-integral — Postgres does not coerce "90.5"::integer; nulled,
+    // never rounded (rounding would silently fabricate duration data).
+    expect(durationOf(90.5)).toBeNull();
+    // Negative — would violate calls_duration_non_negative.
+    expect(durationOf(-1)).toBeNull();
+    // NaN and the infinities.
+    expect(durationOf(Number.NaN)).toBeNull();
+    expect(durationOf(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(durationOf(Number.NEGATIVE_INFINITY)).toBeNull();
   });
 });
 
