@@ -53,7 +53,11 @@ business. See hard rules below.
 ## Decisions Already Made
 
 - **Voice platform:** ElevenLabs Agents (not Retell).
-- **Hosting:** TBD — decide during the deployment phase.
+- **Hosting:** Render (decided 2026-08-09) — free plan during pre-launch,
+  upgraded to the always-on Starter plan at go-live. Service shape in
+  `render.yaml`; secrets entered only in the Render dashboard. Vercel was
+  considered and rejected: its free tier prohibits commercial use and
+  Pro costs more than Render while requiring a serverless restructure.
 - **Database:** Supabase.
 - **No live in-call transfer for the pilot.** All caller types (buyer,
   seller, existing client, callback-from-Bo, Bo-requested) get the same

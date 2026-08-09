@@ -1,0 +1,36 @@
+# Render Blueprint — Checkmate AI Receptionist backend.
+#
+# Deploys the Fastify webhook backend as a single Render web service.
+# Hosting decision (2026-08-09): Render, free plan during the pre-launch
+# phase, upgraded to the always-on `starter` plan at go-live — the free
+# plan spins the service down after ~15 idle minutes, which is acceptable
+# only while no production traffic exists (warm it with a /health request
+# before test-call sessions; ElevenLabs redelivers webhooks that hit a
+# cold start, and the whole pipeline is idempotent by design).
+#
+# SECRETS ARE NEVER DECLARED HERE. Every environment variable is entered
+# directly in the Render dashboard (see README.md "Deploying") — this file
+# deliberately carries only the two mode flags that are not secret and
+# must match the deployment phase.
+services:
+  - type: web
+    name: checkmate-ai-receptionist
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start
+    # /health returns 200 only when config is valid AND Supabase is
+    # reachable (503 otherwise) — Render gates deploys on it and
+    # monitors it continuously.
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      # Pre-launch: development mode skips the Bo-signoff readiness gate.
+      # AT GO-LIVE flip this to "production" in the dashboard — startup
+      # will then correctly refuse until BO_READINESS_SIGNOFF and the
+      # matching READINESS_APPROVED_FINGERPRINT are set (that gate is the
+      # launch checklist, not an obstacle).
+      - key: APP_MODE
+        value: development
+      - key: NODE_ENV
+        value: production
