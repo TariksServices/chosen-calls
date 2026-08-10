@@ -30,7 +30,12 @@ import {
   ALLOWED_URGENT_CATEGORIES,
   isValidE164PhoneNumber,
   isValidEmailAddress,
+  redactLast2,
 } from "./fixedAllowlists";
+// Used only by the staging/production readiness gate at the bottom of
+// this file. No import cycle: notificationProviders imports nothing but
+// ./fixedAllowlists.
+import { resolveConfiguredProviders } from "../lib/notificationProviders";
 
 // The deployed voice agent cannot read config.ts or environment variables
 // during a call. Its version-controlled prompt is therefore itself a
@@ -150,13 +155,9 @@ function getEnvBool(name: string, fallback: boolean): boolean {
   );
 }
 
-// Shows at most the final 2 characters of a value using a constant-length
-// prefix, so errors reveal neither the full value nor its length.
-function redactLast2(value: string): string {
-  if (value.length === 0) return "(empty)";
-  if (value.length <= 2) return "**";
-  return `**${value.slice(-2)}`;
-}
+// redactLast2 (the last-2-characters redaction policy for contact values
+// in diagnostics) moved to ./fixedAllowlists so notificationProviders.ts
+// shares the identical definition — see its comment there.
 
 // ---------------------------------------------------------------------------
 // Operating mode
@@ -1627,6 +1628,35 @@ function assertReadinessGate(): void {
         }). Changing CALLS_RECORDED, STORE_RECORDINGS, STORE_TRANSCRIPTS, STORE_SUMMARIES, or DATA_RETENTION_DAYS invalidates a previous legal review — get it re-confirmed against the new fingerprint.`
       );
     }
+  }
+
+  // Every ENABLED notification channel must resolve to a real,
+  // credentialed provider — "none" must never quietly pass readiness
+  // while NOTIFICATION_CHANNELS promises that channel will deliver.
+  // resolveConfiguredProviders is the exact resolution the sender worker
+  // runs: an unknown provider name or a selected provider with missing/
+  // malformed credentials throws (collected as a problem below), and
+  // "none" resolves that channel's provider to null. Credential VALIDITY
+  // against the live provider API is a runtime concern the sender's
+  // auth-failure deferral already handles; this gate enforces the same
+  // standard as every other check here — configured, well-formed, and
+  // impossible to mistake for healthy when absent.
+  try {
+    const providers = resolveConfiguredProviders();
+    if (config.notifications.channels.includes("sms") && providers.sms === null) {
+      problems.push(
+        'NOTIFICATION_CHANNELS enables "sms" but NOTIFICATION_SMS_PROVIDER is "none" — every enabled channel requires a real, credentialed provider (set NOTIFICATION_SMS_PROVIDER=twilio with its credentials, or remove "sms" from NOTIFICATION_CHANNELS).'
+      );
+    }
+    if (config.notifications.channels.includes("email") && providers.email === null) {
+      problems.push(
+        'NOTIFICATION_CHANNELS enables "email" but NOTIFICATION_EMAIL_PROVIDER is "none" — every enabled channel requires a real, credentialed provider (set NOTIFICATION_EMAIL_PROVIDER=sendgrid with its credentials, or remove "email" from NOTIFICATION_CHANNELS).'
+      );
+    }
+  } catch (err) {
+    problems.push(
+      `Notification provider configuration is invalid: ${err instanceof Error ? err.message : String(err)}`
+    );
   }
 
   if (problems.length > 0) {

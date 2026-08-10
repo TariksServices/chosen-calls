@@ -22,6 +22,18 @@
  */
 
 import "dotenv/config";
+// Enforces the same startup validation and staging/production readiness
+// gate the web service runs: config.ts validates the entire environment
+// at import time and THROWS in staging/production until Bo's signoff and
+// a matching READINESS_APPROVED_FINGERPRINT exist. This worker sends
+// caller PII to external providers, so it must refuse to run under an
+// unapproved production configuration exactly the way the web service
+// refuses to boot. Must stay AFTER the dotenv import (config reads the
+// env dotenv populates) and BEFORE anything that could touch live rows.
+// (Deliberately NOT applied to scripts/drain-recording-deletions.ts:
+// privacy deletion must keep functioning even when prompt/FAQ approval
+// is stale.)
+import "../src/config/config";
 import { randomUUID } from "node:crypto";
 import { supabase } from "../src/lib/supabase";
 import { resolveConfiguredProviders } from "../src/lib/notificationProviders";

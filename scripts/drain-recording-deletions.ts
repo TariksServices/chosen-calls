@@ -69,6 +69,11 @@
  */
 
 import "dotenv/config";
+// DELIBERATELY does not import src/config/config.ts, unlike the other
+// two workers: this worker only deletes recordings already queued for
+// deletion — a privacy obligation that must keep functioning even when
+// the staging/production readiness gate would refuse (stale prompt/FAQ
+// approval must never block deleting caller data).
 import { randomUUID } from "node:crypto";
 import { supabase } from "../src/lib/supabase";
 
