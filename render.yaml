@@ -1,23 +1,45 @@
 # Render Blueprint — Checkmate AI Receptionist backend.
 #
-# Deploys the Fastify webhook backend as a single Render web service.
-# Hosting decision (2026-08-09): Render, free plan during the pre-launch
-# phase, upgraded to the always-on `starter` plan at go-live — the free
-# plan spins the service down after ~15 idle minutes, which is acceptable
-# only while no production traffic exists (warm it with a /health request
-# before test-call sessions; ElevenLabs redelivers webhooks that hit a
-# cold start, and the whole pipeline is idempotent by design).
+# Deploys the Fastify webhook backend as a single Render web service plus
+# three scheduled workers (cron jobs). Hosting decision (2026-08-09):
+# Render, free web-service plan during the pre-launch phase, upgraded to
+# the always-on `starter` plan at go-live — the free plan spins the
+# service down after ~15 idle minutes, which is acceptable only while no
+# production traffic exists (warm it with a /health request before
+# test-call sessions; ElevenLabs redelivers webhooks that hit a cold
+# start, and the whole pipeline is idempotent by design). Cron jobs have
+# no free tier (roughly $1/month minimum each, billed per second of
+# runtime).
 #
-# SECRETS ARE NEVER DECLARED HERE. Every environment variable is entered
-# directly in the Render dashboard (see README.md "Deploying") — this file
-# deliberately carries only the two mode flags that are not secret and
-# must match the deployment phase.
+# SECRETS ARE NEVER DECLARED HERE. All four services read the same
+# environment from the `checkmate-backend-env` environment group, created
+# once in the Render dashboard with the .env contents pasted directly
+# there (see README.md "Deploying").
+#
+# APP_MODE deliberately has NO service-level value anywhere in this file:
+# it comes from the group alone, so the deployment phase is set once, in
+# one place, for all four services. The group must carry
+# APP_MODE=development pre-launch (skips the Bo-signoff readiness gate)
+# and flips to production at go-live — at which point EVERY service,
+# workers included, refuses to start until the readiness gate passes
+# (BO_READINESS_SIGNOFF + matching READINESS_APPROVED_FINGERPRINT).
+# A per-service override here would allow a split deployment where a
+# worker silently bypasses the gate the web service enforces.
+#
+# NODE_ENV stays per-service: it's about runtime posture (logging,
+# dependency pruning), not the deployment phase, and must be
+# `production` on Render regardless of what a pasted .env carries.
+#
+# npm ci needs --include=dev because NODE_ENV=production otherwise makes
+# it skip devDependencies — and the build/runtime tooling (typescript for
+# the web service's build, tsx for the workers' startCommands) lives
+# there.
 services:
   - type: web
     name: checkmate-ai-receptionist
     runtime: node
     plan: free
-    buildCommand: npm ci && npm run build
+    buildCommand: npm ci --include=dev && npm run build
     startCommand: npm run start
     # /health returns 200 only when config is valid AND Supabase is
     # reachable (503 otherwise) — Render gates deploys on it and
@@ -25,12 +47,52 @@ services:
     healthCheckPath: /health
     autoDeployTrigger: commit
     envVars:
-      # Pre-launch: development mode skips the Bo-signoff readiness gate.
-      # AT GO-LIVE flip this to "production" in the dashboard — startup
-      # will then correctly refuse until BO_READINESS_SIGNOFF and the
-      # matching READINESS_APPROVED_FINGERPRINT are set (that gate is the
-      # launch checklist, not an obstacle).
-      - key: APP_MODE
-        value: development
+      - fromGroup: checkmate-backend-env
+      - key: NODE_ENV
+        value: production
+
+  # Drains the notifications outbox: claims pending rows per channel and
+  # delivers via the configured Twilio/SendGrid providers, with the
+  # retry/backoff/lease machinery living in the database. Every 2 minutes
+  # keeps worst-case notification latency ~2min, well inside "Bo hears
+  # about a call promptly" while staying cheap on per-second billing.
+  - type: cron
+    name: checkmate-notifications-send
+    runtime: node
+    schedule: "*/2 * * * *"
+    buildCommand: npm ci --include=dev
+    startCommand: npm run notifications:send
+    envVars:
+      - fromGroup: checkmate-backend-env
+      - key: NODE_ENV
+        value: production
+
+  # Backstop for dropped/never-delivered webhooks: lists recently-done
+  # ElevenLabs conversations per business and replays any that never made
+  # it into webhook_events. Every 20 minutes bounds how long a lost
+  # webhook's call can stay invisible.
+  - type: cron
+    name: checkmate-reconcile-conversations
+    runtime: node
+    schedule: "*/20 * * * *"
+    buildCommand: npm ci --include=dev
+    startCommand: npm run reconcile:conversations
+    envVars:
+      - fromGroup: checkmate-backend-env
+      - key: NODE_ENV
+        value: production
+
+  # Drains the pending recording-deletion queue (retention/storage-
+  # preference purges enqueue; this actually deletes from Supabase
+  # Storage). Daily at 08:00 UTC (overnight US Eastern) — deletion
+  # latency is a compliance nicety measured in days, not minutes.
+  - type: cron
+    name: checkmate-purge-recordings
+    runtime: node
+    schedule: "0 8 * * *"
+    buildCommand: npm ci --include=dev
+    startCommand: npm run purge:recordings
+    envVars:
+      - fromGroup: checkmate-backend-env
       - key: NODE_ENV
         value: production

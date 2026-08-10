@@ -53,11 +53,19 @@ business. See hard rules below.
 ## Decisions Already Made
 
 - **Voice platform:** ElevenLabs Agents (not Retell).
-- **Hosting:** Render (decided 2026-08-09) — free plan during pre-launch,
-  upgraded to the always-on Starter plan at go-live. Service shape in
-  `render.yaml`; secrets entered only in the Render dashboard. Vercel was
-  considered and rejected: its free tier prohibits commercial use and
-  Pro costs more than Render while requiring a serverless restructure.
+- **Hosting:** Render (decided 2026-08-09) — the main web service on the
+  free plan during pre-launch, upgraded to the always-on Starter plan at
+  go-live. The three cron workers (notification sender, conversation
+  reconciliation, recording purge) run on Render's paid cron tier from
+  the start of pre-launch (~$1/mo each, ~$3/mo total) — a deliberate,
+  small, accepted cost (decided 2026-08-10): running the real workers
+  during pre-launch testing lets the full system, including actual
+  notification delivery, be exercised end-to-end before Bo goes live,
+  instead of the workers' first real runs happening in production.
+  Service shape in `render.yaml`; secrets entered only in the Render
+  dashboard. Vercel was considered and rejected: its free tier prohibits
+  commercial use and Pro costs more than Render while requiring a
+  serverless restructure.
 - **Database:** Supabase.
 - **No live in-call transfer for the pilot.** All caller types (buyer,
   seller, existing client, callback-from-Bo, Bo-requested) get the same

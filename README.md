@@ -131,18 +131,26 @@ lives in [render.yaml](render.yaml); secrets never do.
 
 ### One-time setup
 
-1. In the Render dashboard: **New → Blueprint**, connect the
-   `TariksServices/checkmate-ai-receptionist` GitHub repo, and accept the
-   blueprint (`render.yaml`). This creates one web service named
-   `checkmate-ai-receptionist` on the free plan.
-2. Before (or right after) the first deploy, open the service's
-   **Environment** tab and use **Add from .env** to bulk-paste the
-   contents of your local `.env` file — pasted directly into Render,
-   never committed anywhere. Then adjust:
+1. In the Render dashboard: **Env Groups → New Environment Group**, name
+   it exactly `checkmate-backend-env`, and bulk-paste the contents of
+   your local `.env` file into it — pasted directly into Render, never
+   committed anywhere. Then adjust the group:
    - **Delete the `PORT` line** — Render injects its own `PORT` and the
      app reads it.
-   - **Leave `APP_MODE=development` and `NODE_ENV=production`** as set by
-     the blueprint (do not override them from the pasted values).
+   - **Keep `APP_MODE=development`** — the group is the ONLY place
+     APP_MODE is set (no service-level override exists, by design), so
+     the deployment phase changes once, in one place, for all four
+     services. The `NODE_ENV` line may stay or go — every service pins
+     its own `NODE_ENV=production` in the blueprint.
+2. **New → Blueprint**, connect the
+   `TariksServices/checkmate-ai-receptionist` GitHub repo, and accept the
+   blueprint (`render.yaml`). This creates the web service
+   (`checkmate-ai-receptionist`, free plan) plus three cron-job workers —
+   `checkmate-notifications-send` (every 2 min),
+   `checkmate-reconcile-conversations` (every 20 min), and
+   `checkmate-purge-recordings` (daily 08:00 UTC) — all linked to the
+   same `checkmate-backend-env` group, so one paste configures all four.
+   Cron jobs have no free tier (~$1/month minimum each).
 3. First deploy runs automatically. It is healthy when the **Health
    Check** shows passing — `/health` returns 200 only when config is
    valid and Supabase is actually reachable, so a green check is a real
@@ -154,12 +162,14 @@ lives in [render.yaml](render.yaml); secrets never do.
 ### Redeploying after changes
 
 - **Code changes:** merge/push to `main` — Render auto-deploys every
-  commit, builds (`npm ci && npm run build`), and only switches traffic
-  once `/health` passes on the new instance. Nothing else to do.
-- **Environment variable changes:** edit in the service's Environment
-  tab and save — Render redeploys automatically with the new values.
-  Never put a real value in `render.yaml`, `.env.example`, or any
-  committed file.
+  commit, builds (`npm ci --include=dev && npm run build`), and only
+  switches traffic once `/health` passes on the new instance. Nothing
+  else to do.
+- **Environment variable changes:** edit the `checkmate-backend-env`
+  environment group and save — all four services (web + three cron
+  workers) pick up the change, and the web service redeploys
+  automatically. Never put a real value in `render.yaml`,
+  `.env.example`, or any committed file.
 - **Manual redeploy** (same commit, e.g. after a Supabase-side fix):
   service page → **Manual Deploy → Deploy latest commit**.
 - **Logs:** service page → Logs tab. Webhook rejections (bad signature,
@@ -182,7 +192,10 @@ the Starter plan (always-on) in the dashboard.
 ### Go-live checklist (when the pilot launches)
 
 1. Upgrade the service to the **Starter** plan.
-2. Set `APP_MODE=production` in the Environment tab. Startup will now
+2. Set `APP_MODE=production` in the `checkmate-backend-env` group — one
+   edit that applies to the web service and all three cron workers
+   simultaneously, so no worker can keep running in a mode the web
+   service has left. Startup will now
    correctly REFUSE until the readiness gate passes — that's the launch
    checklist enforcing itself: `BO_READINESS_SIGNOFF=true`, a matching
    `READINESS_APPROVED_FINGERPRINT` (re-approved by Bo against the final
