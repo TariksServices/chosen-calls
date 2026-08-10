@@ -93,7 +93,7 @@ export type ConfiguredProviders = {
 };
 
 import { createHash } from "node:crypto";
-import { isValidE164PhoneNumber, isValidEmailAddress } from "../config/fixedAllowlists";
+import { isValidE164PhoneNumber, isValidEmailAddress, redactLast2 } from "../config/fixedAllowlists";
 
 export function hashIdempotencyKey(key: string): string {
   return createHash("sha256").update(key).digest("hex");
@@ -201,7 +201,7 @@ export function createTwilioSmsProvider(
   // channel rather than failing rows.
   if (!isValidE164PhoneNumber(fromNumber)) {
     throw new Error(
-      `TWILIO_PHONE_NUMBER="${fromNumber}" is not a valid E.164 phone number (e.g. +15551234567) — refusing to start the SMS channel with a sender Twilio would reject.`
+      `TWILIO_PHONE_NUMBER is not a valid E.164 phone number (e.g. +15551234567; value ends in "${redactLast2(fromNumber)}") — refusing to start the SMS channel with a sender Twilio would reject.`
     );
   }
   const basicAuth = Buffer.from(`${accountSid}:${authToken}`).toString("base64");
@@ -263,7 +263,7 @@ export function createSendGridEmailProvider(
   const fromEmail = requiredCredential(env, "SENDGRID_FROM_EMAIL", "SendGrid email");
   if (!isValidEmailAddress(fromEmail)) {
     throw new Error(
-      `SENDGRID_FROM_EMAIL="${fromEmail}" is not a valid email address — refusing to start the email channel with a sender SendGrid would reject.`
+      `SENDGRID_FROM_EMAIL is not a valid email address (value ends in "${redactLast2(fromEmail)}") — refusing to start the email channel with a sender SendGrid would reject.`
     );
   }
 

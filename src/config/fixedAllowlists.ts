@@ -55,3 +55,14 @@ export function isValidE164PhoneNumber(value: string): boolean {
 export function isValidEmailAddress(value: string): boolean {
   return EMAIL_PATTERN.test(value);
 }
+
+// Shows at most the final 2 characters of a value using a constant-length
+// prefix, so error messages reveal neither the full value nor its length.
+// The project-wide redaction policy for contact values (phone numbers,
+// email addresses) in diagnostics that can land in startup failures and
+// deployment logs — config.ts and notificationProviders.ts both use it.
+export function redactLast2(value: string): string {
+  if (value.length === 0) return "(empty)";
+  if (value.length <= 2) return "**";
+  return `**${value.slice(-2)}`;
+}

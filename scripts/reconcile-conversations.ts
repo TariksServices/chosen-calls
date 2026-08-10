@@ -12,6 +12,13 @@
  */
 
 import "dotenv/config";
+// Same staging/production readiness gate as the web service and
+// scripts/send-notifications.ts. This was already enforced transitively
+// (reconciliation.ts imports postCallProcessing.ts, which imports
+// config.ts) — stated explicitly here so a future refactor of that
+// import chain cannot silently drop the gate from a worker that ingests
+// caller PII and queues outbound notification rows.
+import "../src/config/config";
 import { randomUUID } from "node:crypto";
 import { supabase } from "../src/lib/supabase";
 import { reconcileMissedConversations } from "../src/lib/reconciliation";
