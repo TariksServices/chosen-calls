@@ -824,27 +824,46 @@ describe("shouldNotifyForCall — urgent callback_reason overrides category-base
 });
 
 describe("transcriptShowsCallerNeverSpoke — silence must be proven, never inferred", () => {
-  it("verifies silence from agent-only turns, including blank/absent user messages", () => {
+  it("verifies silence only from a non-empty, all-agent transcript", () => {
     expect(transcriptShowsCallerNeverSpoke([{ role: "agent", message: "Hello?" }])).toBe(true);
     expect(
       transcriptShowsCallerNeverSpoke([
+        { role: "agent", message: "Thanks for calling Checkmate Group, how can I help you today?" },
         { role: "agent", message: "Hello — are you still there?" },
-        { role: "user", message: "   " },
-        { role: "user", message: null },
+        { role: "agent", message: "It seems we may have been disconnected. Goodbye." },
       ])
     ).toBe(true);
-    // An empty turns array is still a real transcript showing no speech.
-    expect(transcriptShowsCallerNeverSpoke([])).toBe(true);
   });
 
-  it("any nonblank non-agent turn means the caller spoke", () => {
+  it("an empty transcript array is unverifiable, not positive proof of silence", () => {
+    expect(transcriptShowsCallerNeverSpoke([])).toBe(false);
+  });
+
+  it("agent turns with a missing/null/blank message are malformed evidence, not proof of silence", () => {
+    expect(transcriptShowsCallerNeverSpoke([{ role: "agent" }])).toBe(false);
+    expect(transcriptShowsCallerNeverSpoke([{ role: "agent", message: null }])).toBe(false);
+    expect(transcriptShowsCallerNeverSpoke([{ role: "agent", message: "   " }])).toBe(false);
+    // One malformed agent turn taints an otherwise-real agent transcript.
+    expect(
+      transcriptShowsCallerNeverSpoke([{ role: "agent", message: "Hello — are you still there?" }, { role: "agent", message: null }])
+    ).toBe(false);
+  });
+
+  it("ANY non-agent turn defeats the silence claim, regardless of message content", () => {
+    // A caller turn with actual speech.
     expect(
       transcriptShowsCallerNeverSpoke([
         { role: "agent", message: "Hello?" },
         { role: "user", message: "Hi, I want to sell my house." },
       ])
     ).toBe(false);
-    // Unrecognized roles are treated as potential caller speech, not
+    // A caller turn whose message is exactly null.
+    expect(transcriptShowsCallerNeverSpoke([{ role: "user", message: null }])).toBe(false);
+    // A caller turn whose message is a blank string.
+    expect(transcriptShowsCallerNeverSpoke([{ role: "user", message: "   " }])).toBe(false);
+    // A caller turn with no message property at all.
+    expect(transcriptShowsCallerNeverSpoke([{ role: "agent", message: "Hello?" }, { role: "user" }])).toBe(false);
+    // Unrecognized roles are treated as potential caller turns, not
     // assumed to be non-caller.
     expect(transcriptShowsCallerNeverSpoke([{ role: "caller", message: "Hello?" }])).toBe(false);
   });
@@ -855,5 +874,7 @@ describe("transcriptShowsCallerNeverSpoke — silence must be proven, never infe
     expect(transcriptShowsCallerNeverSpoke("not an array")).toBe(false);
     expect(transcriptShowsCallerNeverSpoke([{ role: "user", message: 42 }])).toBe(false);
     expect(transcriptShowsCallerNeverSpoke(["not a turn object"])).toBe(false);
+    // A malformed turn hiding among agent turns is still unverifiable.
+    expect(transcriptShowsCallerNeverSpoke([{ role: "agent", message: "Hello?" }, "garbage"])).toBe(false);
   });
 });

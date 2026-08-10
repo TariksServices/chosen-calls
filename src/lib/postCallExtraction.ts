@@ -248,33 +248,32 @@ export function extractTranscript(rawBody: unknown): unknown | null {
 }
 
 // True only when the transcript POSITIVELY shows the caller never spoke:
-// a real turns array in which no non-agent turn carries a nonblank string
-// message. Everything unverifiable fails toward "may have spoken" — a
-// missing/non-array transcript, a malformed turn, or a non-agent turn
-// whose message isn't a recognizable string all return false. The
-// asymmetry is deliberate: wrongly labeling a speaking caller's lead
-// "caller never spoke" (a false silence claim over what was actually an
-// extraction failure) is the harm this guards against; wrongly falling
-// back to the generic label for a genuinely silent call costs nothing.
-// Roles other than "agent" are all treated as potential caller speech
-// rather than assuming ElevenLabs' exact role vocabulary.
+// a NON-EMPTY turns array in which EVERY turn is a well-formed agent
+// turn CARRYING a nonblank string message. Everything else fails toward
+// "may have spoken" — a missing/non-array transcript, an EMPTY array (no
+// evidence either way, not positive proof of silence), a malformed turn,
+// any non-agent turn AT ALL regardless of its message content (a caller
+// turn whose message is null, undefined, or blank still records that the
+// caller's side produced a turn — enough uncertainty to refuse the
+// claim), and an agent turn whose own message is missing/null/blank (a
+// transcript that malformed on the AGENT side is not trustworthy
+// evidence about the caller side either). The asymmetry is deliberate:
+// wrongly labeling a speaking caller's lead "caller never spoke" (a
+// false silence claim over what was actually an extraction or
+// transcription artifact) is the harm this guards against; wrongly
+// falling back to the generic label for a genuinely silent call costs
+// nothing. Roles other than exactly "agent" are all treated as potential
+// caller turns rather than assuming ElevenLabs' exact role vocabulary.
 export function transcriptShowsCallerNeverSpoke(transcript: unknown): boolean {
-  if (!Array.isArray(transcript)) {
+  if (!Array.isArray(transcript) || transcript.length === 0) {
     return false;
   }
   for (const turnRaw of transcript) {
     const turn = asRecord(turnRaw);
-    if (turn === null) {
+    if (turn === null || turn.role !== "agent") {
       return false;
     }
-    if (turn.role === "agent") {
-      continue;
-    }
-    const message = turn.message;
-    if (typeof message === "string" && message.trim() !== "") {
-      return false;
-    }
-    if (message !== null && message !== undefined && typeof message !== "string") {
+    if (typeof turn.message !== "string" || turn.message.trim() === "") {
       return false;
     }
   }
