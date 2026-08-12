@@ -141,16 +141,8 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { supabase } = require("../lib/supabase");
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { checkConfigDbConsistency } = require("../lib/configDbConsistency");
-        const result = await checkConfigDbConsistency(supabase, {
-          greeting: config.callHandling.greeting,
-          notificationRecipientPhone: config.notifications.recipientPhone,
-          notificationRecipientEmail: config.notifications.recipientEmail,
-          notificationChannels: config.notifications.channels,
-          storeTranscripts: config.data.storeTranscripts,
-          storeRecordings: config.data.storeRecordings,
-          storeSummaries: config.data.storeSummaries,
-        });
+        const { checkConfigDbConsistency, approvedBusinessConfigFromConfig } = require("../lib/configDbConsistency");
+        const result = await checkConfigDbConsistency(supabase, approvedBusinessConfigFromConfig(config));
         body.approved_config = result.status === "ok" ? "consistent" : result.status;
         if (result.status !== "ok") {
           if (detailedErrorsAllowed) {

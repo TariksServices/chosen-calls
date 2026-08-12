@@ -16,6 +16,7 @@ const APPROVED: ApprovedBusinessConfig = {
   storeTranscripts: true,
   storeRecordings: false,
   storeSummaries: true,
+  dataRetentionDays: 90,
 };
 
 function matchingRow(overrides: Partial<BusinessRowForConsistency> = {}): BusinessRowForConsistency {
@@ -28,6 +29,7 @@ function matchingRow(overrides: Partial<BusinessRowForConsistency> = {}): Busine
     store_transcripts: APPROVED.storeTranscripts,
     store_recordings: APPROVED.storeRecordings,
     store_summaries: APPROVED.storeSummaries,
+    data_retention_days: APPROVED.dataRetentionDays,
     ...overrides,
   };
 }
@@ -73,6 +75,14 @@ describe("compareBusinessRowToApprovedConfig", () => {
       APPROVED
     );
     expect(mismatches.length).toBe(2);
+  });
+
+  it("flags a drifted or null retention period — purge runs off the DB column, legal review off the env value", () => {
+    const drifted = compareBusinessRowToApprovedConfig(matchingRow({ data_retention_days: 365 }), APPROVED);
+    expect(drifted.length).toBe(1);
+    expect(drifted[0]).toContain("data_retention_days");
+    const nulled = compareBusinessRowToApprovedConfig(matchingRow({ data_retention_days: null }), APPROVED);
+    expect(nulled.length).toBe(1);
   });
 });
 
