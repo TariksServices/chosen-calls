@@ -1440,8 +1440,18 @@ function computeReadinessFingerprint(): string {
     ["urgentCategories", config.notifications.urgentCategories.join(",")],
     ["notificationRecipientPhone", config.notifications.recipientPhone],
     ["notificationRecipientEmail", config.notifications.recipientEmail],
-    ["buyerRequiredQuestions", config.buyerQualification.requiredQuestions.join(",")],
-    ["buyerOptionalQuestions", config.buyerQualification.optionalQuestions.join(",")],
+    // DELIBERATELY ABSENT: buyerRequiredQuestions, buyerOptionalQuestions,
+    // sellerRequiredQuestions, sellerAskPropertyConditionOrValue. Those
+    // env values are documentation of intent, not enforcement — nothing
+    // at runtime makes the agent ask (or skip) a question based on them;
+    // the spoken prompt (agent/checkmate-group/system-prompt.md, hashed
+    // below as checkmateAgentPromptFingerprint) is the single source of
+    // truth for what the agent asks. A fingerprint that certifies a
+    // policy the system doesn't apply is worse than no fingerprint
+    // (audit finding #20, 2026-08-12). The qualification-rule entries
+    // below STAY: isBuyerQualified/isSellerQualified genuinely enforce
+    // them. buyerAskWhetherHasAgent remains for now (same unenforced
+    // class — flagged for the same treatment, pending a decision).
     ["buyerAskWhetherHasAgent", String(config.buyerQualification.askWhetherBuyerHasAgent)],
     [
       "buyerDisqualifyIfAlreadyWorkingWithAgent",
@@ -1455,8 +1465,6 @@ function computeReadinessFingerprint(): string {
       "buyerRequiresAtLeastOneOf",
       config.buyerQualification.qualifiedLeadRule.requiresAtLeastOneOf.join(","),
     ],
-    ["sellerRequiredQuestions", config.sellerQualification.requiredQuestions.join(",")],
-    ["sellerAskPropertyConditionOrValue", String(config.sellerQualification.askPropertyConditionOrValue)],
     [
       "sellerDisqualifyIfAlreadyListedWithAgent",
       String(config.sellerQualification.qualifiedLeadRule.disqualifyIfAlreadyListedWithAgent),
