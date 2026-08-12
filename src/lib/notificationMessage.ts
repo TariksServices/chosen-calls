@@ -25,6 +25,15 @@ export type NotificationMessageInputs = {
   // buyer/seller field conflict — the reason this call notifies despite
   // its category, so the message must say so.
   flaggedForReview: boolean;
+  // Present ONLY when the spam/wrong_number misclassification safety net
+  // fired: the contact info the extraction found but processing refused
+  // to store (Section 5.3 discipline). Surfaced in the message so the
+  // flagged "possible real lead" is actually recoverable by Bo — without
+  // it, the alert says "review this" while destroying the only way to
+  // act on it (audit #16). Optional so unrelated composition sites and
+  // tests default to absent.
+  misclassifiedExtractedPhone?: string | null;
+  misclassifiedExtractedEmail?: string | null;
   // The caller explicitly withdrew callback permission during the call —
   // the number was dropped by processing, and this message must tell Bo
   // NOT to call, never "a callback was promised." Optional so existing
@@ -148,6 +157,12 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
   }
   if (inputs.flaggedForReview) {
     lines.push("Flagged for review: classification may be wrong — treat as a possible real lead.");
+    const recovered: string[] = [];
+    if (inputs.misclassifiedExtractedPhone != null) recovered.push(inputs.misclassifiedExtractedPhone);
+    if (inputs.misclassifiedExtractedEmail != null) recovered.push(inputs.misclassifiedExtractedEmail);
+    if (recovered.length > 0) {
+      lines.push(`Extracted contact (unverified — classification suspect): ${recovered.join(", ")}`);
+    }
   }
   lines.push(`Next: ${recommendNextAction(inputs)}`);
 

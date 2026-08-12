@@ -57,6 +57,16 @@ import { processPostCallTranscription } from "./postCallProcessing";
 
 const ELEVENLABS_API_BASE = "https://api.elevenlabs.io";
 
+// Every ElevenLabs request is bounded (audit #17-adjacent): an unbounded
+// fetch could hang a whole cron run indefinitely — the same discipline
+// the notification sender applies to provider calls.
+const REQUEST_TIMEOUT_MS = 30_000;
+
+// Safety margin subtracted from the durable watermark when computing the
+// lookback start, covering clock skew and conversations that finished
+// right around the previous pass's start.
+const WATERMARK_MARGIN_SECONDS = 3600;
+
 type MinimalLogger = {
   info: (obj: Record<string, unknown>, msg: string) => void;
   warn: (obj: Record<string, unknown>, msg: string) => void;
@@ -91,25 +101,32 @@ function strictStringField(record: Record<string, unknown>, field: string): stri
 
 type ListedConversation = { conversation_id: string };
 
+type ListingResult = { conversations: ListedConversation[]; complete: boolean };
+
 async function listDoneConversations(
   fetchImpl: typeof fetch,
   apiKey: string,
   agentId: string,
   callStartAfterUnix: number,
   log: MinimalLogger
-): Promise<ListedConversation[] | null> {
+): Promise<ListingResult | null> {
   const conversations: ListedConversation[] = [];
   let cursor: string | null = null;
 
-  // Hard page cap so a bad cursor loop can never spin forever.
-  for (let page = 0; page < 50; page++) {
+  // Hard page cap so a bad cursor loop can never spin forever. complete:
+  // false tells the caller the listing was truncated — the caller then
+  // refuses to advance the durable watermark, so the same window is
+  // retried next run instead of silently skipping past unseen pages
+  // (the old behavior logged "picked up next run" while restarting from
+  // page one every time — a false promise; audit #17).
+  for (let page = 0; page < 200; page++) {
     const url = new URL("/v1/convai/conversations", ELEVENLABS_API_BASE);
     url.searchParams.set("agent_id", agentId);
     url.searchParams.set("call_start_after_unix", String(callStartAfterUnix));
     url.searchParams.set("page_size", "100");
     if (cursor !== null) url.searchParams.set("cursor", cursor);
 
-    const response = await fetchImpl(url.toString(), { headers: { "xi-api-key": apiKey } });
+    const response = await fetchImpl(url.toString(), { headers: { "xi-api-key": apiKey }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     if (!response.ok) {
       log.error({ agentId, status: response.status }, "ElevenLabs conversations list request failed");
       return null;
@@ -128,12 +145,15 @@ async function listDoneConversations(
       }
     }
     if (body.has_more !== true || typeof body.next_cursor !== "string" || body.next_cursor === "") {
-      return conversations;
+      return { conversations, complete: true };
     }
     cursor = body.next_cursor;
   }
-  log.warn({ agentId }, "conversation listing stopped at the page cap — remaining pages picked up next run");
-  return conversations;
+  log.warn(
+    { agentId },
+    "conversation listing stopped at the page cap — watermark NOT advanced; the same window is retried next run"
+  );
+  return { conversations, complete: false };
 }
 
 export type BusinessForReconciliation = ResolvedBusinessForPostCall & {
@@ -164,10 +184,38 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
     return result;
   }
 
-  const callStartAfterUnix = Math.floor(Date.now() / 1000) - lookbackHours * 3600;
+  // Durable watermarks (audit #17): the lookback stretches to cover the
+  // full gap since each business's last successful pass, so an outage of
+  // any length — worker, credentials, ElevenLabs, or database — is
+  // recovered from on the next successful run instead of silently
+  // truncated at the fixed window. A missing/errored read degrades to
+  // the fixed lookback (the pre-watermark behavior), never a crash.
+  const watermarkByBusiness = new Map<string, number>();
+  {
+    const { data: stateRows, error: stateError } = await supabase
+      .from("reconciliation_state")
+      .select("business_id, last_success_at");
+    if (stateError) {
+      log.warn({ err: stateError.message }, "reconciliation: watermark read failed — using the fixed lookback only");
+    } else {
+      for (const row of stateRows ?? []) {
+        const unix = Math.floor(Date.parse(row.last_success_at) / 1000);
+        if (Number.isFinite(unix)) watermarkByBusiness.set(row.business_id, unix);
+      }
+    }
+  }
+
+  const passStartUnix = Math.floor(Date.now() / 1000);
+  const fixedLookbackStartUnix = passStartUnix - lookbackHours * 3600;
 
   for (const business of (businesses ?? []) as unknown as BusinessForReconciliation[]) {
     result.businessesChecked += 1;
+    const watermark = watermarkByBusiness.get(business.business_id);
+    const callStartAfterUnix =
+      watermark !== undefined
+        ? Math.min(fixedLookbackStartUnix, watermark - WATERMARK_MARGIN_SECONDS)
+        : fixedLookbackStartUnix;
+    const failedBeforeBusiness = result.failed;
 
     // Same fail-closed rule as the webhook route: nothing is approved
     // until an operator explicitly approved something — a business with
@@ -183,9 +231,9 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
     // A thrown fetch/JSON error (timeout, DNS, truncated body) must cost
     // this one business's pass, never abort recovery for every remaining
     // business.
-    let listed: ListedConversation[] | null;
+    let listing: ListingResult | null;
     try {
-      listed = await listDoneConversations(fetchImpl, apiKey, business.agent_id, callStartAfterUnix, log);
+      listing = await listDoneConversations(fetchImpl, apiKey, business.agent_id, callStartAfterUnix, log);
     } catch (err) {
       log.error(
         { businessId: business.business_id, err: err instanceof Error ? err.message : String(err) },
@@ -193,7 +241,8 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
       );
       continue;
     }
-    if (listed === null) continue; // non-2xx — logged; other businesses still proceed
+    if (listing === null) continue; // non-2xx — logged; other businesses still proceed
+    const listed = listing.conversations;
     result.conversationsListed += listed.length;
 
     for (const conversation of listed) {
@@ -225,7 +274,7 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
       try {
         const detailsResponse = await fetchImpl(
           new URL(`/v1/convai/conversations/${encodeURIComponent(conversation.conversation_id)}`, ELEVENLABS_API_BASE).toString(),
-          { headers: { "xi-api-key": apiKey } }
+          { headers: { "xi-api-key": apiKey }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }
         );
         if (!detailsResponse.ok) {
           log.error(
@@ -390,6 +439,24 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
           );
         }
         result.failed += 1;
+      }
+    }
+
+    // Advance the durable watermark only after a COMPLETE listing and a
+    // fully clean pass for this business — a truncated listing or any
+    // per-conversation failure leaves the watermark alone, so the same
+    // window is retried next run instead of being skipped past.
+    if (listing.complete && result.failed === failedBeforeBusiness) {
+      const { error: stateWriteError } = await supabase.from("reconciliation_state").upsert({
+        business_id: business.business_id,
+        last_success_at: new Date(passStartUnix * 1000).toISOString(),
+        updated_at: new Date().toISOString(),
+      });
+      if (stateWriteError) {
+        log.warn(
+          { businessId: business.business_id, err: stateWriteError.message },
+          "reconciliation: watermark write failed — the lookback simply re-covers this window next run"
+        );
       }
     }
   }

@@ -481,6 +481,15 @@ export async function processPostCallTranscription(
         callbackReason,
         qualified,
         flaggedForReview: misclassified || hasCrossCategoryFieldConflict,
+        // The misclassification safety net's recovered contact (audit
+        // #16): spam/wrong_number categories null usablePhoneNumber by
+        // design, so the extracted-but-unstored contact rides ONLY in
+        // this notification — otherwise the "possible real lead" alert
+        // destroys the very information needed to act on it.
+        misclassifiedExtractedPhone: misclassified
+          ? (buyer.phoneNumber ?? seller.phoneNumber ?? shared.phoneNumber)
+          : null,
+        misclassifiedExtractedEmail: misclassified ? shared.email : null,
         callbackPermissionWithdrawn,
         callerName: callerInsert?.name ?? null,
         callerPhone: usablePhoneNumber,

@@ -585,6 +585,15 @@ export type RenewNotificationClaimArgs = {
 // unnoticed until now because no code had called `.insert()`/`.update()`
 // through this typed client yet; `.select()`-only usage doesn't hit the
 // same resolution path.
+// Internal reconciliation watermark (20260812120000) — service workers
+// only; records when a reconciliation pass last completed successfully
+// per business, so the lookback can stretch over outages of any length.
+export type ReconciliationStateRow = {
+  business_id: string;
+  last_success_at: string;
+  updated_at: string;
+};
+
 export interface Database {
   public: {
     Tables: {
@@ -631,6 +640,12 @@ export interface Database {
         Row: PendingRecordingDeletionsRow;
         Insert: PendingRecordingDeletionsInsert;
         Update: PendingRecordingDeletionsUpdate;
+        Relationships: [];
+      };
+      reconciliation_state: {
+        Row: ReconciliationStateRow;
+        Insert: ReconciliationStateRow;
+        Update: Partial<ReconciliationStateRow>;
         Relationships: [];
       };
     };
