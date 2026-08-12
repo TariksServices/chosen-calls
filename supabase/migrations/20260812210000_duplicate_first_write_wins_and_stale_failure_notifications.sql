@@ -42,6 +42,15 @@ create or replace function public.record_post_call_result(
 ) returns table (call_id uuid, already_existed boolean)
 language plpgsql
 as $$
+-- The OUT column `call_id` lives in plpgsql's variable namespace, which
+-- makes the bare `call_id` in ON CONFLICT (call_id, ...) targets below
+-- ambiguous — plpgsql refuses at first execution of those statements
+-- (caught by the live rolled-back behavioral test for this migration;
+-- latent in every prior version of this function, where the notification
+-- loop had never yet executed with a non-empty array). use_column makes
+-- ambiguous references resolve to the table column; every variable in
+-- this body is v_/p_-prefixed, so nothing else changes meaning.
+#variable_conflict use_column
 declare
   v_call_id uuid;
   v_caller_id uuid;
