@@ -369,6 +369,37 @@ describe("resolveCallbackReason — fail safe to unclear", () => {
         expect(resolveCallbackReason(results, category, boEvidenceInTranscript).wasValidExtraction).toBe(true);
       }
     });
+
+    it("rejects a bare/negated/unrelated mention of Bo — evidence must be request-shaped (audit #10)", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "callback_from_bo" }));
+      for (const summary of [
+        "Caller said they don't know Bo.",
+        "Caller asked if Bo was available.",
+        "Caller asked to speak with Bo about a listing.",
+        "Bo", // the bare token that used to pass
+        "Caller mentioned a friend named Bo recommended the area.",
+      ]) {
+        expect(
+          resolveCallbackReason(results, "buyer", { ...noEvidence, transcriptSummary: summary }).wasValidExtraction
+        ).toBe(false);
+      }
+    });
+
+    it("accepts the natural request-shaped phrasings", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "callback_from_bo" }));
+      for (const summary of [
+        "Caller says Bo asked them to call back today.",
+        "Caller is returning Bo's call.",
+        "Caller received a voicemail from Bo yesterday.",
+        "Caller was told by Bo to call this number.",
+        "Caller is following up on Bo's request.",
+        "Calling on behalf of Bo.",
+      ]) {
+        expect(
+          resolveCallbackReason(results, "vendor", { ...noEvidence, transcriptSummary: summary }).wasValidExtraction
+        ).toBe(true);
+      }
+    });
   });
 });
 

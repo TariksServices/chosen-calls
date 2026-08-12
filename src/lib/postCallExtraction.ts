@@ -352,7 +352,32 @@ export type CallbackReasonResolution = {
 // expressedUrgencyIndicatesUrgent's explicit rule below, the same way
 // qualified_buyer must be backed by the calculated qualification result.
 // "unclear" is always consistent, by construction.
-const BO_EVIDENCE_KEYWORDS = /\bbo\b/i;
+// Audit #10 (2026-08-12 second batch): the bare token `\bbo\b` accepted
+// negations and unrelated mentions ("I don't know Bo", "asked if Bo was
+// available") as evidence for the privileged high-urgency reasons. The
+// evidence must now be REQUEST-SHAPED — Bo as the actor of a request or
+// contact, a call/message FROM Bo, or the caller acting on Bo's behalf —
+// within a single sentence (the bounded [^.!?] gaps). Same keyword-
+// heuristic class as EXPLICIT_URGENCY_LANGUAGE with the same documented,
+// accepted false-positive/false-negative limits; and it remains only a
+// RESTRICTION on top of the model's own self-assigned label — matching
+// text alone never creates the classification.
+const BO_EVIDENCE_KEYWORDS = new RegExp(
+  [
+    // Bo as the actor: "Bo asked/requested/told/called/left a message..."
+    String.raw`\bbo\b[^.!?]{0,60}\b(asked|asking|requested|requesting|told|said to call|wants|wanted|left|calls?|called|calling|texted|messaged|instructed|reached out)\b`,
+    // Returning Bo's call: "returning Bo's call", "returning a call from Bo"
+    String.raw`\breturn(?:s|ed|ing)?\b[^.!?]{0,40}\bbo(?:'s)?\b`,
+    // A call/callback/message/voicemail/request FROM Bo
+    String.raw`\b(calls?|callback|call back|message|voicemail|request)\b[^.!?]{0,40}\bfrom\b[^.!?]{0,20}\bbo\b`,
+    // Bo's call/request/message/voicemail; on Bo's behalf
+    String.raw`\bbo'?s\b[^.!?]{0,20}\b(calls?|callback|request|message|voicemail|behalf|instructions?)\b`,
+    // Passive: "was asked/told/requested/instructed by Bo"
+    String.raw`\b(asked|told|requested|instructed)\b[^.!?]{0,30}\bby\b[^.!?]{0,10}\bbo\b`,
+    String.raw`\bon behalf of\b[^.!?]{0,10}\bbo\b`,
+  ].join("|"),
+  "i"
+);
 
 // What counts as "urgent" in an existing client's own captured words — a
 // fixed, explicit rule, deliberately not left to the live extraction's
