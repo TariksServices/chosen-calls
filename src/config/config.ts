@@ -1320,6 +1320,20 @@ function computeRecordingPolicyFingerprint(): string {
     ["storeTranscripts", String(config.data.storeTranscripts)],
     ["storeSummaries", String(config.data.storeSummaries)],
     ["retentionDays", String(config.data.retentionDays)],
+    // Audit #11 (2026-08-12 second batch): consent/disclosure state is
+    // part of what a legal review of recording actually approves —
+    // whether the caller is told they're talking to an automated system,
+    // and the exact reviewed wording of that disclosure. Changing either
+    // must invalidate the legal confirmation, not just Bo's readiness
+    // signoff (a different approval by a different approver). The
+    // greeting itself is deliberately NOT hashed here: the
+    // identifiesAsAutomatedAssistant/greeting consistency checks above
+    // already refuse to load any greeting that drops (or smuggles in)
+    // the disclosure phrase, so binding the boolean + phrase transitively
+    // pins the disclosure property of the greeting without making every
+    // greeting wording tweak a legal-review event.
+    ["identifiesAsAutomatedAssistant", String(config.callHandling.identifiesAsAutomatedAssistant)],
+    ["requiredAutomatedDisclosurePhrase", config.callHandling.requiredAutomatedDisclosurePhrase],
   ];
   const canonical = JSON.stringify(parts);
   return createHash("sha256").update(canonical, "utf8").digest("hex");
@@ -1615,7 +1629,8 @@ function assertReadinessGate(): void {
   // (same pattern as the FAQ and readiness fingerprints): both the boolean
   // AND a matching RECORDING_LEGAL_REVIEW_APPROVED_FINGERPRINT are required.
   // Changing CALLS_RECORDED, STORE_RECORDINGS, STORE_TRANSCRIPTS,
-  // STORE_SUMMARIES, or DATA_RETENTION_DAYS after review changes this
+  // STORE_SUMMARIES, DATA_RETENTION_DAYS, IDENTIFIES_AS_AUTOMATED, or
+  // REQUIRED_AUTOMATED_DISCLOSURE_PHRASE after review changes this
   // fingerprint, silently invalidating a stale confirmation.
   if (
     config.callHandling.callsRecorded ||
@@ -1637,7 +1652,7 @@ function assertReadinessGate(): void {
       problems.push(
         `RECORDING_LEGAL_REVIEW_APPROVED_FINGERPRINT does not match the current recording/transcript/retention policy fingerprint (expected "${recordingPolicyFingerprint}", got ${
           deployedRecordingPolicyFingerprint === "" ? "nothing" : `"${deployedRecordingPolicyFingerprint}"`
-        }). Changing CALLS_RECORDED, STORE_RECORDINGS, STORE_TRANSCRIPTS, STORE_SUMMARIES, or DATA_RETENTION_DAYS invalidates a previous legal review — get it re-confirmed against the new fingerprint.`
+        }). Changing CALLS_RECORDED, STORE_RECORDINGS, STORE_TRANSCRIPTS, STORE_SUMMARIES, DATA_RETENTION_DAYS, IDENTIFIES_AS_AUTOMATED, or REQUIRED_AUTOMATED_DISCLOSURE_PHRASE invalidates a previous legal review — get it re-confirmed against the new fingerprint.`
       );
     }
   }
