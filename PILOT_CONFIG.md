@@ -1355,10 +1355,11 @@ than silently assumed to be handled:
   delivery for a conversation permanently establishes the stored
   classification, qualification, and every transcript-derived field — a
   later, corrected/reconciled delivery for the same call currently cannot
-  update any of that. The deliberate exception: the call→caller *linkage*
-  does refresh on retry and the caller profile accumulates newer non-null
-  values (correcting who the caller is was judged safe; rewriting what
-  the analysis concluded was not). The open question for a future round —
+  update any of that. Since the 20260812210000 migration (audit #7,
+  second batch) this is strict: an ordinary duplicate returns before ANY
+  caller/lead/notification statement runs — no caller-profile mutation,
+  no call→caller relinking. The only path that rewrites an existing call
+  is the one-way error→real upgrade. The open question for a future round —
   should later deliveries ever overwrite earlier analysis, and under what
   conditions (only if the first write was `unclear`/`incomplete`? never
   once a qualified lead has been processed/notified? only via the
@@ -1366,6 +1367,26 @@ than silently assumed to be handled:
   reviewed lead's data can be trusted to mean, deliberately not decided
   or half-fixed here. See ARCHITECTURE.md's "First-delivery-wins" section
   for the fuller discussion.
+
+- **A phone number (or email) is treated as a durable person identity
+  within a business — shared and recycled numbers conflate callers.**
+  `record_post_call_result` upserts `callers` on `(business_id, phone)`
+  (or `(business_id, email)` for email-only callers), merging newer
+  non-null profile fields into the existing row. Two family members
+  calling from the same home number, an office line used by several
+  people, or a recycled mobile number therefore become ONE caller record:
+  the second person's name can overwrite the first's, and both people's
+  calls accumulate under one history that Bo's view presents as a single
+  person (audit #8, 2026-08-12 second batch — reported as a privacy
+  finding, kept as a design decision). This is the same identity model
+  essentially every phone-first CRM uses, it never crosses businesses
+  (the key is scoped by `business_id`), and the pilot alternative —
+  treating every call as a brand-new anonymous caller — would destroy
+  the "existing caller called again" continuity the callback workflow
+  depends on. Closing it properly means per-person identity beyond the
+  phone number (explicit "who am I speaking with" disambiguation and/or
+  operator-side merge/split tooling in the dashboard phase), not a
+  schema tweak here.
 
 ### Accepted limitations (not config bugs — future application code or operational practice, not more validation)
 
