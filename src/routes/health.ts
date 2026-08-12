@@ -140,9 +140,11 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
         const { config, readinessGateRequired } = require("../config/config");
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { supabase } = require("../lib/supabase");
+        // Same short-TTL cache the request-level drift gate uses — the
+        // probe and the gate must report from the same state.
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { checkConfigDbConsistency, approvedBusinessConfigFromConfig } = require("../lib/configDbConsistency");
-        const result = await checkConfigDbConsistency(supabase, approvedBusinessConfigFromConfig(config));
+        const { getCachedConfigDbConsistency, approvedBusinessConfigFromConfig } = require("../lib/configDbConsistency");
+        const result = await getCachedConfigDbConsistency(supabase, approvedBusinessConfigFromConfig(config));
         body.approved_config = result.status === "ok" ? "consistent" : result.status;
         if (result.status !== "ok") {
           if (detailedErrorsAllowed) {

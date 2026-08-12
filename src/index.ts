@@ -315,6 +315,57 @@ async function main(): Promise<void> {
       await reply.code(statusCode).send(body);
       return reply;
     }
+
+    // Audit #1: the startup consistency check and /health's per-probe
+    // report are not enough — drift landing AFTER boot must stop actual
+    // processing, not just degrade a health page nobody is forced to
+    // read before the next webhook arrives. In gated environments
+    // (staging/production, same scope as the readiness gate) every
+    // non-/health request re-verifies the approved-config-vs-businesses-
+    // row comparison through a short-TTL cache; a mismatch — or the
+    // check itself failing — refuses the request. Development skips
+    // this (startup warned, /health reports), matching the startup
+    // check's own posture.
+    if (pathname !== "/health" && state.status === "ok" && supabaseReadiness.status === "ok") {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { config, readinessGateRequired } = require("./config/config");
+        if (readinessGateRequired) {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { supabase } = require("./lib/supabase");
+          const {
+            getCachedConfigDbConsistency,
+            approvedBusinessConfigFromConfig,
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+          } = require("./lib/configDbConsistency");
+          const result = await getCachedConfigDbConsistency(
+            supabase,
+            approvedBusinessConfigFromConfig(config)
+          );
+          if (result.status !== "ok") {
+            request.log.error(
+              { approvedConfig: result.status },
+              "request refused: approved configuration does not match the live businesses row"
+            );
+            await reply.code(503).send({
+              status: "error",
+              approved_config: result.status === "mismatch" ? "mismatch" : "error",
+            });
+            return reply;
+          }
+        }
+      } catch (err) {
+        // Only reachable through a partial module-load state the guards
+        // above didn't already block on — an unverifiable approved-vs-
+        // effective state is not one to process caller data under.
+        request.log.error(
+          { err: err instanceof Error ? err.message : String(err) },
+          "request refused: approved-config drift gate could not run"
+        );
+        await reply.code(503).send({ status: "error", approved_config: "error" });
+        return reply;
+      }
+    }
   });
 
   // /health is always registered, valid config or not, so a broken local

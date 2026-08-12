@@ -3,6 +3,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   compareBusinessRowToApprovedConfig,
   checkConfigDbConsistency,
+  getCachedConfigDbConsistency,
+  resetCachedConfigDbConsistencyForTests,
   type ApprovedBusinessConfig,
   type BusinessRowForConsistency,
 } from "./configDbConsistency";
@@ -119,5 +121,29 @@ describe("checkConfigDbConsistency", () => {
         .status
     ).toBe("error");
     expect((await checkConfigDbConsistency(makeSupabase(null, { message: "boom" }), APPROVED)).status).toBe("error");
+  });
+});
+
+describe("getCachedConfigDbConsistency (request-level drift gate, audit #1)", () => {
+  it("serves from cache within the TTL — one query for many requests — and reports the real result", async () => {
+    resetCachedConfigDbConsistencyForTests();
+    const supabase = makeSupabase([matchingRow()]);
+    expect(await getCachedConfigDbConsistency(supabase, APPROVED)).toEqual({ status: "ok" });
+    expect(await getCachedConfigDbConsistency(supabase, APPROVED)).toEqual({ status: "ok" });
+    expect(await getCachedConfigDbConsistency(supabase, APPROVED)).toEqual({ status: "ok" });
+    expect((supabase.from as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
+  });
+
+  it("a cached mismatch keeps refusing until the TTL expires — never silently flips to ok", async () => {
+    resetCachedConfigDbConsistencyForTests();
+    const drifted = makeSupabase([matchingRow({ store_transcripts: false })]);
+    const first = await getCachedConfigDbConsistency(drifted, APPROVED);
+    expect(first.status).toBe("mismatch");
+    // Even if the DB is fixed immediately, the cached mismatch stands
+    // within the TTL (bounded staleness, fail-closed direction).
+    const fixed = makeSupabase([matchingRow()]);
+    expect((await getCachedConfigDbConsistency(fixed, APPROVED)).status).toBe("mismatch");
+    resetCachedConfigDbConsistencyForTests();
+    expect((await getCachedConfigDbConsistency(fixed, APPROVED)).status).toBe("ok");
   });
 });
