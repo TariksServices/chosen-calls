@@ -11,7 +11,9 @@
  *     with NOTHING written — never guessed or defaulted to any business
  *   - the resolved business's business_id is what gets recorded — the
  *     tenant attribution chain from agent_id to webhook_events row
- *   - duplicate deliveries are acknowledged (200) without reprocessing
+ *   - duplicate deliveries of a processed event are acknowledged (200)
+ *     without reprocessing; duplicates of an actively-claimed event get
+ *     503 so the provider keeps retrying (audit #6)
  *   - database failures at each stage (lookup, record RPC, downstream
  *     write, mark-processed) return 5xx so the sender redelivers, and a
  *     downstream failure marks the event 'failed' — never 'processed'
@@ -37,6 +39,9 @@ const state = {
   webhookEventUpdates: [] as { payload: Record<string, unknown>; eqs: Eq[]; selected: boolean }[],
   // Result of the .select()-terminated (mark-processed) update
   processedUpdateResult: { data: [{ webhook_event_id: "we-1" }] as unknown, error: null as unknown },
+  // Result of the processing_status read the route performs when
+  // record_webhook_event returns empty (processed-vs-claimed distinction)
+  eventStatusResult: { data: null as unknown, error: null as unknown },
 };
 
 function resetState() {
@@ -47,6 +52,7 @@ function resetState() {
   state.rpcResult = { data: [{ webhook_event_id: "we-1" }], error: null };
   state.webhookEventUpdates = [];
   state.processedUpdateResult = { data: [{ webhook_event_id: "we-1" }], error: null };
+  state.eventStatusResult = { data: null, error: null };
 }
 
 const mockSupabase = {
@@ -68,8 +74,13 @@ const mockSupabase = {
     }
     if (table === "webhook_events") {
       const record = { payload: {} as Record<string, unknown>, eqs: [] as Eq[], selected: false };
+      // One builder serves both shapes the route uses: the update chain
+      // (update().eq()...select()/await) and the status-read chain
+      // (select("processing_status").eq()...maybeSingle()).
+      let updating = false;
       const builder = {
         update(payload: Record<string, unknown>) {
+          updating = true;
           record.payload = payload;
           state.webhookEventUpdates.push(record);
           return builder;
@@ -79,9 +90,13 @@ const mockSupabase = {
           return builder;
         },
         select() {
-          record.selected = true;
-          return Promise.resolve(state.processedUpdateResult);
+          if (updating) {
+            record.selected = true;
+            return Promise.resolve(state.processedUpdateResult);
+          }
+          return builder;
         },
+        maybeSingle: async () => state.eventStatusResult,
         // The mark-failed path awaits the builder directly (no .select()).
         then(resolve: (v: unknown) => void) {
           resolve({ error: null });
@@ -248,14 +263,35 @@ describe("webhook route — deployment approval gate", () => {
 });
 
 describe("webhook route — duplicates and failure modes", () => {
-  it("acknowledges a duplicate delivery (200) without reprocessing", async () => {
+  it("acknowledges a duplicate delivery of a PROCESSED event (200) without reprocessing", async () => {
     state.rpcResult = { data: [], error: null }; // record_webhook_event: already processed/claimed
+    state.eventStatusResult = { data: { processing_status: "processed" }, error: null };
     const app = await makeApp();
     const res = await post(app, transcriptionPayload());
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ received: true, duplicate: true });
     expect(processTranscription).not.toHaveBeenCalled();
     expect(state.webhookEventUpdates).toEqual([]);
+  });
+
+  it("returns 503 (not 200) for a duplicate of an ACTIVELY CLAIMED event — the provider must keep retrying (audit #6)", async () => {
+    // If the claimant crashes after this 200'd retry, the lease expires
+    // but nothing ever re-delivers — and call_initiation_failure has no
+    // reconciliation backstop. Only confirmed-processed gets a 200.
+    state.rpcResult = { data: [], error: null };
+    state.eventStatusResult = { data: { processing_status: "received" }, error: null };
+    const app = await makeApp();
+    const res = await post(app, transcriptionPayload());
+    expect(res.statusCode).toBe(503);
+    expect(processTranscription).not.toHaveBeenCalled();
+  });
+
+  it("returns 503 when the processed-vs-claimed status read itself fails — never a blind 200", async () => {
+    state.rpcResult = { data: [], error: null };
+    state.eventStatusResult = { data: null, error: { message: "read failed" } };
+    const app = await makeApp();
+    const res = await post(app, transcriptionPayload());
+    expect(res.statusCode).toBe(503);
   });
 
   it("returns 500 when record_webhook_event fails — the sender gets a reason to redeliver", async () => {

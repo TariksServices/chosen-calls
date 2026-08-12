@@ -621,15 +621,45 @@ export async function webhookRoutes(
     }
 
     if (!recorded || recorded.length === 0) {
+      // An empty result means EITHER already processed OR another
+      // processor holds an active claim. These must not get the same
+      // response (audit #6): acknowledging an actively-claimed event with
+      // 200 tells the provider to stop retrying — if the claimant then
+      // crashes, the lease expires but nothing ever re-delivers, and
+      // call_initiation_failure events (unlike transcriptions) have no
+      // reconciliation backstop, so they'd stay unprocessed forever.
+      // Only a confirmed-processed event gets a 200; anything else
+      // (claimed, or the status read itself failing) gets 503 so the
+      // provider retries — a later retry lands after the lease expired
+      // and reclaims, or finds it processed and stops.
+      const { data: existingEvent, error: existingEventError } = await supabase
+        .from("webhook_events")
+        .select("processing_status")
+        .eq("business_id", business.business_id)
+        .eq("elevenlabs_conversation_id", parsed.conversationId)
+        .eq("event_type", parsed.type)
+        .maybeSingle();
+      if (!existingEventError && existingEvent?.processing_status === "processed") {
+        log.info(
+          {
+            businessId: business.business_id,
+            eventType: parsed.type,
+            conversationId: parsed.conversationId,
+          },
+          "webhook event is already processed — duplicate delivery, skipping"
+        );
+        return reply.code(200).send({ received: true, duplicate: true });
+      }
       log.info(
         {
           businessId: business.business_id,
           eventType: parsed.type,
           conversationId: parsed.conversationId,
+          statusReadFailed: Boolean(existingEventError),
         },
-        "webhook event is already processed or has an active processing claim — duplicate delivery, skipping"
+        "webhook event has an active processing claim (or its status could not be read) — asking the provider to retry"
       );
-      return reply.code(200).send({ received: true, duplicate: true });
+      return reply.code(503).send({ error: "event is being processed — retry later" });
     }
 
     log.info(
