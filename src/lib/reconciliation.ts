@@ -99,6 +99,20 @@ function strictStringField(record: Record<string, unknown>, field: string): stri
   return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
 }
 
+// The conversation's own start moment, from the details payload's
+// documented metadata shape — used to anchor the watermark at (before)
+// a skipped-unapproved conversation. Returns null when the field is
+// missing/malformed, which callers must treat as "unknown" (block
+// watermark advancement), never as "now" or "zero".
+function conversationStartUnix(details: Record<string, unknown>): number | null {
+  const metadata = details.metadata;
+  if (typeof metadata === "object" && metadata !== null) {
+    const value = (metadata as Record<string, unknown>).start_time_unix_secs;
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+  }
+  return null;
+}
+
 type ListedConversation = { conversation_id: string };
 
 type ListingResult = { conversations: ListedConversation[]; complete: boolean };
@@ -191,12 +205,24 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
   // truncated at the fixed window. A missing/errored read degrades to
   // the fixed lookback (the pre-watermark behavior), never a crash.
   const watermarkByBusiness = new Map<string, number>();
+  // When the watermark READ fails, this pass must not WRITE watermarks
+  // either: it fell back to the fixed 24h window without knowing whether
+  // an older watermark exists, and writing "now" on top of an unseen
+  // older value would permanently hide every conversation between that
+  // old watermark and the fixed window — the exact outage the watermark
+  // exists to recover from. Read failure therefore degrades the whole
+  // pass to the pre-watermark behavior: fixed lookback, no advancement.
+  let watermarkWritesAllowed = true;
   {
     const { data: stateRows, error: stateError } = await supabase
       .from("reconciliation_state")
       .select("business_id, last_success_at");
     if (stateError) {
-      log.warn({ err: stateError.message }, "reconciliation: watermark read failed — using the fixed lookback only");
+      watermarkWritesAllowed = false;
+      log.warn(
+        { err: stateError.message },
+        "reconciliation: watermark read failed — using the fixed lookback only and NOT advancing any watermark this pass"
+      );
     } else {
       for (const row of stateRows ?? []) {
         const unix = Math.floor(Date.parse(row.last_success_at) / 1000);
@@ -216,6 +242,15 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
         ? Math.min(fixedLookbackStartUnix, watermark - WATERMARK_MARGIN_SECONDS)
         : fixedLookbackStartUnix;
     const failedBeforeBusiness = result.failed;
+    // Skipped-unapproved conversations must stay INSIDE the recovery
+    // window until an operator resolves them: they're skipped fail-closed
+    // today, but approving the version later (the normal prompt-publish →
+    // re-arm flow has exactly this gap) should still recover them. So the
+    // watermark may only advance to just before the OLDEST skipped
+    // conversation, never past it. A skipped conversation whose start
+    // time can't be read blocks advancement entirely (conservative).
+    let oldestSkippedStartUnix: number | null = null;
+    let skippedStartUnknown = false;
 
     // Same fail-closed rule as the webhook route: nothing is approved
     // until an operator explicitly approved something — a business with
@@ -339,6 +374,13 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
         detailsEnvironment !== business.approved_agent_environment
       ) {
         result.skippedUnapproved += 1;
+        const skippedStartUnix = conversationStartUnix(details);
+        if (skippedStartUnix === null) {
+          skippedStartUnknown = true;
+        } else {
+          oldestSkippedStartUnix =
+            oldestSkippedStartUnix === null ? skippedStartUnix : Math.min(oldestSkippedStartUnix, skippedStartUnix);
+        }
         log.warn(
           {
             businessId: business.business_id,
@@ -445,11 +487,23 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
     // Advance the durable watermark only after a COMPLETE listing and a
     // fully clean pass for this business — a truncated listing or any
     // per-conversation failure leaves the watermark alone, so the same
-    // window is retried next run instead of being skipped past.
-    if (listing.complete && result.failed === failedBeforeBusiness) {
+    // window is retried next run instead of being skipped past. Two
+    // additional holds:
+    //   - a failed watermark READ blocks all writes this pass (see above);
+    //   - skipped-unapproved conversations cap the advancement at just
+    //     before the oldest of them (or block it when a skipped
+    //     conversation's start time is unknown), so approving the version
+    //     later can still recover them. A PERMANENTLY unapproved
+    //     conversation therefore holds the watermark at its start time —
+    //     deliberate: the skippedUnapproved warning stays loud every run
+    //     until an operator either approves that version or accepts the
+    //     re-listing cost; silently advancing past it was audit #4's bug.
+    if (listing.complete && result.failed === failedBeforeBusiness && watermarkWritesAllowed && !skippedStartUnknown) {
+      const watermarkTargetUnix =
+        oldestSkippedStartUnix === null ? passStartUnix : Math.min(passStartUnix, oldestSkippedStartUnix - 1);
       const { error: stateWriteError } = await supabase.from("reconciliation_state").upsert({
         business_id: business.business_id,
-        last_success_at: new Date(passStartUnix * 1000).toISOString(),
+        last_success_at: new Date(watermarkTargetUnix * 1000).toISOString(),
         updated_at: new Date().toISOString(),
       });
       if (stateWriteError) {
