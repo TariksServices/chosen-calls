@@ -28,6 +28,7 @@ import {
   expressedUrgencyIndicatesUrgent,
   reconcileBuyerSellerField,
   transcriptShowsCallerNeverSpoke,
+  extractCallbackPermissionWithdrawn,
   type QualificationRule,
 } from "./postCallExtraction";
 
@@ -876,5 +877,25 @@ describe("transcriptShowsCallerNeverSpoke — silence must be proven, never infe
     expect(transcriptShowsCallerNeverSpoke(["not a turn object"])).toBe(false);
     // A malformed turn hiding among agent turns is still unverifiable.
     expect(transcriptShowsCallerNeverSpoke([{ role: "agent", message: "Hello?" }, "garbage"])).toBe(false);
+  });
+});
+
+describe("extractCallbackPermissionWithdrawn — explicit true only", () => {
+  const withField = (value: unknown) => ({
+    callback_permission_withdrawn: { value, rationale: "r" },
+  });
+
+  it("true only for boolean true or the string 'true'", () => {
+    expect(extractCallbackPermissionWithdrawn(withField(true))).toBe(true);
+    expect(extractCallbackPermissionWithdrawn(withField("true"))).toBe(true);
+  });
+
+  it("false for absent, false, or malformed values — never inferred", () => {
+    expect(extractCallbackPermissionWithdrawn({})).toBe(false);
+    expect(extractCallbackPermissionWithdrawn(withField(false))).toBe(false);
+    expect(extractCallbackPermissionWithdrawn(withField("false"))).toBe(false);
+    expect(extractCallbackPermissionWithdrawn(withField("yes"))).toBe(false);
+    expect(extractCallbackPermissionWithdrawn(withField(1))).toBe(false);
+    expect(extractCallbackPermissionWithdrawn(withField(null))).toBe(false);
   });
 });

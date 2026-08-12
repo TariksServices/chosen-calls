@@ -1096,6 +1096,7 @@ Number).
 | `caller_phone_number` | String | Callback phone number, if given — used for existing_client/vendor/unclear calls. |
 | `caller_email` | String | Email address, if the caller offered one at any point in the call (most likely on a vendor call, but capture it whenever given). Leave empty if none was given. |
 | `caller_summary` | String | Brief, factual summary of what the caller said they were calling about, in their own words where possible — used for existing_client/vendor/unclear calls. |
+| `callback_permission_withdrawn` | Boolean | True ONLY when the caller explicitly withdrew permission to be called back AFTER having provided a number — e.g. "actually, don't call me," "I don't want a call anymore." Requires an explicit withdrawal statement in the transcript; never infer it from tone, hesitation, or a declined question (declining to give a number is NOT withdrawal — leave false). When true, the backend refuses to store or use the callback number and Bo's notification says "do not call." |
 
 Confirm the total field count stays within ElevenLabs' documented
 per-agent Data Collection budget before finalizing — ARCHITECTURE.md §4

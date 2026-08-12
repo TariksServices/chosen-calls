@@ -40,6 +40,7 @@ import {
   extractVendorAnswers,
   extractSharedAnswers,
   detectPossibleMisclassification,
+  extractCallbackPermissionWithdrawn,
   resolveCallOutcome,
   normalizePhoneNumber,
   isBuyerQualified,
@@ -285,7 +286,23 @@ export async function processPostCallTranscription(
   // No caller-ID fallback here either, for the same reason as above — a
   // caller who declined to give a number, or whose extraction genuinely has
   // none, must not be silently "reachable" via a number they never gave.
-  const usablePhoneNumber = category === "wrong_number" || category === "spam" ? null : llmExtractedPhone;
+  //
+  // Withdrawn callback consent nulls the number the same way: the agent
+  // told this caller "no one will call you" (§5.1's withdrawal rule), so
+  // storing or surfacing the number as actionable would have the backend
+  // contradict the agent's own promise — the exact failure this flag
+  // exists to prevent. The call is also flagged for review below, so a
+  // hallucinated withdrawal (extraction said true but the caller never
+  // withdrew) is human-recoverable instead of a silently lost lead.
+  const callbackPermissionWithdrawn = extractCallbackPermissionWithdrawn(dataCollectionResults);
+  if (callbackPermissionWithdrawn) {
+    log.warn(
+      { businessId: business.business_id, conversationId },
+      "post_call_transcription: caller withdrew callback permission — dropping the callback number and marking the notification do-not-call"
+    );
+  }
+  const usablePhoneNumber =
+    category === "wrong_number" || category === "spam" || callbackPermissionWithdrawn ? null : llmExtractedPhone;
   // A validated email is a real contact method too — a vendor or unclear
   // caller who declined a number but gave an email must still get a
   // caller/lead record, not be silently dropped from structured records
@@ -301,7 +318,8 @@ export async function processPostCallTranscription(
   // and an unresolved buyer/seller field conflict during unclear-category
   // recovery just above — neither is a general urgency flag; see
   // calls.review_status's migration comment.
-  const reviewStatus = misclassified || hasCrossCategoryFieldConflict ? "flagged" : "unreviewed";
+  const reviewStatus =
+    misclassified || hasCrossCategoryFieldConflict || callbackPermissionWithdrawn ? "flagged" : "unreviewed";
 
   const durationSeconds = metadata.durationSeconds;
   // Unreachable under the current extraction bounds (max operational
@@ -463,6 +481,7 @@ export async function processPostCallTranscription(
         callbackReason,
         qualified,
         flaggedForReview: misclassified || hasCrossCategoryFieldConflict,
+        callbackPermissionWithdrawn,
         callerName: callerInsert?.name ?? null,
         callerPhone: usablePhoneNumber,
         callerEmail: usableEmail,

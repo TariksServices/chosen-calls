@@ -484,3 +484,57 @@ describe("conversational edge-case footprints", () => {
     expect((args.p_notifications as unknown[]).length).toBe(2);
   });
 });
+
+describe("withdrawn callback consent", () => {
+  it("drops the confirmed number, flags for review, and tells Bo do-not-call when the caller withdrew permission", async () => {
+    const args = await runScenario(
+      makeScenarioPayload({
+        transcript: [
+          { role: "user", message: "I want to buy a house. I'm Alex, 703-555-9911." },
+          { role: "agent", message: "That's 7-0-3, 5-5-5, 9-9-1-1 — is that correct?" },
+          { role: "user", message: "Yes. Actually, you know what — don't call me. I'll call you back myself." },
+          { role: "agent", message: "Understood — no one will call you." },
+        ],
+        summary: "Buyer Alex gave a number, then withdrew permission to be called back.",
+        dataCollectionValues: {
+          caller_category: "buyer",
+          callback_reason: "unclear",
+          buyer_name: "Alex",
+          buyer_phone_number: "703-555-9911",
+          callback_permission_withdrawn: true,
+        },
+      })
+    );
+
+    // The withdrawn number must not be stored as an actionable contact.
+    expect(args.p_caller).toBeNull();
+    // Flagged so a hallucinated withdrawal is human-recoverable.
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("flagged");
+    // No usable contact -> honest incomplete outcome.
+    expect((args.p_call as Record<string, unknown>).call_outcome).toBe("incomplete");
+    // Bo's message must say do-not-call and must NOT claim a promised callback.
+    const notifications = args.p_notifications as { message_body: string }[];
+    expect(notifications.length).toBeGreaterThan(0);
+    expect(notifications[0].message_body).toContain("WITHDREW callback permission");
+    expect(notifications[0].message_body).not.toContain("A callback was promised");
+    expect(notifications[0].message_body).not.toContain("+17035559911");
+  });
+
+  it("does not drop the number when the field is absent or false", async () => {
+    const args = await runScenario(
+      makeScenarioPayload({
+        transcript: [{ role: "user", message: "I'm Alex, 703-555-9911, call me back." }],
+        summary: "Normal buyer call, no withdrawal.",
+        dataCollectionValues: {
+          caller_category: "buyer",
+          callback_reason: "unclear",
+          buyer_name: "Alex",
+          buyer_phone_number: "703-555-9911",
+          callback_permission_withdrawn: false,
+        },
+      })
+    );
+    expect((args.p_caller as Record<string, unknown>).phone).toBe("+17035559911");
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("unreviewed");
+  });
+});
