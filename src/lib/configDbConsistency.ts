@@ -157,3 +157,30 @@ export async function checkConfigDbConsistency(
   const mismatches = compareBusinessRowToApprovedConfig(rows[0], approved);
   return mismatches.length === 0 ? { status: "ok" } : { status: "mismatch", mismatches };
 }
+
+// Short-TTL cached variant for the hot paths — the per-request drift gate
+// in src/index.ts (audit #1: /health detecting drift is worthless if
+// webhook processing keeps running under the drifted configuration) and
+// the /health probe itself. Same posture as src/lib/supabase.ts's
+// connectivity cache: a bounded staleness window (at most TTL seconds of
+// requests after a drift lands) in exchange for not querying businesses
+// on every single request.
+const CONSISTENCY_CACHE_TTL_MS = 15_000;
+let consistencyCache: { at: number; result: ConsistencyResult } | null = null;
+
+export async function getCachedConfigDbConsistency(
+  supabase: SupabaseClient<Database>,
+  approved: ApprovedBusinessConfig
+): Promise<ConsistencyResult> {
+  const now = Date.now();
+  if (consistencyCache !== null && now - consistencyCache.at < CONSISTENCY_CACHE_TTL_MS) {
+    return consistencyCache.result;
+  }
+  const result = await checkConfigDbConsistency(supabase, approved);
+  consistencyCache = { at: now, result };
+  return result;
+}
+
+export function resetCachedConfigDbConsistencyForTests(): void {
+  consistencyCache = null;
+}
