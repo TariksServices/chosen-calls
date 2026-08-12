@@ -180,6 +180,56 @@ async function main(): Promise<void> {
   // cache's short TTL expires (see src/lib/supabase.ts).
   const supabaseState = await getSupabaseReadiness();
 
+  // Approved-config vs. live businesses-row consistency (audit #15): the
+  // readiness gate approves ENV values, webhook processing routes with
+  // the DATABASE row — nothing else proves they're the same reality. In
+  // staging/production a mismatch refuses startup (same fail-closed
+  // posture, and the same exit-loudly reasoning, as the config-invalid
+  // branch below); in development it warns. Wrapped so a failure of the
+  // CHECK ITSELF (module load, query) degrades identically — an
+  // unverifiable approved-vs-effective state is not a healthy one.
+  if (configState.status === "ok" && supabaseState.status === "ok") {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { config, readinessGateRequired } = require("./config/config");
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { supabase } = require("./lib/supabase");
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { checkConfigDbConsistency } = require("./lib/configDbConsistency");
+      const result = await checkConfigDbConsistency(supabase, {
+        greeting: config.callHandling.greeting,
+        notificationRecipientPhone: config.notifications.recipientPhone,
+        notificationRecipientEmail: config.notifications.recipientEmail,
+        notificationChannels: config.notifications.channels,
+        storeTranscripts: config.data.storeTranscripts,
+        storeRecordings: config.data.storeRecordings,
+        storeSummaries: config.data.storeSummaries,
+      });
+      if (result.status !== "ok") {
+        const detail =
+          result.status === "mismatch" ? result.mismatches.join("; ") : result.message;
+        if (readinessGateRequired) {
+          console.error(
+            `Refusing to start: approved configuration does not match the live businesses row — ${detail}`
+          );
+          process.exit(1);
+        }
+        console.warn(
+          `[startup] approved configuration differs from the live businesses row (allowed in development, would refuse in staging/production): ${detail}`
+        );
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const gateRequired = (() => { try { return require("./config/config").readinessGateRequired === true; } catch { return true; } })();
+      if (gateRequired) {
+        console.error(`Refusing to start: approved-config consistency check could not run — ${message}`);
+        process.exit(1);
+      }
+      console.warn(`[startup] approved-config consistency check could not run: ${message}`);
+    }
+  }
+
   // A deployed (staging/production) or ambiguous environment — anything
   // that isn't confidently local, same fail-closed split classifyEnvironment()
   // already uses elsewhere in this file — must NOT keep the process alive

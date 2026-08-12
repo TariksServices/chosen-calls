@@ -190,6 +190,10 @@ function getAppMode(): AppMode {
 
 const appMode = getAppMode();
 const isReadinessGateRequired = appMode === "staging" || appMode === "production";
+// Exported for the env-vs-database consistency check (src/lib/
+// configDbConsistency.ts callers) — enforcement severity follows the
+// same staging/production line as the readiness gate itself.
+export const readinessGateRequired = isReadinessGateRequired;
 
 // ---------------------------------------------------------------------------
 // Answer mode
