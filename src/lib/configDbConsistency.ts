@@ -40,6 +40,11 @@ export type ApprovedBusinessConfig = {
   storeTranscripts: boolean;
   storeRecordings: boolean;
   storeSummaries: boolean;
+  // Legally fingerprinted (recording-policy fingerprint) while the purge
+  // workers run off the DB column — drift here means deleting earlier or
+  // retaining longer than the approved policy, so it must be compared
+  // like every other approved value (audit #2, 2026-08-12 second batch).
+  dataRetentionDays: number;
 };
 
 export type BusinessRowForConsistency = {
@@ -51,7 +56,30 @@ export type BusinessRowForConsistency = {
   store_transcripts: boolean | null;
   store_recordings: boolean | null;
   store_summaries: boolean | null;
+  data_retention_days: number | null;
 };
+
+// The single builder of the approved snapshot from the loaded config
+// module — shared by every call site (startup check, /health probe, the
+// request-level drift gate), so a newly approved field can never be
+// added to one comparison and silently missed in another (how audit #2's
+// data_retention_days omission happened).
+export function approvedBusinessConfigFromConfig(config: {
+  callHandling: { greeting: string };
+  notifications: { recipientPhone: string; recipientEmail: string; channels: readonly string[] };
+  data: { storeTranscripts: boolean; storeRecordings: boolean; storeSummaries: boolean; retentionDays: number };
+}): ApprovedBusinessConfig {
+  return {
+    greeting: config.callHandling.greeting,
+    notificationRecipientPhone: config.notifications.recipientPhone,
+    notificationRecipientEmail: config.notifications.recipientEmail,
+    notificationChannels: config.notifications.channels,
+    storeTranscripts: config.data.storeTranscripts,
+    storeRecordings: config.data.storeRecordings,
+    storeSummaries: config.data.storeSummaries,
+    dataRetentionDays: config.data.retentionDays,
+  };
+}
 
 export type ConsistencyResult =
   | { status: "ok" }
@@ -94,6 +122,9 @@ export function compareBusinessRowToApprovedConfig(
   if ((row.store_summaries ?? null) !== approved.storeSummaries) {
     field("store_summaries", row.store_summaries, approved.storeSummaries);
   }
+  if ((row.data_retention_days ?? null) !== approved.dataRetentionDays) {
+    field("data_retention_days", row.data_retention_days, approved.dataRetentionDays);
+  }
   return mismatches;
 }
 
@@ -104,7 +135,7 @@ export async function checkConfigDbConsistency(
   const { data, error } = await supabase
     .from("businesses")
     .select(
-      "business_id, greeting, notification_recipient_phone, notification_recipient_email, notification_channels, store_transcripts, store_recordings, store_summaries"
+      "business_id, greeting, notification_recipient_phone, notification_recipient_email, notification_channels, store_transcripts, store_recordings, store_summaries, data_retention_days"
     )
     .limit(2);
 
