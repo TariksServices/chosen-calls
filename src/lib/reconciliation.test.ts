@@ -27,6 +27,7 @@ function makeMockSupabase(options: {
   businesses?: object[];
   existingEventStatus?: string | null;
   watermarks?: { business_id: string; last_success_at: string }[];
+  watermarkReadError?: boolean;
 }) {
   const rpcCalls: { fn: string; args: Record<string, unknown> }[] = [];
   const watermarkUpserts: Record<string, unknown>[] = [];
@@ -51,7 +52,10 @@ function makeMockSupabase(options: {
       }
       if (table === "reconciliation_state") {
         return {
-          select: async () => ({ data: options.watermarks ?? [], error: null }),
+          select: async () =>
+            options.watermarkReadError
+              ? { data: null, error: { message: "connection reset" } }
+              : { data: options.watermarks ?? [], error: null },
           upsert: vi.fn(async (row: Record<string, unknown>) => {
             watermarkUpserts.push(row);
             return { error: null };
@@ -301,6 +305,46 @@ describe("durable reconciliation watermark (audit #17)", () => {
     await reconcileMissedConversations({
       supabase, apiKey: "k", claimant: "c", log: noopLog, fetchImpl: endlessFetch,
     });
+    expect(watermarkUpserts.length).toBe(0);
+  });
+
+  it("does NOT write any watermark when the watermark READ failed, even on a clean pass", async () => {
+    // A failed read means the pass fell back to the fixed 24h window
+    // without knowing whether an older watermark exists — writing "now"
+    // on top of it would permanently hide the outage gap.
+    const { supabase, watermarkUpserts } = makeMockSupabase({
+      existingEventStatus: "processed",
+      watermarkReadError: true,
+    });
+    const result = await reconcileMissedConversations({
+      supabase, apiKey: "k", claimant: "c", log: noopLog, fetchImpl: makeFetch(approvedDetails),
+    });
+    expect(result.failed).toBe(0);
+    expect(watermarkUpserts.length).toBe(0);
+  });
+
+  it("caps watermark advancement at just before the oldest skipped-unapproved conversation", async () => {
+    // Approving the version later (the normal publish → re-arm gap) must
+    // still be able to recover this conversation — so the watermark may
+    // not advance past its start time.
+    const { supabase, watermarkUpserts } = makeMockSupabase({});
+    const result = await reconcileMissedConversations({
+      supabase, apiKey: "k", claimant: "c", log: noopLog,
+      fetchImpl: makeFetch({ ...approvedDetails, version_id: "not-yet-approved" }),
+    });
+    expect(result.skippedUnapproved).toBe(1);
+    expect(watermarkUpserts.length).toBe(1);
+    const skippedStartMs = 1700000000 * 1000; // approvedDetails.metadata.start_time_unix_secs
+    expect(Date.parse(String(watermarkUpserts[0].last_success_at))).toBe(skippedStartMs - 1000);
+  });
+
+  it("does NOT advance the watermark when a skipped conversation's start time is unknown", async () => {
+    const detailsWithoutStart = { ...approvedDetails, version_id: "not-yet-approved", metadata: {} };
+    const { supabase, watermarkUpserts } = makeMockSupabase({});
+    const result = await reconcileMissedConversations({
+      supabase, apiKey: "k", claimant: "c", log: noopLog, fetchImpl: makeFetch(detailsWithoutStart),
+    });
+    expect(result.skippedUnapproved).toBe(1);
     expect(watermarkUpserts.length).toBe(0);
   });
 });
