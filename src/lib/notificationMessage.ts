@@ -25,6 +25,11 @@ export type NotificationMessageInputs = {
   // buyer/seller field conflict — the reason this call notifies despite
   // its category, so the message must say so.
   flaggedForReview: boolean;
+  // The caller explicitly withdrew callback permission during the call —
+  // the number was dropped by processing, and this message must tell Bo
+  // NOT to call, never "a callback was promised." Optional so existing
+  // composition sites/tests without the concept default to false.
+  callbackPermissionWithdrawn?: boolean;
   callerName: string | null;
   // The caller-stated (agent-confirmed) callback number — NOT carrier
   // caller ID (see postCallProcessing.ts on why these differ).
@@ -77,6 +82,9 @@ function recommendNextAction(inputs: NotificationMessageInputs): string {
 
   if (inputs.flaggedForReview) {
     return `Review this call — it was flagged as possibly misclassified; if it is a real lead, ${contact}.`;
+  }
+  if (inputs.callbackPermissionWithdrawn === true) {
+    return "Caller WITHDREW callback permission — do NOT call. Their number was not stored; await their re-contact and review the call record.";
   }
   if (inputs.callbackReason === "callback_from_bo" || inputs.callbackReason === "bo_requested_transfer") {
     return `Caller says this call relates to you directly — ${contact} as soon as possible.`;
@@ -134,6 +142,9 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
     const reason =
       inputs.reasonForCalling.length > 400 ? `${inputs.reasonForCalling.slice(0, 400)}…` : inputs.reasonForCalling;
     lines.push(`Reason for calling: ${reason}`);
+  }
+  if (inputs.callbackPermissionWithdrawn === true) {
+    lines.push("⚠️ Caller WITHDREW callback permission — do not call this person.");
   }
   if (inputs.flaggedForReview) {
     lines.push("Flagged for review: classification may be wrong — treat as a possible real lead.");

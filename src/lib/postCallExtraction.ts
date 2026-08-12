@@ -618,6 +618,23 @@ export function extractVendorAnswers(dataCollectionResults: Record<string, DataC
   return { company: stringField(dataCollectionResults, "vendor_company") };
 }
 
+// True ONLY when the extraction explicitly reports the caller withdrew
+// callback permission (callback_permission_withdrawn === true / "true").
+// Everything else — absent, false, malformed — is false: the field's own
+// §9.1 description already restricts true to an explicit withdrawal
+// statement in the transcript, and this side deliberately adds no
+// keyword inference of its own (a hallucinated withdrawal is recoverable
+// because processing flags the call for review; an inferred one from
+// loose keywords would silently discard real leads). Consent asymmetry
+// note: when this IS true, the number is dropped even though that may
+// cost a lead — calling someone who said "don't call me" is the worse
+// failure.
+export function extractCallbackPermissionWithdrawn(
+  dataCollectionResults: Record<string, DataCollectionEntry>
+): boolean {
+  return booleanField(dataCollectionResults, "callback_permission_withdrawn") === true;
+}
+
 export type SharedAnswers = {
   name: string | null;
   phoneNumber: string | null;
