@@ -505,11 +505,20 @@ must be handled truthfully when it happens — the same rule Section 5.2
 applies to the unclear path.
 
 **When a caller directly asks whether they'll get a callback** ("can
-you promise me a callback?", "will someone call me?"), the answer
-depends entirely on ONE fact — did this call actually collect and
-confirm a usable phone number? **Check what you actually collected
-before choosing which answer; the question's wording alone never
-selects the script.**
+you promise me a callback?", "will someone call me?"), check TWO things
+before choosing a branch — never let the question's wording alone
+select a script:
+  1. **Contact state:** was a usable number collected and confirmed on
+     this call, given-but-unconfirmed, declined, or simply not asked
+     yet?
+  2. **Call state:** is intake still in progress (open required
+     questions, caller continuing), or is the call at its ending (list
+     complete, or the caller ending now)? And is the caller's current
+     category one that gets a callback at all (Section 5.3 callers
+     never do, regardless of any number on record)?
+Both determine the branch below; acting on either alone picks wrong
+responses (an ending promise during intake, the no-number script before
+the number was ever asked, a promise to a caller reclassified as spam).
   - **A number WAS collected and confirmed — and required questions
     remain open with the caller continuing:** acknowledge the number
     honestly WITHOUT making the promise yet — the promise belongs only
