@@ -28,7 +28,12 @@ export const ALLOWED_CALLER_CATEGORIES = [
 // high-priority. "failed_transfer" was removed — this pilot has no
 // live-transfer mechanism (see ARCHITECTURE.md), so nothing can ever
 // produce that event.
-export const ALLOWED_URGENT_CATEGORIES = ["existing_client_urgent", "callback_from_bo"] as const;
+// bo_requested_transfer added 2026-08-12 (audit #4): resolveLeadUrgency
+// already treats it as automatically high urgency, and a callback_reason
+// only survives validation with independent transcript evidence — so its
+// absence here meant a verified urgent claim could be silently suppressed
+// by NOTIFY_ON_CATEGORIES, the exact hole urgentCategories exists to close.
+export const ALLOWED_URGENT_CATEGORIES = ["existing_client_urgent", "callback_from_bo", "bo_requested_transfer"] as const;
 
 // Mirrors leads.callback_reason's DB CHECK constraint and
 // src/lib/supabase.ts's CallbackReason type exactly.

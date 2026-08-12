@@ -26,8 +26,10 @@ const noopLog = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 function makeMockSupabase(options: {
   businesses?: object[];
   existingEventStatus?: string | null;
+  watermarks?: { business_id: string; last_success_at: string }[];
 }) {
   const rpcCalls: { fn: string; args: Record<string, unknown> }[] = [];
+  const watermarkUpserts: Record<string, unknown>[] = [];
   const supabase = {
     rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
       rpcCalls.push({ fn, args });
@@ -44,6 +46,15 @@ function makeMockSupabase(options: {
         return {
           select: () => ({
             not: async () => ({ data: options.businesses ?? [BUSINESS], error: null }),
+          }),
+        };
+      }
+      if (table === "reconciliation_state") {
+        return {
+          select: async () => ({ data: options.watermarks ?? [], error: null }),
+          upsert: vi.fn(async (row: Record<string, unknown>) => {
+            watermarkUpserts.push(row);
+            return { error: null };
           }),
         };
       }
@@ -66,7 +77,7 @@ function makeMockSupabase(options: {
       return chain;
     }),
   } as unknown as SupabaseClient<Database>;
-  return { supabase, rpcCalls };
+  return { supabase, rpcCalls, watermarkUpserts };
 }
 
 function makeFetch(details: Record<string, unknown>) {
@@ -228,5 +239,68 @@ describe("reconcileMissedConversations", () => {
     expect(result.businessesChecked).toBe(2);
     expect(result.recovered).toBe(1);
     expect(calls).toBeGreaterThanOrEqual(2);
+  });
+});
+
+
+describe("durable reconciliation watermark (audit #17)", () => {
+  const listUrlsOf = (fetchMock: ReturnType<typeof vi.fn>) =>
+    fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => !u.includes("/conversations/"));
+
+  it("stretches the lookback to cover an outage older than the fixed window", async () => {
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 3600 * 1000).toISOString();
+    const { supabase } = makeMockSupabase({
+      existingEventStatus: "processed",
+      watermarks: [{ business_id: BUSINESS.business_id, last_success_at: threeDaysAgo }],
+    });
+    const fetchImpl = makeFetch(approvedDetails);
+    await reconcileMissedConversations({ supabase, apiKey: "k", claimant: "c", log: noopLog, fetchImpl });
+    const url = new URL(listUrlsOf(fetchImpl as unknown as ReturnType<typeof vi.fn>)[0]);
+    const startAfter = Number(url.searchParams.get("call_start_after_unix"));
+    const watermarkUnix = Math.floor(Date.parse(threeDaysAgo) / 1000);
+    // Window opens at least an hour BEFORE the watermark — covering the
+    // full outage, not the fixed 24h.
+    expect(startAfter).toBeLessThanOrEqual(watermarkUnix - 3600);
+  });
+
+  it("advances the watermark after a complete, fully clean pass", async () => {
+    const { supabase, watermarkUpserts } = makeMockSupabase({ existingEventStatus: "processed" });
+    await reconcileMissedConversations({
+      supabase, apiKey: "k", claimant: "c", log: noopLog, fetchImpl: makeFetch(approvedDetails),
+    });
+    expect(watermarkUpserts.length).toBe(1);
+    expect(watermarkUpserts[0].business_id).toBe(BUSINESS.business_id);
+    const ts = Date.parse(String(watermarkUpserts[0].last_success_at));
+    expect(Math.abs(Date.now() - ts)).toBeLessThan(60_000);
+  });
+
+  it("does NOT advance the watermark when a conversation's recovery failed", async () => {
+    const { supabase, watermarkUpserts } = makeMockSupabase({});
+    const failingFetch = vi.fn(async (url: string) => {
+      if (url.includes("/v1/convai/conversations/")) {
+        return { ok: false, status: 500 } as unknown as Response;
+      }
+      return {
+        ok: true,
+        json: async () => ({ conversations: [{ conversation_id: "conv-x", status: "done" }], has_more: false }),
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+    const result = await reconcileMissedConversations({
+      supabase, apiKey: "k", claimant: "c", log: noopLog, fetchImpl: failingFetch,
+    });
+    expect(result.failed).toBeGreaterThan(0);
+    expect(watermarkUpserts.length).toBe(0);
+  });
+
+  it("does NOT advance the watermark when the listing hit the page cap (truncated)", async () => {
+    const { supabase, watermarkUpserts } = makeMockSupabase({});
+    const endlessFetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ conversations: [], has_more: true, next_cursor: "c-next" }),
+    })) as unknown as typeof fetch;
+    await reconcileMissedConversations({
+      supabase, apiKey: "k", claimant: "c", log: noopLog, fetchImpl: endlessFetch,
+    });
+    expect(watermarkUpserts.length).toBe(0);
   });
 });

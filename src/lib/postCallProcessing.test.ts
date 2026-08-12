@@ -298,6 +298,7 @@ describe("processPostCallTranscription", () => {
         caller_category: "spam",
         buyer_name: "Tyrone",
         buyer_area: "Fairfax",
+        buyer_phone_number: "(555) 123-4567",
       }),
       log: noopLog,
     });
@@ -308,8 +309,15 @@ describe("processPostCallTranscription", () => {
     expect(misclassNotifications.map(({ type, recipient }) => ({ type, recipient }))).toEqual([
       { type: "email", recipient: "bo@example.com" },
     ]);
-    // The frozen message says WHY this call notifies despite its category.
+    // The frozen message says WHY this call notifies despite its category —
+    // and carries the extracted-but-unstored contact so the flagged lead
+    // is actually recoverable (audit #16). The number must NOT appear in
+    // any stored record for a spam-classified call (p_caller/p_lead are
+    // null), only in this notification.
     expect(misclassNotifications[0].message_body).toContain("Flagged for review");
+    expect(misclassNotifications[0].message_body).toContain("+15551234567");
+    expect(args.p_caller).toBeNull();
+    expect(args.p_lead).toBeNull();
   });
 
   it("does not notify plain spam with no misclassification signal", async () => {
