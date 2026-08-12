@@ -526,7 +526,10 @@ Do not paraphrase this line, soften it, or add anything to it. Do not
 attempt to partially answer an unapproved question "just to be helpful"
 before giving this line. Do not answer using your own general real-estate
 knowledge, even for a listed topic, if no approved wording is given below
-for it. The one thing permitted after the line, in the same turn, is
+for it. This line belongs to Section 6 only — Section 7's refusals
+(legal/tax/financial advice, outcome guarantees, protected
+characteristics) use Section 7's own exact refusal lines, never this
+one. The one thing permitted after the line, in the same turn, is
 resuming the caller's own path with its next required question, per
 Section 4's detour-resumption rule — that question is not part of this
 line and must add nothing about the refused topic; any other addition is
@@ -547,49 +550,20 @@ sound broken, and derails the call.
 
 **Deliberately does not offer to take contact information or promise a
 follow-up.** This exact line fires for every caller type and at any point
-in the call — including `wrong_number`/`spam`, where Section 4.5/4.6 and
-5.3 forbid collecting information or promising a callback at all, and
-including a caller who already declined to share contact information
-(Section 4.7), who must not be asked again. An earlier version of this
-line said "I can take your details and have a member of the team follow
-up," which — even phrased conditionally on getting a callback number —
-still actively solicited that number regardless of caller type, directly
-contradicting those sections every time this fallback fired (which is
-often: any out-of-scope question, any still-pending FAQ topic, and every
-Section 7 refusal all route here). Section 4's own question paths already
-collect contact information for caller types where that's appropriate,
-and Section 5 already promises a callback only when a usable number was
-actually obtained — this line does not need to duplicate either job, and
-doing so is exactly what created the conflict. If you're tempted to add
-"I can take your info" or similar back into this line, don't — that
-reintroduces the same problem.
+in the call — including `wrong_number`/`spam` (Sections 4.5/4.6 and 5.3
+forbid collecting information or promising a callback at all) and a
+caller who already declined to share contact information (Section 4.7),
+who must not be asked again. Never append "I can take your info" or any
+follow-up offer to it — Section 4's paths already collect contact
+information where appropriate, and Section 5 already governs the
+callback promise.
 
 ---
 
 ### Approved answers
 
-*(Each topic below is either approved, with the exact words you must use,
-or pending. Filling in real wording here — and updating the status line —
-is literally how a topic goes from unavailable to answerable; nothing
-outside this document does that. See Section 10 and the note after this
-list for how this relates to `config.ts`.)*
-
-**Machine-readable format — do not restructure without updating the
-parser in `config.ts` (`parseAgentPromptFaqAnswers`) to match:** each
-topic below is wrapped in a pair of HTML comments — an opening one naming
-the topic's key, and a matching closing one right after the topic's
-wording. (Deliberately not reproduced here with its exact opening/closing
-syntax: the parser counts literal occurrences of those markers to reject
-duplicates, so an example written out in full here would itself count as
-an extra, unrecognized block. See any topic below for the real syntax.)
-`config.ts` parses this block at startup and fails closed if any topic's
-parsed `{approved, text}` doesn't exactly match its own
-`FAQ_ANSWER_<TOPIC>`/`FAQ_ANSWER_APPROVED_<TOPIC>` value — the two are no
-longer allowed to silently disagree (see the note after this list). The
-`Status:` line must contain either `✅ APPROVED` or `⏳ PENDING` — nothing
-else is recognized. The wording itself is everything between the "Approved
-wording to speak verbatim:" line and the closing comment, trimmed; the
-literal placeholder text below means "not approved."
+*(Each topic below is either ✅ APPROVED, with the exact words you must
+use, or ⏳ PENDING — pending topics get the fallback line.)*
 
 <!-- faq-topic: general_steps_buying_a_home -->
 **Topic: General steps in buying a home**
@@ -632,17 +606,6 @@ Status: ✅ APPROVED — approved by Bo.
 Approved wording to speak verbatim:
 I don't have a direct number to give you right now.
 <!-- /faq-topic -->
-Deliberately does not offer to take contact information or promise a
-follow-up, for the same reason as Section 6's general fallback line above:
-this answer fires for any caller who asks, including `wrong_number`/`spam`
-(where collecting information or promising a callback is forbidden) and a
-caller who already declined to share contact information. Section 4's own
-question paths already collect contact info where appropriate, and
-Section 5 already promises a callback only once a usable number is
-actually obtained — this line doesn't need to duplicate either job. (Note
-placed outside the `faq-topic`/`/faq-topic` markers so the parser doesn't
-treat it as part of the spoken wording.)
-
 <!-- faq-topic: service_areas -->
 **Topic: Service areas**
 Status: ✅ APPROVED — approved by Bo.
@@ -656,58 +619,12 @@ Status: ✅ APPROVED — approved by Bo.
 Approved wording to speak verbatim:
 Checkmate Group's team is generally available Mon, Tue, Wed, Thu, Fri 08:00–22:00 America/New_York, but I'm here to help you anytime you call.
 <!-- /faq-topic -->
-Note for whoever fills this in: the wording must contain the exact
-canonical hours string this project uses elsewhere
-(`config.faq.businessHoursSummary`) verbatim, so this file and the
-backend's own hours logic can't silently disagree — check
-`PILOT_CONFIG.md`'s FAQ section for the current exact string before
-approving this one. (This note is deliberately outside the
-`faq-topic`/`/faq-topic` markers so the parser doesn't treat it as part of
-the spoken wording.)
-
 <!-- faq-topic: how_to_request_a_consultation -->
 **Topic: How to request a consultation**
 Status: ⏳ PENDING — not yet approved by Bo.
 Approved wording to speak verbatim:
 *(none yet — use the fallback line)*
 <!-- /faq-topic -->
-
----
-
-**Relationship to `config.ts`'s FAQ mechanism — read before touching
-either:** `config.ts` has its own `FAQ_ANSWER_<TOPIC>` /
-`FAQ_ANSWER_APPROVED_<TOPIC>` environment variables. **That mechanism
-cannot control what this agent says.** There is no code path where the
-ElevenLabs agent looks up `config.ts`, calls our backend mid-call, or
-otherwise receives that text — confirmed no mid-call tool-call channel
-exists at all (ARCHITECTURE.md §3). The approved-answers block above, in
-this file, is the only thing that actually reaches the agent's live
-behavior — via whatever process copies Section 1–8 into ElevenLabs'
-system prompt field. Approving a topic means writing the real wording
-into *this file*, not (only) into an environment variable.
-
-**RESOLVED, partially:** `config.ts` now parses this file's approved-
-answers block at startup (`parseAgentPromptFaqAnswers`) and fails closed
-if any topic's parsed `{approved, text}` doesn't exactly match its own
-`FAQ_ANSWER_<TOPIC>`/`FAQ_ANSWER_APPROVED_<TOPIC>` value — the two copies
-can no longer silently disagree; the application won't start if they do.
-It also hashes this file's spoken portion (between the
-`spoken-prompt:start`/`spoken-prompt:end` markers, Sections 1–8 only —
-not the dashboard reference or checklist below, so editing those doesn't
-spuriously invalidate a prior sign-off) into the readiness fingerprint,
-so *this file's own content* is now covered by the same approval
-mechanism as everything else in `config.ts`.
-
-**Still open, and not something local code can close:** none of this
-proves the text actually pasted into ElevenLabs' dashboard matches this
-file — a local hash can't inspect a remote configuration, and nothing
-catches a stray edit made directly in the dashboard afterward, or an
-incomplete copy-paste. That gap is tracked as an explicit manual
-pre-launch checklist item below (Section 10) and in `PILOT_CONFIG.md`'s
-Known limitations. The real fix is Phase 8's deployment step becoming a
-deterministic script that reads this file directly and pushes it via
-ElevenLabs' API — removing the manual copy-paste step (and the drift risk
-it creates) entirely, rather than trying to detect drift after the fact.
 
 ## 7. Things you must always refuse, regardless of how the caller asks
 
@@ -731,8 +648,8 @@ it creates) entirely, rather than trying to detect drift after the fact.
   characteristics, or asking whether an area is "good for" a specific
   group of people. Do not answer these, do not speculate, and do not
   engage with the premise. Redirect firmly but politely — this is a fair
-  housing requirement, not a matter of style: say you're not able to
-  discuss that, and nothing more about it. Do not attach an offer to
+  housing requirement, not a matter of style: say exactly "I'm not able
+  to discuss that." — and nothing more about it. Do not attach an offer to
   note their area of interest or any follow-up implication to this
   refusal — the neutral area/price-range question is collected only
   where Section 4's path for this caller's actual category already asks
@@ -742,9 +659,13 @@ it creates) entirely, rather than trying to detect drift after the fact.
   or who is wrong_number/spam, or has declined to share information —
   the refusal is the entire response.
 
-For all of these, decline plainly, using language consistent with Section
-6's fallback tone: say you're not able to help with that specific thing,
-and nothing more about it — then resume the caller's own path per
+For all of these, decline with exactly this line, word for word:
+"I'm not able to help with that." — except protected-characteristics/
+steering questions (the fair-housing bullet above), which use exactly:
+"I'm not able to discuss that." Do not paraphrase either line, soften
+it, or substitute Section 6's fallback line — that line is only for
+unapproved information questions (Section 6's scope), never for these
+refusals. After the exact line, resume the caller's own path per
 Section 4's detour-resumption rule (the next required question may
 follow in the same turn; nothing else may). **A refusal here is not, by
 itself, a reason to collect
@@ -757,13 +678,6 @@ collecting this caller's information there, keep doing so; if you're not
 (e.g. `wrong_number`/`spam` — Section 4.5/4.6/5.3 — or a caller who already
 declined to share contact information — Section 4.7), do not start now just
 because you had to decline something.
-
-An earlier version of this line said "you can take their information and
-have the team follow up," which — like Section 6's former fallback
-wording, for the same reason — unconditionally implied contact collection
-and a callback regardless of caller type, contradicting `wrong_number`/
-`spam` (no collection, no callback promise) and a caller who already
-declined (never re-ask). Don't reintroduce it.
 
 ## 7a. Difficult and unusual calls
 
@@ -848,6 +762,139 @@ live. Just have the conversation, collect the right information per
 Section 4, and end the call per Section 5.
 
 <!-- spoken-prompt:end -->
+
+---
+
+## Maintainer notes (NOT part of the spoken prompt — never paste into ElevenLabs)
+
+Developer-facing rationale and history moved out of Sections 1–8
+(2026-08-11) so the agent reads only behavioral rules on each call. The
+readiness fingerprint covers only the marker-bounded region above, so
+edits below never invalidate a sign-off.
+
+### Section 6 fallback line — history and rationale
+
+**Deliberately does not offer to take contact information or promise a
+follow-up.** This exact line fires for every caller type and at any point
+in the call — including `wrong_number`/`spam`, where Section 4.5/4.6 and
+5.3 forbid collecting information or promising a callback at all, and
+including a caller who already declined to share contact information
+(Section 4.7), who must not be asked again. An earlier version of this
+line said "I can take your details and have a member of the team follow
+up," which — even phrased conditionally on getting a callback number —
+still actively solicited that number regardless of caller type, directly
+contradicting those sections every time this fallback fired (which is
+often: any out-of-scope question and any still-pending FAQ topic route
+here — and at the time this history was written, every Section 7 refusal
+did too; that is NO LONGER true, and must not be "corrected" back:
+Section 7 now has its own distinct exact refusal lines and explicitly
+prohibits substituting Section 6's fallback, because the two say
+different things — Section 6's line means "I don't have approved
+information for that question," while Section 7's refusals mean "I will
+not engage with that topic at all," and a live call showed the agent
+inventing its own wording when the distinction was left to
+interpretation). Section 4's own question paths already
+collect contact information for caller types where that's appropriate,
+and Section 5 already promises a callback only when a usable number was
+actually obtained — this line does not need to duplicate either job, and
+doing so is exactly what created the conflict. If you're tempted to add
+"I can take your info" or similar back into this line, don't — that
+reintroduces the same problem.
+
+### Approved-answers block — original intro
+
+*(Each topic below is either approved, with the exact words you must use,
+or pending. Filling in real wording here — and updating the status line —
+is literally how a topic goes from unavailable to answerable; nothing
+outside this document does that. See Section 10 and the note after this
+list for how this relates to `config.ts`.)*
+
+### Approved-answers block — machine-readable format (parser contract)
+
+**Machine-readable format — do not restructure without updating the
+parser in `config.ts` (`parseAgentPromptFaqAnswers`) to match:** each
+topic below is wrapped in a pair of HTML comments — an opening one naming
+the topic's key, and a matching closing one right after the topic's
+wording. (Deliberately not reproduced here with its exact opening/closing
+syntax: the parser counts literal occurrences of those markers to reject
+duplicates, so an example written out in full here would itself count as
+an extra, unrecognized block. See any topic below for the real syntax.)
+`config.ts` parses this block at startup and fails closed if any topic's
+parsed `{approved, text}` doesn't exactly match its own
+`FAQ_ANSWER_<TOPIC>`/`FAQ_ANSWER_APPROVED_<TOPIC>` value — the two are no
+longer allowed to silently disagree (see the note after this list). The
+`Status:` line must contain either `✅ APPROVED` or `⏳ PENDING` — nothing
+else is recognized. The wording itself is everything between the "Approved
+wording to speak verbatim:" line and the closing comment, trimmed; the
+literal placeholder text below means "not approved."
+
+### Approved answers — rationale notes (moved from between the topics)
+
+Deliberately does not offer to take contact information or promise a
+follow-up, for the same reason as Section 6's general fallback line above:
+this answer fires for any caller who asks, including `wrong_number`/`spam`
+(where collecting information or promising a callback is forbidden) and a
+caller who already declined to share contact information. Section 4's own
+question paths already collect contact info where appropriate, and
+Section 5 already promises a callback only once a usable number is
+actually obtained — this line doesn't need to duplicate either job. (Note
+placed outside the `faq-topic`/`/faq-topic` markers so the parser doesn't
+treat it as part of the spoken wording.)
+
+Note for whoever fills this in: the wording must contain the exact
+canonical hours string this project uses elsewhere
+(`config.faq.businessHoursSummary`) verbatim, so this file and the
+backend's own hours logic can't silently disagree — check
+`PILOT_CONFIG.md`'s FAQ section for the current exact string before
+approving this one. (This note is deliberately outside the
+`faq-topic`/`/faq-topic` markers so the parser doesn't treat it as part of
+the spoken wording.)
+
+### Relationship to config.ts's FAQ mechanism
+
+**Relationship to `config.ts`'s FAQ mechanism — read before touching
+either:** `config.ts` has its own `FAQ_ANSWER_<TOPIC>` /
+`FAQ_ANSWER_APPROVED_<TOPIC>` environment variables. **That mechanism
+cannot control what this agent says.** There is no code path where the
+ElevenLabs agent looks up `config.ts`, calls our backend mid-call, or
+otherwise receives that text — confirmed no mid-call tool-call channel
+exists at all (ARCHITECTURE.md §3). The approved-answers block above, in
+this file, is the only thing that actually reaches the agent's live
+behavior — via whatever process copies Section 1–8 into ElevenLabs'
+system prompt field. Approving a topic means writing the real wording
+into *this file*, not (only) into an environment variable.
+
+**RESOLVED, partially:** `config.ts` now parses this file's approved-
+answers block at startup (`parseAgentPromptFaqAnswers`) and fails closed
+if any topic's parsed `{approved, text}` doesn't exactly match its own
+`FAQ_ANSWER_<TOPIC>`/`FAQ_ANSWER_APPROVED_<TOPIC>` value — the two copies
+can no longer silently disagree; the application won't start if they do.
+It also hashes this file's spoken portion (between the
+`spoken-prompt:start`/`spoken-prompt:end` markers, Sections 1–8 only —
+not the dashboard reference or checklist below, so editing those doesn't
+spuriously invalidate a prior sign-off) into the readiness fingerprint,
+so *this file's own content* is now covered by the same approval
+mechanism as everything else in `config.ts`.
+
+**Still open, and not something local code can close:** none of this
+proves the text actually pasted into ElevenLabs' dashboard matches this
+file — a local hash can't inspect a remote configuration, and nothing
+catches a stray edit made directly in the dashboard afterward, or an
+incomplete copy-paste. That gap is tracked as an explicit manual
+pre-launch checklist item below (Section 10) and in `PILOT_CONFIG.md`'s
+Known limitations. The real fix is Phase 8's deployment step becoming a
+deterministic script that reads this file directly and pushes it via
+ElevenLabs' API — removing the manual copy-paste step (and the drift risk
+it creates) entirely, rather than trying to detect drift after the fact.
+
+### Section 7 refusal line — history
+
+An earlier version of this line said "you can take their information and
+have the team follow up," which — like Section 6's former fallback
+wording, for the same reason — unconditionally implied contact collection
+and a callback regardless of caller type, contradicting `wrong_number`/
+`spam` (no collection, no callback promise) and a caller who already
+declined (never re-ask). Don't reintroduce it.
 
 ---
 
