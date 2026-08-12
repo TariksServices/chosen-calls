@@ -125,7 +125,52 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
     const { statusCode, body } = getHealthResponse(configState, supabaseState, {
       exposeDetailedErrors: detailedErrorsAllowed,
     });
-    reply.code(statusCode);
+
+    // Approved-config vs. businesses-row consistency (audit #15),
+    // re-checked on every probe so drift introduced AFTER boot is
+    // surfaced by platform health monitoring, not just at the next
+    // deploy. Only runs when config and the database are both healthy —
+    // there is nothing meaningful to compare otherwise. Degrades the
+    // response to 503 only where the readiness gate is in force
+    // (staging/production); development reports without degrading.
+    let finalStatusCode = statusCode;
+    if (configState.status === "ok" && supabaseState.status === "ok") {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { config, readinessGateRequired } = require("../config/config");
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { supabase } = require("../lib/supabase");
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { checkConfigDbConsistency } = require("../lib/configDbConsistency");
+        const result = await checkConfigDbConsistency(supabase, {
+          greeting: config.callHandling.greeting,
+          notificationRecipientPhone: config.notifications.recipientPhone,
+          notificationRecipientEmail: config.notifications.recipientEmail,
+          notificationChannels: config.notifications.channels,
+          storeTranscripts: config.data.storeTranscripts,
+          storeRecordings: config.data.storeRecordings,
+          storeSummaries: config.data.storeSummaries,
+        });
+        body.approved_config = result.status === "ok" ? "consistent" : result.status;
+        if (result.status !== "ok") {
+          if (detailedErrorsAllowed) {
+            body.approved_config_detail =
+              result.status === "mismatch" ? result.mismatches : result.message;
+          }
+          if (readinessGateRequired) {
+            body.status = "error";
+            finalStatusCode = 503;
+          }
+        }
+      } catch (err) {
+        body.approved_config = "error";
+        if (detailedErrorsAllowed) {
+          body.approved_config_detail = err instanceof Error ? err.message : String(err);
+        }
+      }
+    }
+
+    reply.code(finalStatusCode);
     return body;
   });
 }
