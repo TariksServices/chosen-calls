@@ -45,6 +45,15 @@ export type ApprovedBusinessConfig = {
   // retaining longer than the approved policy, so it must be compared
   // like every other approved value (audit #2, 2026-08-12 second batch).
   dataRetentionDays: number;
+  // Disclosure + legal-review state (audit #4, 2026-08-13 third pass):
+  // these DB columns are gated by their own constraints, but nothing
+  // compared them against the approved environment — disclosure or
+  // approval state could diverge without startup, /health, or the
+  // request gate noticing.
+  identifiesAsAutomatedAssistant: boolean;
+  requiredAutomatedDisclosurePhrase: string;
+  callsRecorded: boolean;
+  recordingLegalReviewConfirmed: boolean;
 };
 
 export type BusinessRowForConsistency = {
@@ -57,6 +66,10 @@ export type BusinessRowForConsistency = {
   store_recordings: boolean | null;
   store_summaries: boolean | null;
   data_retention_days: number | null;
+  identifies_as_automated_assistant: boolean | null;
+  required_automated_disclosure_phrase: string | null;
+  calls_recorded: boolean | null;
+  recording_legal_review_confirmed: boolean | null;
 };
 
 // The single builder of the approved snapshot from the loaded config
@@ -65,9 +78,20 @@ export type BusinessRowForConsistency = {
 // added to one comparison and silently missed in another (how audit #2's
 // data_retention_days omission happened).
 export function approvedBusinessConfigFromConfig(config: {
-  callHandling: { greeting: string };
+  callHandling: {
+    greeting: string;
+    identifiesAsAutomatedAssistant: boolean;
+    requiredAutomatedDisclosurePhrase: string;
+    callsRecorded: boolean;
+  };
   notifications: { recipientPhone: string; recipientEmail: string; channels: readonly string[] };
-  data: { storeTranscripts: boolean; storeRecordings: boolean; storeSummaries: boolean; retentionDays: number };
+  data: {
+    storeTranscripts: boolean;
+    storeRecordings: boolean;
+    storeSummaries: boolean;
+    retentionDays: number;
+    recordingLegalReviewConfirmed: boolean;
+  };
 }): ApprovedBusinessConfig {
   return {
     greeting: config.callHandling.greeting,
@@ -78,6 +102,10 @@ export function approvedBusinessConfigFromConfig(config: {
     storeRecordings: config.data.storeRecordings,
     storeSummaries: config.data.storeSummaries,
     dataRetentionDays: config.data.retentionDays,
+    identifiesAsAutomatedAssistant: config.callHandling.identifiesAsAutomatedAssistant,
+    requiredAutomatedDisclosurePhrase: config.callHandling.requiredAutomatedDisclosurePhrase,
+    callsRecorded: config.callHandling.callsRecorded,
+    recordingLegalReviewConfirmed: config.data.recordingLegalReviewConfirmed,
   };
 }
 
@@ -125,6 +153,30 @@ export function compareBusinessRowToApprovedConfig(
   if ((row.data_retention_days ?? null) !== approved.dataRetentionDays) {
     field("data_retention_days", row.data_retention_days, approved.dataRetentionDays);
   }
+  if ((row.identifies_as_automated_assistant ?? null) !== approved.identifiesAsAutomatedAssistant) {
+    field(
+      "identifies_as_automated_assistant",
+      row.identifies_as_automated_assistant,
+      approved.identifiesAsAutomatedAssistant
+    );
+  }
+  if ((row.required_automated_disclosure_phrase ?? "") !== approved.requiredAutomatedDisclosurePhrase) {
+    field(
+      "required_automated_disclosure_phrase",
+      row.required_automated_disclosure_phrase,
+      approved.requiredAutomatedDisclosurePhrase
+    );
+  }
+  if ((row.calls_recorded ?? null) !== approved.callsRecorded) {
+    field("calls_recorded", row.calls_recorded, approved.callsRecorded);
+  }
+  if ((row.recording_legal_review_confirmed ?? null) !== approved.recordingLegalReviewConfirmed) {
+    field(
+      "recording_legal_review_confirmed",
+      row.recording_legal_review_confirmed,
+      approved.recordingLegalReviewConfirmed
+    );
+  }
   return mismatches;
 }
 
@@ -135,7 +187,7 @@ export async function checkConfigDbConsistency(
   const { data, error } = await supabase
     .from("businesses")
     .select(
-      "business_id, greeting, notification_recipient_phone, notification_recipient_email, notification_channels, store_transcripts, store_recordings, store_summaries, data_retention_days"
+      "business_id, greeting, notification_recipient_phone, notification_recipient_email, notification_channels, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed"
     )
     .limit(2);
 

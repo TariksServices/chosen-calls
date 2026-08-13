@@ -1293,6 +1293,11 @@ export const config = {
     storeTranscripts: getEnvBool("STORE_TRANSCRIPTS", true),
     // ⚠️ PLACEHOLDER — CONFIRM WITH BO
     storeSummaries: getEnvBool("STORE_SUMMARIES", true),
+    // Exposed so the env↔DB consistency check (audit #4, third pass) can
+    // compare it against businesses.recording_legal_review_confirmed —
+    // the readiness gate below still reads the env var directly for its
+    // own fail-closed check.
+    recordingLegalReviewConfirmed: getEnvBool("RECORDING_LEGAL_REVIEW_CONFIRMED", false),
   },
 } as const;
 
