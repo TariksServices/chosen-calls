@@ -89,11 +89,15 @@ function recommendNextAction(inputs: NotificationMessageInputs): string {
         ? `email ${inputs.callerEmail}`
         : "no contact method was collected — review the call record";
 
+  // Withdrawal outranks EVERY other branch, including flagged-for-review
+  // (audit #3, 2026-08-13 fourth pass): a flagged call whose caller
+  // withdrew permission must never produce "if it is a real lead, call
+  // back at ..." — consent beats lead recovery.
+  if (inputs.callbackPermissionWithdrawn === true) {
+    return "Caller WITHDREW callback permission — do NOT contact them. No contact method was stored; await their re-contact and review the call record.";
+  }
   if (inputs.flaggedForReview) {
     return `Review this call — it was flagged as possibly misclassified; if it is a real lead, ${contact}.`;
-  }
-  if (inputs.callbackPermissionWithdrawn === true) {
-    return "Caller WITHDREW callback permission — do NOT call. Their number was not stored; await their re-contact and review the call record.";
   }
   if (inputs.callbackReason === "callback_from_bo" || inputs.callbackReason === "bo_requested_transfer") {
     return `Caller says this call relates to you directly — ${contact} as soon as possible.`;
@@ -157,11 +161,16 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
   }
   if (inputs.flaggedForReview) {
     lines.push("Flagged for review: classification may be wrong — treat as a possible real lead.");
-    const recovered: string[] = [];
-    if (inputs.misclassifiedExtractedPhone != null) recovered.push(inputs.misclassifiedExtractedPhone);
-    if (inputs.misclassifiedExtractedEmail != null) recovered.push(inputs.misclassifiedExtractedEmail);
-    if (recovered.length > 0) {
-      lines.push(`Extracted contact (unverified — classification suspect): ${recovered.join(", ")}`);
+    // Recovered contact never prints for a withdrawn-consent call —
+    // defense in depth alongside postCallProcessing.ts, which already
+    // passes null for these when permission was withdrawn (audit #3).
+    if (inputs.callbackPermissionWithdrawn !== true) {
+      const recovered: string[] = [];
+      if (inputs.misclassifiedExtractedPhone != null) recovered.push(inputs.misclassifiedExtractedPhone);
+      if (inputs.misclassifiedExtractedEmail != null) recovered.push(inputs.misclassifiedExtractedEmail);
+      if (recovered.length > 0) {
+        lines.push(`Extracted contact (unverified — classification suspect): ${recovered.join(", ")}`);
+      }
     }
   }
   lines.push(`Next: ${recommendNextAction(inputs)}`);

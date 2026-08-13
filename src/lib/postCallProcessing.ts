@@ -306,8 +306,14 @@ export async function processPostCallTranscription(
   // A validated email is a real contact method too — a vendor or unclear
   // caller who declined a number but gave an email must still get a
   // caller/lead record, not be silently dropped from structured records
-  // entirely. Same wrong_number/spam gate as the phone above.
-  const usableEmail = category === "wrong_number" || category === "spam" ? null : shared.email;
+  // entirely. Same wrong_number/spam gate as the phone above — AND the
+  // same withdrawal gate (audit #4, 2026-08-13 fourth pass): "no one
+  // will call you" means no follow-up contact, not "no phone calls but
+  // email is fine" — retaining and surfacing the email as actionable
+  // would enforce the withdrawal for one contact path while handing Bo
+  // the other.
+  const usableEmail =
+    category === "wrong_number" || category === "spam" || callbackPermissionWithdrawn ? null : shared.email;
 
   const misclassified = detectPossibleMisclassification(category, dataCollectionResults, transcriptSummary);
 
@@ -485,11 +491,16 @@ export async function processPostCallTranscription(
         // #16): spam/wrong_number categories null usablePhoneNumber by
         // design, so the extracted-but-unstored contact rides ONLY in
         // this notification — otherwise the "possible real lead" alert
-        // destroys the very information needed to act on it.
-        misclassifiedExtractedPhone: misclassified
-          ? (buyer.phoneNumber ?? seller.phoneNumber ?? shared.phoneNumber)
-          : null,
-        misclassifiedExtractedEmail: misclassified ? shared.email : null,
+        // destroys the very information needed to act on it. EXCEPT when
+        // the caller withdrew callback permission (audit #3, fourth
+        // pass): withdrawal outranks recovery — surfacing the contact
+        // "in case it's a real lead" would hand Bo exactly the number
+        // the agent promised no one would use.
+        misclassifiedExtractedPhone:
+          misclassified && !callbackPermissionWithdrawn
+            ? (buyer.phoneNumber ?? seller.phoneNumber ?? shared.phoneNumber)
+            : null,
+        misclassifiedExtractedEmail: misclassified && !callbackPermissionWithdrawn ? shared.email : null,
         callbackPermissionWithdrawn,
         callerName: callerInsert?.name ?? null,
         callerPhone: usablePhoneNumber,

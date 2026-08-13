@@ -520,6 +520,62 @@ describe("withdrawn callback consent", () => {
     expect(notifications[0].message_body).not.toContain("+17035559911");
   });
 
+  it("withdrawal drops the EMAIL too — 'no one will call you' means no follow-up contact at all (audit #4)", async () => {
+    const args = await runScenario(
+      makeScenarioPayload({
+        transcript: [
+          { role: "user", message: "I'm a vendor, reach me at pat@vendorco.example.com." },
+          { role: "user", message: "Actually don't contact me, I'll follow up myself." },
+          { role: "agent", message: "Understood — no one will call you." },
+        ],
+        summary: "Vendor gave an email, then withdrew permission to be contacted.",
+        dataCollectionValues: {
+          caller_category: "vendor",
+          callback_reason: "unclear",
+          caller_name: "Pat",
+          caller_email: "pat@vendorco.example.com",
+          callback_permission_withdrawn: true,
+        },
+      })
+    );
+    // No caller row at all — the email must not be stored as actionable.
+    expect(args.p_caller).toBeNull();
+    const notifications = args.p_notifications as { message_body: string }[];
+    expect(notifications.length).toBeGreaterThan(0);
+    expect(notifications[0].message_body).not.toContain("pat@vendorco.example.com");
+    expect(notifications[0].message_body).toContain("WITHDREW callback permission");
+  });
+
+  it("withdrawal beats the misclassification safety net: flagged spam-with-buyer-signals surfaces NO recovered contact (audit #3)", async () => {
+    const args = await runScenario(
+      makeScenarioPayload({
+        transcript: [
+          { role: "user", message: "I want to buy in Fairfax, I'm Alex, 703-555-9911. Don't call me though." },
+          { role: "agent", message: "Understood — no one will call you." },
+        ],
+        summary: "Classified spam but mentions buying a house in Fairfax; caller withdrew callback permission.",
+        dataCollectionValues: {
+          caller_category: "spam",
+          callback_reason: "unclear",
+          buyer_name: "Alex",
+          buyer_area: "Fairfax",
+          buyer_phone_number: "703-555-9911",
+          callback_permission_withdrawn: true,
+        },
+      })
+    );
+    // Still flagged (both safety nets fired) with nothing stored...
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("flagged");
+    expect(args.p_caller).toBeNull();
+    // ...but the notification must NOT hand Bo the withdrawn number, even
+    // via the misclassification-recovery line, and must lead with do-not-contact.
+    const notifications = args.p_notifications as { message_body: string }[];
+    expect(notifications.length).toBeGreaterThan(0);
+    expect(notifications[0].message_body).not.toContain("+17035559911");
+    expect(notifications[0].message_body).not.toContain("Extracted contact");
+    expect(notifications[0].message_body).toContain("do NOT contact them");
+  });
+
   it("does not drop the number when the field is absent or false", async () => {
     const args = await runScenario(
       makeScenarioPayload({
