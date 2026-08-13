@@ -1,0 +1,310 @@
+/**
+ * Live ElevenLabs agent vs. approved-state consistency (audit #1 and #2,
+ * 2026-08-13 fourth pass).
+ *
+ * The approval chain binds version_id strings and (via scripts/
+ * verify-agent-prompt.ts) proves prompt content on demand — but two gaps
+ * remained:
+ *   - #1: ElevenLabs' own platform settings (whether it records call
+ *     audio, how long it retains conversation data) live entirely
+ *     outside this codebase. The live agent was found with record_voice
+ *     TRUE and retention_days -1 (keep forever) while the approved
+ *     policy is recording-off/90-day retention — the platform holding
+ *     audio the business never approved, invisibly to every local gate.
+ *   - #2: the prompt-binding check was operator-invoked only; nothing at
+ *     runtime ever re-verified it, so a drifted live agent could answer
+ *     calls indefinitely while /health stayed green.
+ *
+ * This module closes both: evaluateLiveAgent() is the single, pure
+ * definition of "does the live agent match what was approved" —
+ * version binding, prompt content, disclosure greeting, recording and
+ * retention state — shared by the operator script AND a cached runtime
+ * check that /health reports (and degrades on, in gated environments).
+ *
+ * Failure-mode split, deliberate: a PROVEN mismatch degrades /health in
+ * staging/production (same posture as the config-drift gate); a check
+ * that could not RUN (ElevenLabs API unreachable, key missing) is
+ * reported as "error" but does NOT degrade — a third-party outage must
+ * not flap this service's health into a restart loop, and the webhook
+ * approval gate still rejects unapproved versions per-payload
+ * regardless.
+ */
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "./supabase";
+
+const SPOKEN_START = "<!-- spoken-prompt:start -->";
+const SPOKEN_END = "<!-- spoken-prompt:end -->";
+const PROMPT_FILE = join(__dirname, "..", "..", "agent", "checkmate-group", "system-prompt.md");
+const ELEVENLABS_API_BASE = "https://api.elevenlabs.io";
+
+// Same extraction the paste flow performs: the region between the exact
+// marker lines, with HTML comments (single- and multi-line) removed.
+export function extractSpokenPrompt(markdown: string): string {
+  const lines = markdown.split("\n");
+  const out: string[] = [];
+  let inPrompt = false;
+  let inComment = false;
+  for (const line of lines) {
+    if (line === SPOKEN_START) {
+      inPrompt = true;
+      continue;
+    }
+    if (line === SPOKEN_END) {
+      inPrompt = false;
+      continue;
+    }
+    if (!inPrompt) continue;
+    if (inComment) {
+      if (line.includes("-->")) inComment = false;
+      continue;
+    }
+    if (/^\s*<!--/.test(line)) {
+      if (!line.includes("-->")) inComment = true;
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
+// Blank lines are insignificant: the ElevenLabs editor strips them from
+// pasted prompts without changing what the model reads.
+export function significantLines(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim() !== "");
+}
+
+export type LiveAgentEvaluationInputs = {
+  // The parsed GET /v1/convai/agents/{id} response body.
+  agent: Record<string, unknown>;
+  approvedVersionId: string | null;
+  requiredDisclosurePhrase: string | null;
+  // The approved recording/retention policy (businesses row values).
+  callsRecorded: boolean;
+  dataRetentionDays: number;
+  // The repo's spoken prompt region; null skips the content comparison
+  // (callers that cannot read the file still get every other check).
+  repoSpokenPrompt: string | null;
+};
+
+// Pure: returns every way the live agent diverges from the approved
+// state, empty when fully consistent.
+export function evaluateLiveAgent(inputs: LiveAgentEvaluationInputs): string[] {
+  const problems: string[] = [];
+  const agent = inputs.agent;
+
+  const conversationConfig =
+    typeof agent.conversation_config === "object" && agent.conversation_config !== null
+      ? (agent.conversation_config as Record<string, unknown>)
+      : {};
+  const agentSection =
+    typeof conversationConfig.agent === "object" && conversationConfig.agent !== null
+      ? (conversationConfig.agent as Record<string, unknown>)
+      : {};
+  const promptSection =
+    typeof agentSection.prompt === "object" && agentSection.prompt !== null
+      ? (agentSection.prompt as Record<string, unknown>)
+      : {};
+
+  // 1. Version binding: what's live must be what the gate is armed with.
+  const liveVersionId = typeof agent.version_id === "string" ? agent.version_id : null;
+  if (inputs.approvedVersionId === null) {
+    problems.push("approved_agent_version_id is NULL — the gate is not armed; nothing is approved");
+  } else if (liveVersionId === null) {
+    problems.push("live agent response carried no version_id string");
+  } else if (liveVersionId !== inputs.approvedVersionId) {
+    problems.push(
+      `live agent version ${liveVersionId} is NOT the approved version ${inputs.approvedVersionId} — the live agent's current config was never approved (or the gate needs re-arming after a deliberate publish)`
+    );
+  }
+
+  // 2. Content binding: the live prompt must match the repo's spoken region.
+  const livePrompt = typeof promptSection.prompt === "string" ? promptSection.prompt : null;
+  if (livePrompt === null) {
+    problems.push("live agent response carried no prompt string");
+  } else if (inputs.repoSpokenPrompt !== null) {
+    const repoLines = significantLines(inputs.repoSpokenPrompt);
+    const liveLines = significantLines(livePrompt);
+    if (repoLines.length !== liveLines.length) {
+      problems.push(
+        `live prompt has ${liveLines.length} significant lines, repo spoken region has ${repoLines.length} — content differs`
+      );
+    } else {
+      const firstDiff = repoLines.findIndex((line, i) => line !== liveLines[i]);
+      if (firstDiff !== -1) {
+        problems.push(
+          `live prompt differs from the repo spoken region at significant line ${firstDiff + 1}:\n  repo: ${repoLines[firstDiff]}\n  live: ${liveLines[firstDiff]}`
+        );
+      }
+    }
+  }
+
+  // 3. Disclosure binding: the live greeting must contain the phrase.
+  const liveFirstMessage = typeof agentSection.first_message === "string" ? agentSection.first_message : null;
+  const phrase = inputs.requiredDisclosurePhrase;
+  if (typeof phrase === "string" && phrase.trim() !== "") {
+    if (liveFirstMessage === null) {
+      problems.push("live agent response carried no first_message string");
+    } else if (!liveFirstMessage.toLowerCase().includes(phrase.toLowerCase())) {
+      problems.push(
+        `live first_message does not contain the required disclosure phrase ("${phrase}", case-insensitive)`
+      );
+    }
+  }
+
+  // 4. Recording/retention binding (audit #1): the PLATFORM's own
+  // privacy settings must match the approved policy — this is the state
+  // no local config variable configures or previously even saw.
+  const platformSettings =
+    typeof agent.platform_settings === "object" && agent.platform_settings !== null
+      ? (agent.platform_settings as Record<string, unknown>)
+      : {};
+  const privacy =
+    typeof platformSettings.privacy === "object" && platformSettings.privacy !== null
+      ? (platformSettings.privacy as Record<string, unknown>)
+      : null;
+  if (privacy === null) {
+    problems.push("live agent response carried no platform_settings.privacy — recording state unverifiable");
+  } else {
+    const recordVoice = privacy.record_voice;
+    if (typeof recordVoice !== "boolean") {
+      problems.push("platform_settings.privacy.record_voice is not a boolean — recording state unverifiable");
+    } else if (recordVoice !== inputs.callsRecorded) {
+      problems.push(
+        `ElevenLabs record_voice is ${recordVoice} but the approved recording policy is ${inputs.callsRecorded} — the platform is ${
+          recordVoice ? "retaining call audio the business never approved" : "not recording while the policy says it should"
+        } (fix in the agent's Advanced tab → Privacy Settings)`
+      );
+    }
+    const retentionDays = privacy.retention_days;
+    if (typeof retentionDays !== "number") {
+      problems.push("platform_settings.privacy.retention_days is not a number — retention state unverifiable");
+    } else if (retentionDays === -1) {
+      problems.push(
+        `ElevenLabs retention_days is -1 (keep forever) but the approved retention policy is ${inputs.dataRetentionDays} days (fix in the agent's Advanced tab → Data Retention)`
+      );
+    } else if (retentionDays > inputs.dataRetentionDays) {
+      problems.push(
+        `ElevenLabs retention_days (${retentionDays}) exceeds the approved retention policy (${inputs.dataRetentionDays} days)`
+      );
+    }
+  }
+
+  return problems;
+}
+
+export type LiveAgentConsistencyResult =
+  | { status: "ok" }
+  | { status: "mismatch"; problems: string[] }
+  // The check itself could not run (API unreachable, key missing, no
+  // business row). Reported, never treated as proof of divergence.
+  | { status: "error"; message: string };
+
+// 10 minutes: long enough that the external API call is negligible load,
+// short enough that a platform-side change (someone flipping recording
+// back on in the dashboard) surfaces within one Render health-check
+// cycle or two.
+const LIVE_AGENT_CACHE_TTL_MS = 10 * 60_000;
+let liveAgentCache: { at: number; result: LiveAgentConsistencyResult } | null = null;
+let cachedRepoPrompt: string | null | undefined;
+
+export function resetLiveAgentConsistencyForTests(): void {
+  liveAgentCache = null;
+  cachedRepoPrompt = undefined;
+}
+
+function repoSpokenPrompt(): string | null {
+  if (cachedRepoPrompt === undefined) {
+    try {
+      cachedRepoPrompt = extractSpokenPrompt(readFileSync(PROMPT_FILE, "utf8"));
+    } catch {
+      // Prompt file not present in this deployment — skip the content
+      // comparison; every other check still runs.
+      cachedRepoPrompt = null;
+    }
+  }
+  return cachedRepoPrompt;
+}
+
+export async function getCachedLiveAgentConsistency(params: {
+  supabase: SupabaseClient<Database>;
+  apiKey: string | null;
+  fetchImpl?: typeof fetch;
+}): Promise<LiveAgentConsistencyResult> {
+  const now = Date.now();
+  if (liveAgentCache !== null && now - liveAgentCache.at < LIVE_AGENT_CACHE_TTL_MS) {
+    return liveAgentCache.result;
+  }
+  const result = await checkLiveAgentConsistency(params);
+  liveAgentCache = { at: now, result };
+  return result;
+}
+
+async function checkLiveAgentConsistency(params: {
+  supabase: SupabaseClient<Database>;
+  apiKey: string | null;
+  fetchImpl?: typeof fetch;
+}): Promise<LiveAgentConsistencyResult> {
+  const { supabase, apiKey, fetchImpl = fetch } = params;
+  if (apiKey === null || apiKey.trim() === "") {
+    return { status: "error", message: "ELEVENLABS_API_KEY is not configured — live agent state unverifiable" };
+  }
+
+  const { data: businesses, error } = await supabase
+    .from("businesses")
+    .select(
+      "business_id, agent_id, approved_agent_version_id, required_automated_disclosure_phrase, calls_recorded, data_retention_days"
+    )
+    .not("agent_id", "is", null);
+  if (error) {
+    return { status: "error", message: `businesses lookup failed: ${error.message}` };
+  }
+  if (!businesses || businesses.length !== 1) {
+    return {
+      status: "error",
+      message: `expected exactly one business with an agent_id, found ${businesses?.length ?? 0} — per-business verification must replace this check before a second business is added`,
+    };
+  }
+  const business = businesses[0] as unknown as {
+    agent_id: string | null;
+    approved_agent_version_id: string | null;
+    required_automated_disclosure_phrase: string | null;
+    calls_recorded: boolean | null;
+    data_retention_days: number | null;
+  };
+  if (business.agent_id === null) {
+    return { status: "error", message: "business has no agent_id" };
+  }
+
+  let agent: Record<string, unknown>;
+  try {
+    const response = await fetchImpl(`${ELEVENLABS_API_BASE}/v1/convai/agents/${business.agent_id}`, {
+      headers: { "xi-api-key": apiKey },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+      return { status: "error", message: `ElevenLabs agent fetch failed: HTTP ${response.status}` };
+    }
+    agent = (await response.json()) as Record<string, unknown>;
+  } catch (err) {
+    return {
+      status: "error",
+      message: `ElevenLabs agent fetch threw: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const problems = evaluateLiveAgent({
+    agent,
+    approvedVersionId: business.approved_agent_version_id,
+    requiredDisclosurePhrase: business.required_automated_disclosure_phrase,
+    callsRecorded: business.calls_recorded === true,
+    dataRetentionDays: business.data_retention_days ?? 90,
+    repoSpokenPrompt: repoSpokenPrompt(),
+  });
+  return problems.length === 0 ? { status: "ok" } : { status: "mismatch", problems };
+}
