@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "verify:rls": "tsx scripts/verify-rls.ts",
+    "verify:agent": "tsx scripts/verify-agent-prompt.ts",
     "purge:recordings": "tsx scripts/drain-recording-deletions.ts",
     "notifications:send": "tsx scripts/send-notifications.ts",
     "reconcile:conversations": "tsx scripts/reconcile-conversations.ts",
