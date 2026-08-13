@@ -98,6 +98,26 @@ describe("composeCallNotificationMessage", () => {
     expect(message.body).toContain("email maybe-real@example.com");
   });
 
+  it("withdrawal outranks flagged-for-review: no contact printed, next action is do-NOT-contact (audit #3)", () => {
+    const message = composeCallNotificationMessage({
+      ...baseInputs,
+      category: "spam",
+      flaggedForReview: true,
+      callbackPermissionWithdrawn: true,
+      callerPhone: null,
+      callerEmail: null,
+      misclassifiedExtractedPhone: "+15551234567",
+      misclassifiedExtractedEmail: "recovered@example.com",
+    });
+    expect(message.body).toContain("Caller WITHDREW callback permission — do not call this person.");
+    expect(message.body).toContain("Next: Caller WITHDREW callback permission — do NOT contact them.");
+    expect(message.body).not.toContain("if it is a real lead");
+    // The recovered contact never prints for a withdrawn-consent call,
+    // even if a caller passes it in (defense in depth).
+    expect(message.body).not.toContain("+15551234567");
+    expect(message.body).not.toContain("recovered@example.com");
+  });
+
   it("uses email as the callback method when only an email exists", () => {
     const message = composeCallNotificationMessage({
       ...baseInputs,
