@@ -794,6 +794,20 @@ if (callsRecorded !== storeRecordings) {
     `Invalid recording configuration: CALLS_RECORDED (${callsRecorded}) and STORE_RECORDINGS (${storeRecordings}) must match — only "both false" or "both true" are valid.`
   );
 }
+// Audit #1 (2026-08-13): recording cannot be enabled AT ALL yet — the
+// webhook route acknowledges post_call_audio without persisting anything
+// (deliberate scope reduction; see src/routes/webhooks.ts), so a
+// deployment with recording "on" would mean ElevenLabs retains audio
+// while this system holds no recording, no deletion reference, no
+// retention enforcement, and no audit trail for it. Legal review passing
+// over that state would certify something the system cannot honor.
+// Fail closed here until a real audio persistence path exists; remove
+// this check ONLY as part of building that path.
+if (callsRecorded) {
+  throw new Error(
+    "Invalid recording configuration: CALLS_RECORDED/STORE_RECORDINGS cannot be enabled — no audio persistence path exists (post_call_audio webhooks are acknowledged but never stored), so recordings would be retained by ElevenLabs with no local reference, retention enforcement, or audit trail. Build the audio pipeline before enabling recording."
+  );
+}
 
 const notificationChannels = getValidatedNotificationChannels("NOTIFICATION_CHANNELS", [
   "sms",
