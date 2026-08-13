@@ -19,6 +19,10 @@ const APPROVED: ApprovedBusinessConfig = {
   storeRecordings: false,
   storeSummaries: true,
   dataRetentionDays: 90,
+  identifiesAsAutomatedAssistant: true,
+  requiredAutomatedDisclosurePhrase: "automated assistant",
+  callsRecorded: false,
+  recordingLegalReviewConfirmed: false,
 };
 
 function matchingRow(overrides: Partial<BusinessRowForConsistency> = {}): BusinessRowForConsistency {
@@ -32,6 +36,10 @@ function matchingRow(overrides: Partial<BusinessRowForConsistency> = {}): Busine
     store_recordings: APPROVED.storeRecordings,
     store_summaries: APPROVED.storeSummaries,
     data_retention_days: APPROVED.dataRetentionDays,
+    identifies_as_automated_assistant: APPROVED.identifiesAsAutomatedAssistant,
+    required_automated_disclosure_phrase: APPROVED.requiredAutomatedDisclosurePhrase,
+    calls_recorded: APPROVED.callsRecorded,
+    recording_legal_review_confirmed: APPROVED.recordingLegalReviewConfirmed,
     ...overrides,
   };
 }
@@ -77,6 +85,24 @@ describe("compareBusinessRowToApprovedConfig", () => {
       APPROVED
     );
     expect(mismatches.length).toBe(2);
+  });
+
+  it("flags drift in disclosure and legal-review state (audit #4, third pass)", () => {
+    const mismatches = compareBusinessRowToApprovedConfig(
+      matchingRow({
+        identifies_as_automated_assistant: false,
+        required_automated_disclosure_phrase: "virtual helper",
+        calls_recorded: true,
+        recording_legal_review_confirmed: true,
+      }),
+      APPROVED
+    );
+    expect(mismatches.length).toBe(4);
+    const joined = mismatches.join("\n");
+    expect(joined).toContain("identifies_as_automated_assistant");
+    expect(joined).toContain("required_automated_disclosure_phrase");
+    expect(joined).toContain("calls_recorded");
+    expect(joined).toContain("recording_legal_review_confirmed");
   });
 
   it("flags a drifted or null retention period — purge runs off the DB column, legal review off the env value", () => {
