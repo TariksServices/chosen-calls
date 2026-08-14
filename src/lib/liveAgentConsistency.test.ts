@@ -164,7 +164,14 @@ describe("durable blind-streak + credential classification (sixth pass)", () => 
     data_retention_days: 90,
   };
 
-  function makeSupabase(persistedSince: string | null) {
+  function makeSupabase(options: {
+    persistedSince?: string | null;
+    // Supabase reports failures as { error } return values, never
+    // throws — these simulate exactly that shape (seventh pass).
+    readError?: boolean;
+    upsertError?: boolean;
+    deleteError?: boolean;
+  }) {
     const upserts: Record<string, unknown>[] = [];
     const deletes: string[] = [];
     const supabase = {
@@ -176,20 +183,24 @@ describe("durable blind-streak + credential classification (sixth pass)", () => 
         return {
           select: () => ({
             eq: () => ({
-              maybeSingle: async () => ({
-                data: persistedSince !== null ? { value: { since: persistedSince } } : null,
-                error: null,
-              }),
+              maybeSingle: async () =>
+                options.readError
+                  ? { data: null, error: { message: "connection reset" } }
+                  : {
+                      data:
+                        options.persistedSince != null ? { value: { since: options.persistedSince } } : null,
+                      error: null,
+                    },
             }),
           }),
           upsert: async (row: Record<string, unknown>) => {
             upserts.push(row);
-            return { error: null };
+            return options.upsertError ? { error: { message: "permission denied" } } : { error: null };
           },
           delete: () => ({
             eq: async (_col: string, key: string) => {
               deletes.push(key);
-              return { error: null };
+              return options.deleteError ? { error: { message: "timeout" } } : { error: null };
             },
           }),
         };
@@ -205,7 +216,7 @@ describe("durable blind-streak + credential classification (sixth pass)", () => 
 
   it("adopts a PERSISTED streak start after a restart — the grace clock survives process death", async () => {
     const persistedSince = new Date(Date.now() - LIVE_AGENT_ERROR_GRACE_MS - 60_000).toISOString();
-    const { supabase } = makeSupabase(persistedSince);
+    const { supabase } = makeSupabase({ persistedSince });
     const result = await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: failingFetch(502) });
     expect(result.status).toBe("error");
     if (result.status === "error") {
@@ -217,7 +228,7 @@ describe("durable blind-streak + credential classification (sixth pass)", () => 
   });
 
   it("starts and PERSISTS a new streak on first error; a verdict clears the durable copy", async () => {
-    const first = makeSupabase(null);
+    const first = makeSupabase({});
     const errored = await getCachedLiveAgentConsistency({
       supabase: first.supabase,
       apiKey: "k",
@@ -230,7 +241,7 @@ describe("durable blind-streak + credential classification (sixth pass)", () => 
     // A later check that reaches a real verdict (mismatch here — the
     // mock agent payload is empty) must clear the durable streak.
     resetLiveAgentConsistencyForTests();
-    const second = makeSupabase(null);
+    const second = makeSupabase({});
     const verdictFetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }) as unknown as Response);
     const verdict = await getCachedLiveAgentConsistency({
       supabase: second.supabase,
@@ -244,7 +255,7 @@ describe("durable blind-streak + credential classification (sixth pass)", () => 
   it("401/403 are operator-credential errors with NO grace window; 5xx stays transient", async () => {
     for (const status of [401, 403]) {
       resetLiveAgentConsistencyForTests();
-      const { supabase } = makeSupabase(null);
+      const { supabase } = makeSupabase({});
       const result = await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: failingFetch(status) });
       expect(result.status).toBe("error");
       if (result.status === "error") {
@@ -253,12 +264,45 @@ describe("durable blind-streak + credential classification (sixth pass)", () => 
       }
     }
     resetLiveAgentConsistencyForTests();
-    const { supabase } = makeSupabase(null);
+    const { supabase } = makeSupabase({});
     const transient = await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: failingFetch(503) });
     if (transient.status === "error") {
       expect(transient.notConfigured).toBe(false);
       expect(liveAgentStateBlocks(transient)).toBe(false); // fresh streak, within grace
     }
+  });
+
+  it("a FAILED streak read fails closed — no fresh 6-hour window is granted (seventh pass)", async () => {
+    const { supabase } = makeSupabase({ readError: true });
+    const result = await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: failingFetch(502) });
+    expect(result.status).toBe("error");
+    if (result.status === "error") {
+      expect(result.errorSinceMs).toBe(0); // treated as already expired
+      expect(liveAgentStateBlocks(result)).toBe(true);
+    }
+  });
+
+  it("a FAILED streak persist fails closed — a per-process-only bound is the original bug (seventh pass)", async () => {
+    const { supabase, upserts } = makeSupabase({ upsertError: true });
+    const result = await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: failingFetch(502) });
+    expect(upserts.length).toBe(1); // the persist was attempted...
+    expect(result.status).toBe("error");
+    if (result.status === "error") {
+      expect(result.errorSinceMs).toBe(0); // ...and its failure blocks
+      expect(liveAgentStateBlocks(result)).toBe(true);
+    }
+  });
+
+  it("a FAILED streak clear is tolerated — the verdict still lands; a stale row only ever blocks EARLIER", async () => {
+    const { supabase, deletes } = makeSupabase({ deleteError: true });
+    const verdictFetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }) as unknown as Response);
+    const result = await getCachedLiveAgentConsistency({
+      supabase,
+      apiKey: "k",
+      fetchImpl: verdictFetch as unknown as typeof fetch,
+    });
+    expect(deletes.length).toBe(1); // the clear was attempted and failed...
+    expect(result.status).toBe("mismatch"); // ...but the verdict is unaffected
   });
 });
 

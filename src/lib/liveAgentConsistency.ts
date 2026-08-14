@@ -282,47 +282,69 @@ export function resetLiveAgentConsistencyForTests(): void {
 }
 
 // Returns the durable start of the current blind streak, starting (and
-// persisting) it now if none exists. Persistence bookkeeping failures
-// degrade to the in-memory clock — the check must never crash because
-// its OWN bookkeeping table hiccupped; the degraded copy is still no
-// worse than the pre-persistence behavior.
+// persisting) it now if none exists. Supabase reports query failures as
+// `{ error }` return values, NOT thrown exceptions (seventh pass — the
+// previous try/catch here caught nothing), so every step checks the
+// error field explicitly, with a decided, documented behavior per
+// failure:
+//   - READ fails: we cannot know when the real streak began, and
+//     answering "now" would grant a fresh 6-hour blind window on every
+//     failed read — the exact fail-open path this mechanism exists to
+//     close. Return 0 (epoch): enforcement blocks immediately. If the
+//     database is down, the request/health gates are degrading anyway.
+//   - UPSERT fails: the streak is not durable, so the bound would be
+//     per-process again — the original bug. Same hard answer: return 0.
+//     Memory is deliberately NOT set on either failure path, so the next
+//     check retries persistence instead of trusting a clock that never
+//     landed.
 async function readOrStartErrorStreak(supabase: SupabaseClient<Database>): Promise<number> {
   if (errorStreakSinceMs !== null) return errorStreakSinceMs;
   const nowMs = Date.now();
-  try {
-    const { data } = await supabase
-      .from("operational_state")
-      .select("value")
-      .eq("key", STREAK_KEY)
-      .maybeSingle();
-    const persisted = (data?.value as Record<string, unknown> | undefined)?.since;
-    if (typeof persisted === "string") {
-      const parsed = Date.parse(persisted);
-      if (Number.isFinite(parsed)) {
-        errorStreakSinceMs = parsed;
-        return parsed;
-      }
+  const { data, error: readError } = await supabase
+    .from("operational_state")
+    .select("value")
+    .eq("key", STREAK_KEY)
+    .maybeSingle();
+  if (readError) {
+    console.warn(
+      `[liveAgentConsistency] blind-streak read failed (${readError.message}) — failing closed: enforcement treats the streak as already expired`
+    );
+    return 0;
+  }
+  const persisted = (data?.value as Record<string, unknown> | undefined)?.since;
+  if (typeof persisted === "string") {
+    const parsed = Date.parse(persisted);
+    if (Number.isFinite(parsed)) {
+      errorStreakSinceMs = parsed;
+      return parsed;
     }
-    await supabase.from("operational_state").upsert({
-      key: STREAK_KEY,
-      value: { since: new Date(nowMs).toISOString() },
-      updated_at: new Date(nowMs).toISOString(),
-    });
-  } catch {
-    // fall through to the in-memory clock
+  }
+  const { error: upsertError } = await supabase.from("operational_state").upsert({
+    key: STREAK_KEY,
+    value: { since: new Date(nowMs).toISOString() },
+    updated_at: new Date(nowMs).toISOString(),
+  });
+  if (upsertError) {
+    console.warn(
+      `[liveAgentConsistency] blind-streak persist failed (${upsertError.message}) — the bound would be per-process only; failing closed instead`
+    );
+    return 0;
   }
   errorStreakSinceMs = nowMs;
   return nowMs;
 }
 
+// DELETE failing is the one tolerated bookkeeping failure: a stale
+// streak row is adopted (not reset) by the next error streak, so at
+// worst enforcement blocks EARLIER than 6h after a new failure — the
+// safe direction. Logged so a persistently failing delete is visible.
 async function clearErrorStreak(supabase: SupabaseClient<Database>): Promise<void> {
   errorStreakSinceMs = null;
-  try {
-    await supabase.from("operational_state").delete().eq("key", STREAK_KEY);
-  } catch {
-    // A stale row is adopted (not reset) by the next error streak — at
-    // worst enforcement blocks EARLIER than 6h after a new failure,
-    // which is the safe direction.
+  const { error } = await supabase.from("operational_state").delete().eq("key", STREAK_KEY);
+  if (error) {
+    console.warn(
+      `[liveAgentConsistency] blind-streak clear failed (${error.message}) — stale row remains; the next error streak adopts it and blocks earlier (safe direction)`
+    );
   }
 }
 
