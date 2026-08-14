@@ -226,12 +226,16 @@ export function evaluateLiveAgent(inputs: LiveAgentEvaluationInputs): string[] {
 export type LiveAgentConsistencyResult =
   | { status: "ok" }
   | { status: "mismatch"; problems: string[] }
-  // The check itself could not run. notConfigured=true means an operator
-  // configuration absence (no API key) — fail closed immediately in
-  // gated environments. notConfigured=false means a transient/external
-  // failure (API unreachable, malformed response); errorSinceMs is when
-  // the CURRENT unbroken error streak began, so enforcement can bound
-  // how long the system is allowed to run blind (audit #2, fifth pass).
+  // The check itself could not run. notConfigured=true means an
+  // OPERATOR-CREDENTIAL failure — a missing API key, or ElevenLabs
+  // answering 401/403 (revoked/expired/wrong credentials don't
+  // self-heal, so they get no grace window; sixth pass) — fail closed
+  // immediately in gated environments. notConfigured=false means a
+  // genuinely transient failure (network error, timeout, 5xx, malformed
+  // response); errorSinceMs is when the CURRENT unbroken error streak
+  // began — persisted in operational_state (20260814100000) so restarts
+  // and free-tier spin-downs cannot reset the clock (sixth pass) — so
+  // enforcement can bound how long the system runs blind.
   | { status: "error"; message: string; notConfigured: boolean; errorSinceMs: number };
 
 // How long the system may run without a successful live-agent check
@@ -261,15 +265,65 @@ export function liveAgentStateBlocks(result: LiveAgentConsistencyResult, nowMs =
 const LIVE_AGENT_CACHE_TTL_MS = 10 * 60_000;
 let liveAgentCache: { at: number; result: LiveAgentConsistencyResult } | null = null;
 let cachedRepoPrompt: string | null | undefined;
-// Start of the current unbroken run of check errors (null = last check
-// ran to a real verdict). Survives across cache expiries so the grace
-// window measures the true blind duration, not one cache slot.
+// In-memory mirror of the persisted blind-streak start (null = last
+// check ran to a real verdict). The DURABLE copy lives in
+// operational_state under STREAK_KEY — process memory alone is not a
+// real bound when Render restarts on every deploy and free-tier
+// services spin down when idle (sixth pass); memory here only saves a
+// re-read within one process lifetime.
 let errorStreakSinceMs: number | null = null;
+
+const STREAK_KEY = "live_agent_check_error_streak";
 
 export function resetLiveAgentConsistencyForTests(): void {
   liveAgentCache = null;
   cachedRepoPrompt = undefined;
   errorStreakSinceMs = null;
+}
+
+// Returns the durable start of the current blind streak, starting (and
+// persisting) it now if none exists. Persistence bookkeeping failures
+// degrade to the in-memory clock — the check must never crash because
+// its OWN bookkeeping table hiccupped; the degraded copy is still no
+// worse than the pre-persistence behavior.
+async function readOrStartErrorStreak(supabase: SupabaseClient<Database>): Promise<number> {
+  if (errorStreakSinceMs !== null) return errorStreakSinceMs;
+  const nowMs = Date.now();
+  try {
+    const { data } = await supabase
+      .from("operational_state")
+      .select("value")
+      .eq("key", STREAK_KEY)
+      .maybeSingle();
+    const persisted = (data?.value as Record<string, unknown> | undefined)?.since;
+    if (typeof persisted === "string") {
+      const parsed = Date.parse(persisted);
+      if (Number.isFinite(parsed)) {
+        errorStreakSinceMs = parsed;
+        return parsed;
+      }
+    }
+    await supabase.from("operational_state").upsert({
+      key: STREAK_KEY,
+      value: { since: new Date(nowMs).toISOString() },
+      updated_at: new Date(nowMs).toISOString(),
+    });
+  } catch {
+    // fall through to the in-memory clock
+  }
+  errorStreakSinceMs = nowMs;
+  return nowMs;
+}
+
+async function clearErrorStreak(supabase: SupabaseClient<Database>): Promise<void> {
+  errorStreakSinceMs = null;
+  try {
+    await supabase.from("operational_state").delete().eq("key", STREAK_KEY);
+  } catch {
+    // A stale row is adopted (not reset) by the next error streak — at
+    // worst enforcement blocks EARLIER than 6h after a new failure,
+    // which is the safe direction.
+  }
 }
 
 function repoSpokenPrompt(): string | null {
@@ -305,10 +359,12 @@ async function checkLiveAgentConsistency(params: {
   fetchImpl?: typeof fetch;
 }): Promise<LiveAgentConsistencyResult> {
   const { supabase, apiKey, fetchImpl = fetch } = params;
-  const errorResult = (message: string, notConfigured: boolean): LiveAgentConsistencyResult => {
-    errorStreakSinceMs ??= Date.now();
-    return { status: "error", message, notConfigured, errorSinceMs: errorStreakSinceMs };
-  };
+  const errorResult = async (message: string, notConfigured: boolean): Promise<LiveAgentConsistencyResult> => ({
+    status: "error",
+    message,
+    notConfigured,
+    errorSinceMs: await readOrStartErrorStreak(supabase),
+  });
 
   if (apiKey === null || apiKey.trim() === "") {
     return errorResult("ELEVENLABS_API_KEY is not configured — live agent state unverifiable", true);
@@ -347,7 +403,15 @@ async function checkLiveAgentConsistency(params: {
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) {
-      return errorResult(`ElevenLabs agent fetch failed: HTTP ${response.status}`, false);
+      // 401/403 are OPERATOR-CREDENTIAL failures (revoked/expired/wrong
+      // key) — they don't self-heal, so no grace window (sixth pass).
+      // Everything else (5xx, 429, weird statuses) is treated as
+      // transient.
+      const credentialFailure = response.status === 401 || response.status === 403;
+      return errorResult(
+        `ElevenLabs agent fetch failed: HTTP ${response.status}${credentialFailure ? " — API key revoked/expired/underprivileged (operator credential error, no grace window)" : ""}`,
+        credentialFailure
+      );
     }
     agent = (await response.json()) as Record<string, unknown>;
   } catch (err) {
@@ -362,7 +426,8 @@ async function checkLiveAgentConsistency(params: {
     dataRetentionDays: business.data_retention_days ?? 90,
     repoSpokenPrompt: repoSpokenPrompt(),
   });
-  // The check RAN to a real verdict — the blind streak is over either way.
-  errorStreakSinceMs = null;
+  // The check RAN to a real verdict — the blind streak is over either
+  // way, in memory AND in the durable copy.
+  await clearErrorStreak(supabase);
   return problems.length === 0 ? { status: "ok" } : { status: "mismatch", problems };
 }

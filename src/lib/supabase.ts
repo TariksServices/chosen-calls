@@ -594,6 +594,15 @@ export type ReconciliationStateRow = {
   updated_at: string;
 };
 
+// Durable operational key/value state (20260814100000) — small facts
+// that must survive process restarts (e.g. the live-agent verification
+// blind-streak start).
+export type OperationalStateRow = {
+  key: string;
+  value: Record<string, unknown>;
+  updated_at: string;
+};
+
 export interface Database {
   public: {
     Tables: {
@@ -640,6 +649,12 @@ export interface Database {
         Row: PendingRecordingDeletionsRow;
         Insert: PendingRecordingDeletionsInsert;
         Update: PendingRecordingDeletionsUpdate;
+        Relationships: [];
+      };
+      operational_state: {
+        Row: OperationalStateRow;
+        Insert: { key: string; value: Record<string, unknown>; updated_at?: string };
+        Update: Partial<OperationalStateRow>;
         Relationships: [];
       };
       reconciliation_state: {
