@@ -28,6 +28,9 @@ function makeMockSupabase(options: {
   existingEventStatus?: string | null;
   watermarks?: { business_id: string; last_success_at: string }[];
   watermarkReadError?: boolean;
+  // record_webhook_event returns no row: another processor holds the
+  // claim (or it just got processed) — the ambiguous empty result.
+  recordEventEmpty?: boolean;
 }) {
   const rpcCalls: { fn: string; args: Record<string, unknown> }[] = [];
   const watermarkUpserts: Record<string, unknown>[] = [];
@@ -35,7 +38,7 @@ function makeMockSupabase(options: {
     rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
       rpcCalls.push({ fn, args });
       if (fn === "record_webhook_event") {
-        return { data: [{ webhook_event_id: "we-1" }], error: null };
+        return { data: options.recordEventEmpty ? [] : [{ webhook_event_id: "we-1" }], error: null };
       }
       if (fn === "record_post_call_result") {
         return { data: [{ call_id: "call-1", already_existed: false }], error: null };
@@ -336,6 +339,24 @@ describe("durable reconciliation watermark (audit #17)", () => {
     expect(watermarkUpserts.length).toBe(1);
     const skippedStartMs = 1700000000 * 1000; // approvedDetails.metadata.start_time_unix_secs
     expect(Date.parse(String(watermarkUpserts[0].last_success_at))).toBe(skippedStartMs - 1000);
+  });
+
+  it("does NOT advance the watermark past an event that is merely CLAIMED, not processed (seventh pass)", async () => {
+    // Pre-check sees a 'received' (claimed) event, record_webhook_event
+    // returns empty (the other worker owns it), and the status re-read
+    // still says 'received' — the claiming worker may crash, so this
+    // conversation must stay inside the recovery window.
+    const { supabase, watermarkUpserts } = makeMockSupabase({
+      existingEventStatus: "received",
+      recordEventEmpty: true,
+    });
+    const result = await reconcileMissedConversations({
+      supabase, apiKey: "k", claimant: "c", log: noopLog, fetchImpl: makeFetch(approvedDetails),
+    });
+    expect(result.claimedElsewhere).toBe(1);
+    expect(result.alreadyProcessed).toBe(0);
+    expect(result.recovered).toBe(0);
+    expect(watermarkUpserts.length).toBe(0);
   });
 
   it("does NOT advance the watermark when a skipped conversation's start time is unknown", async () => {

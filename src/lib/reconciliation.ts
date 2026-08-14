@@ -90,6 +90,13 @@ export type ReconcileResult = {
   skippedUnapproved: number;
   recovered: number;
   failed: number;
+  // Another processor (a live webhook delivery, or another reconciliation
+  // run) holds an active claim on the event — NOT proof it will finish.
+  // Counted separately from alreadyProcessed (seventh pass): only a
+  // confirmed 'processed' status may let the watermark advance past a
+  // conversation; a claim whose owner crashes would otherwise be
+  // permanently skipped.
+  claimedElsewhere: number;
 };
 
 // Same strict extraction the webhook route applies to data.version_id /
@@ -185,6 +192,7 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
     skippedUnapproved: 0,
     recovered: 0,
     failed: 0,
+    claimedElsewhere: 0,
   };
 
   const { data: businesses, error: businessesError } = await supabase
@@ -242,6 +250,7 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
         ? Math.min(fixedLookbackStartUnix, watermark - WATERMARK_MARGIN_SECONDS)
         : fixedLookbackStartUnix;
     const failedBeforeBusiness = result.failed;
+    const claimedBeforeBusiness = result.claimedElsewhere;
     // Skipped-unapproved conversations must stay INSIDE the recovery
     // window until an operator resolves them: they're skipped fail-closed
     // today, but approving the version later (the normal prompt-publish →
@@ -417,7 +426,33 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
         continue;
       }
       if (!recorded || recorded.length === 0) {
-        result.alreadyProcessed += 1;
+        // Empty means processed OR actively claimed — same ambiguity the
+        // webhook route resolves (audit #6, second batch); reconciliation
+        // must too (seventh pass): counting a mere claim as "processed"
+        // would advance the watermark past a conversation whose claiming
+        // worker may have crashed, permanently dropping it. Only a
+        // confirmed 'processed' status counts; anything else (claimed,
+        // or the status read failing) holds the watermark this pass.
+        const { data: statusRow, error: statusError } = await supabase
+          .from("webhook_events")
+          .select("processing_status")
+          .eq("business_id", business.business_id)
+          .eq("elevenlabs_conversation_id", conversation.conversation_id)
+          .eq("event_type", "post_call_transcription")
+          .maybeSingle();
+        if (!statusError && statusRow?.processing_status === "processed") {
+          result.alreadyProcessed += 1;
+        } else {
+          result.claimedElsewhere += 1;
+          log.info(
+            {
+              businessId: business.business_id,
+              conversationId: conversation.conversation_id,
+              statusReadFailed: Boolean(statusError),
+            },
+            "reconciliation: event has an active claim (or unreadable status) — not counted processed; watermark held this pass"
+          );
+        }
         continue;
       }
 
@@ -498,7 +533,16 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
     //     deliberate: the skippedUnapproved warning stays loud every run
     //     until an operator either approves that version or accepts the
     //     re-listing cost; silently advancing past it was audit #4's bug.
-    if (listing.complete && result.failed === failedBeforeBusiness && watermarkWritesAllowed && !skippedStartUnknown) {
+    if (
+      listing.complete &&
+      result.failed === failedBeforeBusiness &&
+      // A merely-claimed event is not done — its worker may crash and the
+      // event then needs THIS backstop; the watermark must not advance
+      // past it (seventh pass).
+      result.claimedElsewhere === claimedBeforeBusiness &&
+      watermarkWritesAllowed &&
+      !skippedStartUnknown
+    ) {
       const watermarkTargetUnix =
         oldestSkippedStartUnix === null ? passStartUnix : Math.min(passStartUnix, oldestSkippedStartUnix - 1);
       const { error: stateWriteError } = await supabase.from("reconciliation_state").upsert({
