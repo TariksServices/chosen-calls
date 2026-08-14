@@ -1349,6 +1349,25 @@ than silently assumed to be handled:
   way. No code fix — the payload simply doesn't carry the metadata needed
   to do better than this.
 
+- **A recipient correction can race an in-flight send by milliseconds —
+  irreducible, accepted (audit #1, 2026-08-14 ninth pass).** The
+  notification sender freezes the destination in the same atomic UPDATE
+  that re-verifies claim ownership (`renew_notification_claim`,
+  20260814110000) — the last possible database moment before the
+  external call. A correction committed in the remaining interval
+  between that statement and the provider accepting the request still
+  delivers to the former recipient; the fenced sent-transition then
+  detects the lost claim and the corrected row re-sends to the right
+  recipient, but the first message cannot be recalled. This is the
+  irreducible minimum for an external side effect that cannot join a
+  database transaction: closing it would require provider-side
+  cancellation or enforced idempotency, and (verified against current
+  docs at implementation time) neither Twilio Messages nor SendGrid
+  mail/send offers either. Bounded blast radius: the "wrong" recipient
+  is the business's OWN previously-approved notification recipient as
+  of milliseconds earlier — queue-time and trigger-level recipient
+  validation mean an arbitrary third party can never appear here.
+
 - **`call_initiation_failure` events are authenticated but not
   version-gated — deliberate, because the field doesn't exist.** The
   webhook route's approval gate (version_id/environment must match the
