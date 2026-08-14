@@ -1,9 +1,13 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "./supabase";
 import {
   evaluateLiveAgent,
   extractSpokenPrompt,
   significantLines,
   liveAgentStateBlocks,
+  getCachedLiveAgentConsistency,
+  resetLiveAgentConsistencyForTests,
   LIVE_AGENT_ERROR_GRACE_MS,
 } from "./liveAgentConsistency";
 
@@ -147,6 +151,114 @@ describe("liveAgentStateBlocks (audit #1/#2, fifth pass)", () => {
       errorSinceMs: now - LIVE_AGENT_ERROR_GRACE_MS - 1,
     };
     expect(liveAgentStateBlocks(stale, now)).toBe(true);
+  });
+});
+
+describe("durable blind-streak + credential classification (sixth pass)", () => {
+  const BUSINESS_ROW = {
+    business_id: "b-1",
+    agent_id: "agent-1",
+    approved_agent_version_id: "agtvrsn_approved",
+    required_automated_disclosure_phrase: "automated assistant",
+    calls_recorded: false,
+    data_retention_days: 90,
+  };
+
+  function makeSupabase(persistedSince: string | null) {
+    const upserts: Record<string, unknown>[] = [];
+    const deletes: string[] = [];
+    const supabase = {
+      from: vi.fn((table: string) => {
+        if (table === "businesses") {
+          return { select: () => ({ not: async () => ({ data: [BUSINESS_ROW], error: null }) }) };
+        }
+        // operational_state
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: persistedSince !== null ? { value: { since: persistedSince } } : null,
+                error: null,
+              }),
+            }),
+          }),
+          upsert: async (row: Record<string, unknown>) => {
+            upserts.push(row);
+            return { error: null };
+          },
+          delete: () => ({
+            eq: async (_col: string, key: string) => {
+              deletes.push(key);
+              return { error: null };
+            },
+          }),
+        };
+      }),
+    } as unknown as SupabaseClient<Database>;
+    return { supabase, upserts, deletes };
+  }
+
+  const failingFetch = (status: number) =>
+    vi.fn(async () => ({ ok: false, status }) as unknown as Response) as unknown as typeof fetch;
+
+  beforeEach(() => resetLiveAgentConsistencyForTests());
+
+  it("adopts a PERSISTED streak start after a restart — the grace clock survives process death", async () => {
+    const persistedSince = new Date(Date.now() - LIVE_AGENT_ERROR_GRACE_MS - 60_000).toISOString();
+    const { supabase } = makeSupabase(persistedSince);
+    const result = await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: failingFetch(502) });
+    expect(result.status).toBe("error");
+    if (result.status === "error") {
+      expect(result.errorSinceMs).toBe(Date.parse(persistedSince));
+      // Fresh process, but the persisted streak is already past the
+      // window — blocks immediately instead of restarting the clock.
+      expect(liveAgentStateBlocks(result)).toBe(true);
+    }
+  });
+
+  it("starts and PERSISTS a new streak on first error; a verdict clears the durable copy", async () => {
+    const first = makeSupabase(null);
+    const errored = await getCachedLiveAgentConsistency({
+      supabase: first.supabase,
+      apiKey: "k",
+      fetchImpl: failingFetch(502),
+    });
+    expect(errored.status).toBe("error");
+    expect(first.upserts.length).toBe(1);
+    expect((first.upserts[0] as { key: string }).key).toBe("live_agent_check_error_streak");
+
+    // A later check that reaches a real verdict (mismatch here — the
+    // mock agent payload is empty) must clear the durable streak.
+    resetLiveAgentConsistencyForTests();
+    const second = makeSupabase(null);
+    const verdictFetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }) as unknown as Response);
+    const verdict = await getCachedLiveAgentConsistency({
+      supabase: second.supabase,
+      apiKey: "k",
+      fetchImpl: verdictFetch as unknown as typeof fetch,
+    });
+    expect(verdict.status).toBe("mismatch");
+    expect(second.deletes).toContain("live_agent_check_error_streak");
+  });
+
+  it("401/403 are operator-credential errors with NO grace window; 5xx stays transient", async () => {
+    for (const status of [401, 403]) {
+      resetLiveAgentConsistencyForTests();
+      const { supabase } = makeSupabase(null);
+      const result = await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: failingFetch(status) });
+      expect(result.status).toBe("error");
+      if (result.status === "error") {
+        expect(result.notConfigured, `HTTP ${status}`).toBe(true);
+        expect(liveAgentStateBlocks(result)).toBe(true); // immediate, streak age irrelevant
+      }
+    }
+    resetLiveAgentConsistencyForTests();
+    const { supabase } = makeSupabase(null);
+    const transient = await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: failingFetch(503) });
+    if (transient.status === "error") {
+      expect(transient.notConfigured).toBe(false);
+      expect(liveAgentStateBlocks(transient)).toBe(false); // fresh streak, within grace
+    }
   });
 });
 
