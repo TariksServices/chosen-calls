@@ -394,13 +394,18 @@ export async function drainPendingNotifications(params: DrainPendingNotification
     // the batch was claimed — a recipient correction landing between
     // claim and renewal therefore reaches the corrected destination (or
     // fails the renewal outright, since the correction trigger clears
-    // claims). The residual race shrinks to the interval between this
-    // statement and the provider call — milliseconds, the irreducible
-    // minimum for an external side effect that can't join a database
-    // transaction; a correction in THAT window is caught by the fenced
-    // markSent reporting a lost claim, and the corrected row re-sends
-    // to the right recipient (the recipient-scoped idempotency key
-    // deliberately does not dedupe across recipients).
+    // claims). The residual race is the interval between this statement
+    // and the provider call — milliseconds, the irreducible minimum for
+    // an external side effect that can't join a database transaction.
+    // Stated honestly (ninth pass): a correction landing in THAT window
+    // is only DETECTED afterward (fenced markSent reports the lost
+    // claim; the corrected row re-sends to the right recipient) — the
+    // message to the former recipient has already left and cannot be
+    // recalled; neither Twilio nor SendGrid offers cancellation or
+    // enforced dedupe that could close this. Accepted with rationale in
+    // PILOT_CONFIG.md ("Known limitations"): the former recipient was
+    // the business's own approved recipient until that instant, never
+    // an arbitrary third party.
     // Renewal in DATABASE time (renew_notification_claim sets
     // claimed_at = now() server-side) — never the worker host's clock,
     // which claim expiry doesn't consult and whose skew could make a
