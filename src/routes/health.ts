@@ -164,20 +164,20 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
       }
 
       // Live ElevenLabs agent vs. approved state (audit #1/#2, fourth
-      // pass): version binding, prompt content, disclosure greeting, and
-      // the platform's OWN recording/retention settings — checked through
-      // a 10-minute cache. A PROVEN mismatch degrades under the gate; a
-      // check that could not run ("error": API down, key missing) is
-      // reported but never degrades — a third-party outage must not flap
-      // this service into a restart loop, and the webhook approval gate
-      // still rejects unapproved versions per-payload regardless.
+      // pass; enforcement semantics revised fifth pass): version binding,
+      // prompt content, disclosure greeting, and the platform's OWN
+      // recording/retention settings — checked through a 10-minute cache.
+      // Degradation follows liveAgentStateBlocks(): proven mismatch or
+      // missing key degrades immediately under the gate; a transient
+      // check failure degrades only after the bounded grace window — see
+      // src/lib/liveAgentConsistency.ts's header for the reasoning.
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { readinessGateRequired } = require("../config/config");
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { supabase } = require("../lib/supabase");
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { getCachedLiveAgentConsistency } = require("../lib/liveAgentConsistency");
+        const { getCachedLiveAgentConsistency, liveAgentStateBlocks } = require("../lib/liveAgentConsistency");
         const liveAgent = await getCachedLiveAgentConsistency({
           supabase,
           apiKey: process.env.ELEVENLABS_API_KEY ?? null,
@@ -186,7 +186,7 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
         if (liveAgent.status !== "ok" && detailedErrorsAllowed) {
           body.live_agent_detail = liveAgent.status === "mismatch" ? liveAgent.problems : liveAgent.message;
         }
-        if (liveAgent.status === "mismatch" && readinessGateRequired) {
+        if (readinessGateRequired && liveAgentStateBlocks(liveAgent)) {
           body.status = "error";
           finalStatusCode = 503;
         }

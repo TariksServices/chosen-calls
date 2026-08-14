@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { evaluateLiveAgent, extractSpokenPrompt, significantLines } from "./liveAgentConsistency";
+import {
+  evaluateLiveAgent,
+  extractSpokenPrompt,
+  significantLines,
+  liveAgentStateBlocks,
+  LIVE_AGENT_ERROR_GRACE_MS,
+} from "./liveAgentConsistency";
 
 const APPROVED_VERSION = "agtvrsn_approved";
 const PROMPT = "## 1. Identity\nYou are the assistant.\n## 2. Rules\nBe honest.";
@@ -81,14 +87,66 @@ describe("evaluateLiveAgent", () => {
     expect(joined).toContain("retention_days is -1 (keep forever)");
   });
 
-  it("flags retention exceeding the approved policy, and missing privacy settings entirely", () => {
+  it("requires retention to EQUAL the approved policy exactly — longer AND shorter both fail (audit #3, fifth pass)", () => {
     const tooLong = evaluateLiveAgent({
       ...baseInputs,
       agent: liveAgent({ privacy: { record_voice: false, retention_days: 365 } }),
     });
-    expect(tooLong.join("\n")).toContain("exceeds the approved retention policy");
+    expect(tooLong.join("\n")).toContain("retains data beyond approval");
+    // Shorter deletes data before the approved window — breaking delayed
+    // reconciliation/audit — and previously passed silently.
+    const tooShort = evaluateLiveAgent({
+      ...baseInputs,
+      agent: liveAgent({ privacy: { record_voice: false, retention_days: 30 } }),
+    });
+    expect(tooShort.join("\n")).toContain("deletes data before the approved window");
     const missing = evaluateLiveAgent({ ...baseInputs, agent: liveAgent({ privacy: null }) });
     expect(missing.join("\n")).toContain("recording state unverifiable");
+  });
+
+  it("rejects non-integer/negative/NaN retention values that dodged the old 'exceeds' comparison", () => {
+    for (const bad of [5.5, -7, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const problems = evaluateLiveAgent({
+        ...baseInputs,
+        agent: liveAgent({ privacy: { record_voice: false, retention_days: bad } }),
+      });
+      expect(problems.join("\n"), String(bad)).toContain("not a non-negative integer");
+    }
+  });
+
+  it("flags a NEGATED disclosure in the live first_message (audit #4, fifth pass)", () => {
+    const problems = evaluateLiveAgent({
+      ...baseInputs,
+      agent: liveAgent({ first_message: "Don't worry, this is not an automated assistant." }),
+    });
+    expect(problems.join("\n")).toContain("NEGATED form");
+  });
+});
+
+describe("liveAgentStateBlocks (audit #1/#2, fifth pass)", () => {
+  const now = 1_700_000_000_000;
+
+  it("blocks on a proven mismatch, allows on ok", () => {
+    expect(liveAgentStateBlocks({ status: "mismatch", problems: ["x"] }, now)).toBe(true);
+    expect(liveAgentStateBlocks({ status: "ok" }, now)).toBe(false);
+  });
+
+  it("blocks immediately when the check is unconfigured (missing API key = operator error, not an outage)", () => {
+    expect(
+      liveAgentStateBlocks({ status: "error", message: "no key", notConfigured: true, errorSinceMs: now }, now)
+    ).toBe(true);
+  });
+
+  it("allows a fresh transient error but blocks once the blind streak exceeds the grace window", () => {
+    const fresh = { status: "error" as const, message: "HTTP 502", notConfigured: false, errorSinceMs: now - 60_000 };
+    expect(liveAgentStateBlocks(fresh, now)).toBe(false);
+    const stale = {
+      status: "error" as const,
+      message: "HTTP 502",
+      notConfigured: false,
+      errorSinceMs: now - LIVE_AGENT_ERROR_GRACE_MS - 1,
+    };
+    expect(liveAgentStateBlocks(stale, now)).toBe(true);
   });
 });
 

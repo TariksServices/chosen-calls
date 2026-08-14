@@ -21,19 +21,24 @@
  * retention state — shared by the operator script AND a cached runtime
  * check that /health reports (and degrades on, in gated environments).
  *
- * Failure-mode split, deliberate: a PROVEN mismatch degrades /health in
- * staging/production (same posture as the config-drift gate); a check
- * that could not RUN (ElevenLabs API unreachable, key missing) is
- * reported as "error" but does NOT degrade — a third-party outage must
- * not flap this service's health into a restart loop, and the webhook
- * approval gate still rejects unapproved versions per-payload
- * regardless.
+ * Failure-mode split (revised for audit #2, fifth pass): a PROVEN
+ * mismatch always blocks in gated environments — /health degrades AND
+ * the request gate refuses processing. A check that could not RUN is
+ * split by cause: a missing API key is operator configuration, blocked
+ * immediately; a transient failure (API unreachable, malformed
+ * response) gets a bounded grace window (LIVE_AGENT_ERROR_GRACE_MS) so
+ * an ordinary third-party blip never flaps the service, but a
+ * persistent inability to verify recording/disclosure state cannot be
+ * ridden indefinitely — after the window, "can't verify" stops counting
+ * as healthy. The webhook approval gate still rejects unapproved
+ * versions per-payload regardless of any of this.
  */
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./supabase";
+import { containsDisclosurePhrase, containsNegatedDisclosurePhrase } from "./disclosure";
 
 const SPOKEN_START = "<!-- spoken-prompt:start -->";
 const SPOKEN_END = "<!-- spoken-prompt:end -->";
@@ -150,9 +155,16 @@ export function evaluateLiveAgent(inputs: LiveAgentEvaluationInputs): string[] {
   if (typeof phrase === "string" && phrase.trim() !== "") {
     if (liveFirstMessage === null) {
       problems.push("live agent response carried no first_message string");
-    } else if (!liveFirstMessage.toLowerCase().includes(phrase.toLowerCase())) {
+    } else if (!containsDisclosurePhrase(liveFirstMessage, phrase)) {
       problems.push(
         `live first_message does not contain the required disclosure phrase ("${phrase}", case-insensitive)`
+      );
+    } else if (containsNegatedDisclosurePhrase(liveFirstMessage, phrase)) {
+      // Audit #4 (fifth pass): "this is not an automated assistant"
+      // satisfied the substring check while telling the caller the
+      // opposite — a negated occurrence is never a valid disclosure.
+      problems.push(
+        `live first_message contains the disclosure phrase ("${phrase}") in a NEGATED form — it denies automation instead of disclosing it`
       );
     }
   }
@@ -182,15 +194,28 @@ export function evaluateLiveAgent(inputs: LiveAgentEvaluationInputs): string[] {
       );
     }
     const retentionDays = privacy.retention_days;
-    if (typeof retentionDays !== "number") {
-      problems.push("platform_settings.privacy.retention_days is not a number — retention state unverifiable");
-    } else if (retentionDays === -1) {
+    // Exact-equality + integer validation (audit #3, fifth pass): longer
+    // retains data beyond approval; SHORTER deletes it before the
+    // approved window, silently breaking delayed reconciliation and
+    // audit/retrieval. NaN/fractional/negative values previously dodged
+    // the old "exceeds" comparison entirely.
+    if (typeof retentionDays !== "number" || !Number.isInteger(retentionDays) || retentionDays < 0) {
+      if (retentionDays === -1) {
+        problems.push(
+          `ElevenLabs retention_days is -1 (keep forever) but the approved retention policy is ${inputs.dataRetentionDays} days (fix in the agent's Advanced tab → Data Retention)`
+        );
+      } else {
+        problems.push(
+          `platform_settings.privacy.retention_days is ${String(retentionDays)} — not a non-negative integer; retention state unverifiable`
+        );
+      }
+    } else if (retentionDays !== inputs.dataRetentionDays) {
       problems.push(
-        `ElevenLabs retention_days is -1 (keep forever) but the approved retention policy is ${inputs.dataRetentionDays} days (fix in the agent's Advanced tab → Data Retention)`
-      );
-    } else if (retentionDays > inputs.dataRetentionDays) {
-      problems.push(
-        `ElevenLabs retention_days (${retentionDays}) exceeds the approved retention policy (${inputs.dataRetentionDays} days)`
+        `ElevenLabs retention_days (${retentionDays}) does not equal the approved retention policy (${inputs.dataRetentionDays} days) — ${
+          retentionDays > inputs.dataRetentionDays
+            ? "the platform retains data beyond approval"
+            : "the platform deletes data before the approved window, breaking delayed reconciliation and audit"
+        }`
       );
     }
   }
@@ -201,9 +226,33 @@ export function evaluateLiveAgent(inputs: LiveAgentEvaluationInputs): string[] {
 export type LiveAgentConsistencyResult =
   | { status: "ok" }
   | { status: "mismatch"; problems: string[] }
-  // The check itself could not run (API unreachable, key missing, no
-  // business row). Reported, never treated as proof of divergence.
-  | { status: "error"; message: string };
+  // The check itself could not run. notConfigured=true means an operator
+  // configuration absence (no API key) — fail closed immediately in
+  // gated environments. notConfigured=false means a transient/external
+  // failure (API unreachable, malformed response); errorSinceMs is when
+  // the CURRENT unbroken error streak began, so enforcement can bound
+  // how long the system is allowed to run blind (audit #2, fifth pass).
+  | { status: "error"; message: string; notConfigured: boolean; errorSinceMs: number };
+
+// How long the system may run without a successful live-agent check
+// before a gated environment stops treating "can't verify" as healthy.
+// Long enough that an ordinary ElevenLabs API blip or deploy window
+// never degrades anything; short enough that a broken key/permission or
+// day-long outage cannot leave recording/disclosure state unverified
+// indefinitely — the exact fail-open-forever gap audit #2 named.
+export const LIVE_AGENT_ERROR_GRACE_MS = 6 * 3600_000;
+
+// Pure enforcement rule shared by /health and the request gate: a PROVEN
+// mismatch always blocks; an unconfigured check blocks (operator error,
+// not an outage); a transient error blocks only after the grace window.
+export function liveAgentStateBlocks(result: LiveAgentConsistencyResult, nowMs = Date.now()): boolean {
+  if (result.status === "mismatch") return true;
+  if (result.status === "error") {
+    if (result.notConfigured) return true;
+    return nowMs - result.errorSinceMs > LIVE_AGENT_ERROR_GRACE_MS;
+  }
+  return false;
+}
 
 // 10 minutes: long enough that the external API call is negligible load,
 // short enough that a platform-side change (someone flipping recording
@@ -212,10 +261,15 @@ export type LiveAgentConsistencyResult =
 const LIVE_AGENT_CACHE_TTL_MS = 10 * 60_000;
 let liveAgentCache: { at: number; result: LiveAgentConsistencyResult } | null = null;
 let cachedRepoPrompt: string | null | undefined;
+// Start of the current unbroken run of check errors (null = last check
+// ran to a real verdict). Survives across cache expiries so the grace
+// window measures the true blind duration, not one cache slot.
+let errorStreakSinceMs: number | null = null;
 
 export function resetLiveAgentConsistencyForTests(): void {
   liveAgentCache = null;
   cachedRepoPrompt = undefined;
+  errorStreakSinceMs = null;
 }
 
 function repoSpokenPrompt(): string | null {
@@ -251,8 +305,13 @@ async function checkLiveAgentConsistency(params: {
   fetchImpl?: typeof fetch;
 }): Promise<LiveAgentConsistencyResult> {
   const { supabase, apiKey, fetchImpl = fetch } = params;
+  const errorResult = (message: string, notConfigured: boolean): LiveAgentConsistencyResult => {
+    errorStreakSinceMs ??= Date.now();
+    return { status: "error", message, notConfigured, errorSinceMs: errorStreakSinceMs };
+  };
+
   if (apiKey === null || apiKey.trim() === "") {
-    return { status: "error", message: "ELEVENLABS_API_KEY is not configured — live agent state unverifiable" };
+    return errorResult("ELEVENLABS_API_KEY is not configured — live agent state unverifiable", true);
   }
 
   const { data: businesses, error } = await supabase
@@ -262,13 +321,13 @@ async function checkLiveAgentConsistency(params: {
     )
     .not("agent_id", "is", null);
   if (error) {
-    return { status: "error", message: `businesses lookup failed: ${error.message}` };
+    return errorResult(`businesses lookup failed: ${error.message}`, false);
   }
   if (!businesses || businesses.length !== 1) {
-    return {
-      status: "error",
-      message: `expected exactly one business with an agent_id, found ${businesses?.length ?? 0} — per-business verification must replace this check before a second business is added`,
-    };
+    return errorResult(
+      `expected exactly one business with an agent_id, found ${businesses?.length ?? 0} — per-business verification must replace this check before a second business is added`,
+      false
+    );
   }
   const business = businesses[0] as unknown as {
     agent_id: string | null;
@@ -278,7 +337,7 @@ async function checkLiveAgentConsistency(params: {
     data_retention_days: number | null;
   };
   if (business.agent_id === null) {
-    return { status: "error", message: "business has no agent_id" };
+    return errorResult("business has no agent_id", false);
   }
 
   let agent: Record<string, unknown>;
@@ -288,14 +347,11 @@ async function checkLiveAgentConsistency(params: {
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) {
-      return { status: "error", message: `ElevenLabs agent fetch failed: HTTP ${response.status}` };
+      return errorResult(`ElevenLabs agent fetch failed: HTTP ${response.status}`, false);
     }
     agent = (await response.json()) as Record<string, unknown>;
   } catch (err) {
-    return {
-      status: "error",
-      message: `ElevenLabs agent fetch threw: ${err instanceof Error ? err.message : String(err)}`,
-    };
+    return errorResult(`ElevenLabs agent fetch threw: ${err instanceof Error ? err.message : String(err)}`, false);
   }
 
   const problems = evaluateLiveAgent({
@@ -306,5 +362,7 @@ async function checkLiveAgentConsistency(params: {
     dataRetentionDays: business.data_retention_days ?? 90,
     repoSpokenPrompt: repoSpokenPrompt(),
   });
+  // The check RAN to a real verdict — the blind streak is over either way.
+  errorStreakSinceMs = null;
   return problems.length === 0 ? { status: "ok" } : { status: "mismatch", problems };
 }
