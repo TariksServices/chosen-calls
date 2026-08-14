@@ -311,13 +311,26 @@ async function readOrStartErrorStreak(supabase: SupabaseClient<Database>): Promi
     );
     return 0;
   }
-  const persisted = (data?.value as Record<string, unknown> | undefined)?.since;
-  if (typeof persisted === "string") {
-    const parsed = Date.parse(persisted);
-    if (Number.isFinite(parsed)) {
+  if (data != null) {
+    // A row EXISTS: its timestamp must be a parseable PAST time (small
+    // forward tolerance for cross-host clock skew). A future-dated value
+    // would make now - errorSinceMs negative — an unbounded fail-open
+    // window; a malformed value means the safety state is corrupt.
+    // Either way the honest reading is "this streak's clock cannot be
+    // trusted" — treated as already expired, never overwritten with a
+    // fresh 6-hour window (eighth pass).
+    const persisted = (data.value as Record<string, unknown> | undefined)?.since;
+    const parsed = typeof persisted === "string" ? Date.parse(persisted) : Number.NaN;
+    if (Number.isFinite(parsed) && parsed <= nowMs + 60_000) {
       errorStreakSinceMs = parsed;
       return parsed;
     }
+    console.warn(
+      `[liveAgentConsistency] persisted blind-streak value is corrupt or future-dated (${JSON.stringify(
+        persisted
+      )}) — failing closed: enforcement treats the streak as already expired`
+    );
+    return 0;
   }
   const { error: upsertError } = await supabase.from("operational_state").upsert({
     key: STREAK_KEY,

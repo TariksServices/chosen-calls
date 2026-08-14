@@ -38,7 +38,7 @@ function makeRow(overrides: Partial<NotificationsRow> = {}): NotificationsRow {
 // subsequent transition lost).
 function makeMockSupabase(
   claimRows: NotificationsRow[],
-  options: { lostClaimAfterUpdates?: number; renewalFails?: boolean } = {}
+  options: { lostClaimAfterUpdates?: number; renewalFails?: boolean; renewedRecipient?: string } = {}
 ) {
   const updates: { values: Record<string, unknown>; filters: Record<string, unknown> }[] = [];
   const rpcCalls: { fn: string; args: Record<string, unknown> }[] = [];
@@ -50,7 +50,16 @@ function makeMockSupabase(
         const types = args.p_types as string[];
         return { data: claimRows.filter((r) => types.includes(r.type)), error: null };
       }
-      if (fn === "renew_notification_claim") return { data: options.renewalFails ? false : true, error: null };
+      if (fn === "renew_notification_claim") {
+        // Real shape (20260814110000): empty set = claim lost; otherwise
+        // the row's recipient AS OF the renewal instant.
+        if (options.renewalFails) return { data: [], error: null };
+        const rowForId = claimRows.find((r) => r.notification_id === args.p_notification_id);
+        return {
+          data: [{ recipient: options.renewedRecipient ?? rowForId?.recipient ?? "unknown" }],
+          error: null,
+        };
+      }
       if (fn === "release_notification_for_retry") return { data: true, error: null };
       return { data: null, error: { message: `unexpected rpc ${fn}` } };
     }),
@@ -362,6 +371,28 @@ describe("drainPendingNotifications", () => {
     expect(result.skippedLostClaim).toBe(1);
     expect(result.sent).toBe(0);
     expect(updates).toHaveLength(0); // renewal is an RPC — no fenced update ever ran
+  });
+
+  it("the provider is invoked with the recipient RETURNED BY the renewal, never the claimed-batch copy (eighth pass)", async () => {
+    // A recipient correction lands between the batch claim and the
+    // pre-send renewal: the renewal's atomic UPDATE returns the
+    // corrected destination, and both the send and its idempotency key
+    // must be built from that value — the stale copy captured at claim
+    // time must never reach the provider.
+    const row = makeRow(); // claimed with the OLD recipient (+15555550100)
+    const corrected = "+19998887777";
+    const { supabase } = makeMockSupabase([row], { renewedRecipient: corrected });
+    const sms = okSms();
+    const result = await drainPendingNotifications({
+      supabase,
+      providers: { sms, email: null },
+      claimant: CLAIMANT,
+      log: noopLog,
+    });
+    expect(result.sent).toBe(1);
+    expect(sms.calls).toHaveLength(1);
+    expect(sms.calls[0].to).toBe(corrected);
+    expect(sms.calls[0].idempotencyKey).toBe(`${row.notification_id}:${corrected}`);
   });
 
   it("claims only channels with a configured provider — an unprovidered channel cannot starve deliverable rows", async () => {

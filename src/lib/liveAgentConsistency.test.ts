@@ -272,6 +272,31 @@ describe("durable blind-streak + credential classification (sixth pass)", () => 
     }
   });
 
+  it("a FUTURE-DATED persisted streak fails closed — never an unbounded negative-age window (eighth pass)", async () => {
+    const future = new Date(Date.now() + 24 * 3600_000).toISOString();
+    const { supabase } = makeSupabase({ persistedSince: future });
+    const result = await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: failingFetch(502) });
+    expect(result.status).toBe("error");
+    if (result.status === "error") {
+      expect(result.errorSinceMs).toBe(0); // treated as already expired
+      expect(liveAgentStateBlocks(result)).toBe(true);
+    }
+  });
+
+  it("a CORRUPT persisted streak value fails closed — never overwritten with a fresh window (eighth pass)", async () => {
+    for (const corrupt of ["garbage-not-a-date", ""]) {
+      resetLiveAgentConsistencyForTests();
+      const { supabase, upserts } = makeSupabase({ persistedSince: corrupt });
+      const result = await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: failingFetch(502) });
+      expect(result.status).toBe("error");
+      if (result.status === "error") {
+        expect(result.errorSinceMs, corrupt).toBe(0);
+        expect(liveAgentStateBlocks(result)).toBe(true);
+      }
+      expect(upserts, corrupt).toHaveLength(0); // corrupt state is NOT papered over
+    }
+  });
+
   it("a FAILED streak read fails closed — no fresh 6-hour window is granted (seventh pass)", async () => {
     const { supabase } = makeSupabase({ readError: true });
     const result = await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: failingFetch(502) });
