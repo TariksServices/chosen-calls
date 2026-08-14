@@ -688,7 +688,11 @@ export interface Database {
       };
       renew_notification_claim: {
         Args: RenewNotificationClaimArgs;
-        Returns: boolean;
+        // Empty set = claim lost. The returned recipient is the row's
+        // destination AS OF the renewal instant — the sender must use it
+        // for the provider call, never its earlier claimed-batch copy
+        // (20260814110000).
+        Returns: { recipient: string }[];
       };
       release_notification_for_retry: {
         Args: ReleaseNotificationForRetryArgs;

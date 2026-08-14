@@ -347,9 +347,14 @@ describe("tenant isolation — notification delivery", () => {
     ];
 
     const supabase = {
-      rpc: vi.fn(async (fn: string) => {
+      rpc: vi.fn(async (fn: string, args?: Record<string, unknown>) => {
         if (fn === "claim_pending_notifications") return { data: rows, error: null };
-        if (fn === "renew_notification_claim") return { data: true, error: null };
+        if (fn === "renew_notification_claim") {
+          // Real shape (20260814110000): the renewal returns the row's
+          // recipient as of the renewal instant.
+          const rowForId = rows.find((r) => r.notification_id === args?.p_notification_id);
+          return { data: rowForId ? [{ recipient: rowForId.recipient }] : [], error: null };
+        }
         return { data: null, error: { message: `unexpected rpc ${fn}` } };
       }),
       from: vi.fn(() => {

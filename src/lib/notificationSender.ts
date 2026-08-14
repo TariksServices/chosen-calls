@@ -363,61 +363,9 @@ export async function drainPendingNotifications(params: DrainPendingNotification
       continue;
     }
 
-    const idempotencyKey = providerIdempotencyKey(row);
-    let provider: { name: string; invoke: (signal: AbortSignal) => Promise<ProviderSendResult> } | null = null;
-    if (row.type === "sms" && providers.sms !== null) {
-      const sms = providers.sms;
-      provider = {
-        name: sms.name,
-        invoke: (signal) => sms.send({ to: row.recipient, body: row.message_body as string, idempotencyKey, signal }),
-      };
-    } else if (row.type === "email" && providers.email !== null) {
-      const email = providers.email;
-      provider = {
-        name: email.name,
-        invoke: (signal) =>
-          email.send({
-            to: row.recipient,
-            subject: row.message_subject ?? "New call notification",
-            body: row.message_body as string,
-            idempotencyKey,
-            signal,
-          }),
-      };
-    }
-
-    if (provider !== null) {
-      // Pre-send claim renewal — the prevention half of the claim story
-      // (the fenced sent/failed transitions are only detection, after
-      // the provider was already invoked). One fenced UPDATE that both
-      // re-verifies this run still owns the row RIGHT NOW and pushes the
-      // lease forward: a row reclaimed by another worker mid-batch, or
-      // invalidated/retargeted by a concurrent settings change (the
-      // recipient-correction trigger clears claims), fails this check
-      // and the provider is never invoked with the stale copy. The
-      // residual race shrinks to the interval between this statement and
-      // the provider call — milliseconds, the irreducible minimum for an
-      // external side effect that can't join a database transaction.
-      // Renewal in DATABASE time (renew_notification_claim sets
-      // claimed_at = now() server-side) — never the worker host's clock,
-      // which claim expiry doesn't consult and whose skew could make a
-      // fresh renewal look expired (double-send) or far-future
-      // (unrecoverable after a crash).
-      const { data: renewed, error: renewError } = await supabase.rpc("renew_notification_claim", {
-        p_notification_id: row.notification_id,
-        p_claimant: claimant,
-      });
-      if (renewError || renewed !== true) {
-        result.skippedLostClaim += 1;
-        log.warn(
-          { notificationId: row.notification_id, err: renewError?.message ?? null, lostClaim: !renewError },
-          "claim no longer this run's at pre-send renewal — provider not invoked; the current claimant owns the row"
-        );
-        continue;
-      }
-    }
-
-    if (provider === null) {
+    const smsProvider = row.type === "sms" ? providers.sms : null;
+    const emailProvider = row.type === "email" ? providers.email : null;
+    if (smsProvider === null && emailProvider === null) {
       // This channel has no provider — not this row's failure. Release
       // untouched so a future run with the provider configured sends it.
       const outcome = await releaseUntouched(supabase, row, claimant);
@@ -435,6 +383,67 @@ export async function drainPendingNotifications(params: DrainPendingNotification
       }
       continue;
     }
+
+    // Pre-send claim renewal — the prevention half of the claim story
+    // (the fenced sent/failed transitions are only detection, after
+    // the provider was already invoked). One fenced UPDATE that both
+    // re-verifies this run still owns the row RIGHT NOW, pushes the
+    // lease forward, AND returns the row's recipient as of that same
+    // atomic instant (audit #2, eighth pass): the destination handed to
+    // the provider is the RENEWED value, never the copy captured when
+    // the batch was claimed — a recipient correction landing between
+    // claim and renewal therefore reaches the corrected destination (or
+    // fails the renewal outright, since the correction trigger clears
+    // claims). The residual race shrinks to the interval between this
+    // statement and the provider call — milliseconds, the irreducible
+    // minimum for an external side effect that can't join a database
+    // transaction; a correction in THAT window is caught by the fenced
+    // markSent reporting a lost claim, and the corrected row re-sends
+    // to the right recipient (the recipient-scoped idempotency key
+    // deliberately does not dedupe across recipients).
+    // Renewal in DATABASE time (renew_notification_claim sets
+    // claimed_at = now() server-side) — never the worker host's clock,
+    // which claim expiry doesn't consult and whose skew could make a
+    // fresh renewal look expired (double-send) or far-future
+    // (unrecoverable after a crash).
+    const { data: renewedRows, error: renewError } = await supabase.rpc("renew_notification_claim", {
+      p_notification_id: row.notification_id,
+      p_claimant: claimant,
+    });
+    const frozenRecipient =
+      !renewError && Array.isArray(renewedRows) && renewedRows.length > 0 && typeof renewedRows[0]?.recipient === "string"
+        ? renewedRows[0].recipient
+        : null;
+    if (frozenRecipient === null) {
+      result.skippedLostClaim += 1;
+      log.warn(
+        { notificationId: row.notification_id, err: renewError?.message ?? null, lostClaim: !renewError },
+        "claim no longer this run's at pre-send renewal — provider not invoked; the current claimant owns the row"
+      );
+      continue;
+    }
+
+    // Built AFTER the renewal, from the frozen recipient — including the
+    // idempotency key, which is recipient-scoped by design.
+    const idempotencyKey = providerIdempotencyKey({ notification_id: row.notification_id, recipient: frozenRecipient });
+    const provider: { name: string; invoke: (signal: AbortSignal) => Promise<ProviderSendResult> } =
+      smsProvider !== null
+        ? {
+            name: smsProvider.name,
+            invoke: (signal) =>
+              smsProvider.send({ to: frozenRecipient, body: row.message_body as string, idempotencyKey, signal }),
+          }
+        : {
+            name: (emailProvider as NonNullable<typeof emailProvider>).name,
+            invoke: (signal) =>
+              (emailProvider as NonNullable<typeof emailProvider>).send({
+                to: frozenRecipient,
+                subject: row.message_subject ?? "New call notification",
+                body: row.message_body as string,
+                idempotencyKey,
+                signal,
+              }),
+          };
 
     let sendResult: ProviderSendResult;
     const abortController = new AbortController();
