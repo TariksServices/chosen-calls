@@ -67,6 +67,16 @@ export type DrainPendingNotificationsParams = {
   log: MinimalLogger;
   batchSize?: number;
   providerCallTimeoutMs?: number;
+  // The env-approved destinations per channel (audit #1, eleventh pass):
+  // when provided, every row's RENEWED recipient is compared against the
+  // approved value for its channel immediately before provider.invoke()
+  // — the check/use window shrinks from "worker startup" to the
+  // milliseconds before the external call. A row whose renewed recipient
+  // is not the approved destination is released untouched (never sent);
+  // the startup-level drift gate in the worker remains as the coarse
+  // outer layer. Optional so tests and future per-business callers can
+  // omit it; the production worker always passes it.
+  approvedRecipients?: { sms: string | null; email: string | null };
 };
 
 // Bounds a provider call AND actually cancels it: on timeout the
@@ -292,8 +302,15 @@ export async function drainPendingNotifications(params: DrainPendingNotification
   // mid-run the way a 50-row batch under slow provider calls could. The
   // per-row pre-send renewal below is the hard guarantee; this sizing
   // keeps it from ever being load-bearing in the common case.
-  const { supabase, providers, claimant, log, batchSize = 10, providerCallTimeoutMs = PROVIDER_CALL_TIMEOUT_MS } =
-    params;
+  const {
+    supabase,
+    providers,
+    claimant,
+    log,
+    batchSize = 10,
+    providerCallTimeoutMs = PROVIDER_CALL_TIMEOUT_MS,
+    approvedRecipients,
+  } = params;
   const result: DrainResult = { claimed: 0, sent: 0, failed: 0, leftPending: 0, skippedLostClaim: 0 };
 
   if (providers.sms === null && providers.email === null) {
@@ -426,6 +443,31 @@ export async function drainPendingNotifications(params: DrainPendingNotification
         "claim no longer this run's at pre-send renewal — provider not invoked; the current claimant owns the row"
       );
       continue;
+    }
+
+    // The approved-destination comparison happens HERE, against the
+    // RENEWED recipient, milliseconds before the external call (audit
+    // #1, eleventh pass) — not only at worker startup. A renewed
+    // recipient that is not the env-approved destination for this
+    // channel means the businesses row drifted mid-run: the row is
+    // released untouched (a later run under fixed/approved state sends
+    // it), and the log names the channel, never the values.
+    if (approvedRecipients !== undefined) {
+      const approvedForChannel = row.type === "sms" ? approvedRecipients.sms : approvedRecipients.email;
+      if (approvedForChannel === null || frozenRecipient !== approvedForChannel) {
+        const outcome = await releaseUntouched(supabase, row, claimant);
+        if (!outcome.ok)
+          log.error(
+            { notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim },
+            "failed to release drifted-recipient notification"
+          );
+        else result.leftPending += 1;
+        log.error(
+          { notificationId: row.notification_id, type: row.type },
+          "renewed recipient is not the env-approved destination for this channel — businesses row drifted mid-run; provider NOT invoked, row released for a later run under approved state"
+        );
+        continue;
+      }
     }
 
     // Built AFTER the renewal, from the frozen recipient — including the

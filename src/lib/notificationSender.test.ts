@@ -373,6 +373,32 @@ describe("drainPendingNotifications", () => {
     expect(updates).toHaveLength(0); // renewal is an RPC — no fenced update ever ran
   });
 
+  it("a renewed recipient that is not the approved destination is never sent — released for a later approved run (eleventh pass)", async () => {
+    // The businesses row drifted mid-run: the renewal returns a
+    // recipient that does not match the env-approved destination. The
+    // provider must not be invoked; the row is released untouched.
+    const row = makeRow();
+    const { supabase, updates } = makeMockSupabase([row], { renewedRecipient: "+19998887777" });
+    const sms = okSms();
+    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const result = await drainPendingNotifications({
+      supabase,
+      providers: { sms, email: null },
+      claimant: CLAIMANT,
+      log,
+      approvedRecipients: { sms: row.recipient, email: null }, // approved = the original
+    });
+    expect(sms.send).not.toHaveBeenCalled();
+    expect(result.sent).toBe(0);
+    expect(result.leftPending).toBe(1);
+    // The release ran (an update), and the log names the channel only.
+    expect(updates.length).toBeGreaterThan(0);
+    expect(log.error).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "sms" }),
+      expect.stringContaining("not the env-approved destination")
+    );
+  });
+
   it("the provider is invoked with the recipient RETURNED BY the renewal, never the claimed-batch copy (eighth pass)", async () => {
     // A recipient correction lands between the batch claim and the
     // pre-send renewal: the renewal's atomic UPDATE returns the

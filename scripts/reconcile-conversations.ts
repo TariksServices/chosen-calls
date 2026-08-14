@@ -69,6 +69,12 @@ async function main(): Promise<void> {
     apiKey,
     claimant: randomUUID(),
     log,
+    // Use-time drift enforcement (audit #1, eleventh pass): each
+    // business row's storage flags/channels/recipients are re-compared
+    // against this approved snapshot immediately before that business's
+    // conversations are processed — the startup check above is the
+    // coarse layer, this is the fine one.
+    approvedConfig: approvedBusinessConfigFromConfig(config),
   });
   log.info({ ...result }, "reconciliation pass complete");
 }
