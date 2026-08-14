@@ -1348,6 +1348,23 @@ than silently assumed to be handled:
   the full original event remains in `webhook_events.raw_payload` either
   way. No code fix — the payload simply doesn't carry the metadata needed
   to do better than this.
+
+- **`call_initiation_failure` events are authenticated but not
+  version-gated — deliberate, because the field doesn't exist.** The
+  webhook route's approval gate (version_id/environment must match the
+  armed approved values) applies to `post_call_transcription` only:
+  ElevenLabs' documented failure-event shape carries neither field, and a
+  call that failed to START may have failed before any agent version was
+  ever engaged — that's precisely why the metadata is absent. These
+  events are accepted on HMAC signature + recognized agent_id alone
+  (audit #5, 2026-08-13 fifth pass — reported as a bypass, kept as a
+  documented design decision). Blast radius is bounded by what the path
+  can do: it writes an `error` placeholder calls row with NO caller PII
+  and queues an operational "your line failed" alert to the business's
+  own verified recipient — it cannot create leads, store caller data, or
+  notify anyone else. Forging one requires the webhook signing secret.
+  If ElevenLabs ever adds deployment metadata to this event, the gate
+  should be extended to cover it.
 - **First-delivery-wins for call/lead analysis — a deliberate current
   behavior AND an explicitly deferred product decision, not a bug.**
   `record_post_call_result` writes `calls` with `ON CONFLICT DO NOTHING`

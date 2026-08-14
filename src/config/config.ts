@@ -36,6 +36,7 @@ import {
 // this file. No import cycle: notificationProviders imports nothing but
 // ./fixedAllowlists.
 import { resolveConfiguredProviders } from "../lib/notificationProviders";
+import { containsNegatedDisclosurePhrase } from "../lib/disclosure";
 
 // The deployed voice agent cannot read config.ts or environment variables
 // during a call. Its version-controlled prompt is therefore itself a
@@ -1080,6 +1081,17 @@ const REQUIRED_AUTOMATED_DISCLOSURE_PHRASE = getValidatedNonEmptyString(
 const callGreetingContainsDisclosurePhrase = callGreeting
   .toLowerCase()
   .includes(REQUIRED_AUTOMATED_DISCLOSURE_PHRASE.toLowerCase());
+// A NEGATED occurrence ("this is not an automated assistant") is always
+// invalid, regardless of the boolean (audit #4, fifth pass): it either
+// denies a required disclosure or claims humanity, which this product's
+// hard rules forbid outright. Keyword guard only — greeting MEANING
+// remains human-reviewed via the readiness fingerprint; see
+// src/lib/disclosure.ts.
+if (containsNegatedDisclosurePhrase(callGreeting, REQUIRED_AUTOMATED_DISCLOSURE_PHRASE)) {
+  throw new Error(
+    `Invalid configuration: CALL_GREETING contains the disclosure phrase ("${REQUIRED_AUTOMATED_DISCLOSURE_PHRASE}") in a NEGATED form — a greeting that denies being automated is never valid: it either withholds a required disclosure or claims to be human, which this product forbids.`
+  );
+}
 if (identifiesAsAutomatedAssistant && !callGreetingContainsDisclosurePhrase) {
   throw new Error(
     `Invalid configuration: IDENTIFIES_AS_AUTOMATED is "true", but CALL_GREETING does not contain the required disclosure phrase ("${REQUIRED_AUTOMATED_DISCLOSURE_PHRASE}", case-insensitive). Update CALL_GREETING to include this phrase, set REQUIRED_AUTOMATED_DISCLOSURE_PHRASE to match the actual wording used, or set IDENTIFIES_AS_AUTOMATED="false" if the greeting genuinely doesn't disclose this.`

@@ -353,6 +353,32 @@ async function main(): Promise<void> {
             });
             return reply;
           }
+
+          // Audit #1 (fifth pass): a PROVEN live-agent mismatch (wrong
+          // version armed, drifted prompt, recording/retention violating
+          // the approved policy) must stop processing too, not just
+          // degrade /health and wait for the platform to remove the
+          // instance. Same cached check /health uses; blocking follows
+          // liveAgentStateBlocks() — mismatch or missing key immediately,
+          // transient check failures only past the bounded grace window
+          // (see src/lib/liveAgentConsistency.ts's header).
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { getCachedLiveAgentConsistency, liveAgentStateBlocks } = require("./lib/liveAgentConsistency");
+          const liveAgent = await getCachedLiveAgentConsistency({
+            supabase,
+            apiKey: process.env.ELEVENLABS_API_KEY ?? null,
+          });
+          if (liveAgentStateBlocks(liveAgent)) {
+            request.log.error(
+              { liveAgent: liveAgent.status },
+              "request refused: live ElevenLabs agent state does not match the approved policy (or has been unverifiable beyond the grace window)"
+            );
+            await reply.code(503).send({
+              status: "error",
+              live_agent: liveAgent.status === "mismatch" ? "mismatch" : "error",
+            });
+            return reply;
+          }
         }
       } catch (err) {
         // Only reachable through a partial module-load state the guards
