@@ -220,6 +220,57 @@ describe("reconcileMissedConversations", () => {
     expect((fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(0);
   });
 
+  it("a business whose row drifted from the approved snapshot is skipped at use time — watermark untouched (eleventh pass)", async () => {
+    const { supabase, rpcCalls, watermarkUpserts } = makeMockSupabase({});
+    const approvedConfig = {
+      greeting: "g",
+      notificationRecipientPhone: BUSINESS.notification_recipient_phone,
+      notificationRecipientEmail: BUSINESS.notification_recipient_email,
+      notificationChannels: BUSINESS.notification_channels,
+      // Approved says transcripts OFF; the business row says ON — drift.
+      storeTranscripts: false,
+      storeRecordings: BUSINESS.store_recordings,
+      storeSummaries: BUSINESS.store_summaries,
+      dataRetentionDays: 90,
+      identifiesAsAutomatedAssistant: true,
+      requiredAutomatedDisclosurePhrase: "automated assistant",
+      callsRecorded: false,
+      recordingLegalReviewConfirmed: false,
+    };
+    const fetchImpl = makeFetch(approvedDetails);
+    const result = await reconcileMissedConversations({
+      supabase, apiKey: "k", claimant: "c", log: noopLog, fetchImpl, approvedConfig,
+    });
+    expect(result.businessesChecked).toBe(1);
+    expect(result.recovered).toBe(0);
+    expect(rpcCalls).toHaveLength(0);
+    expect(watermarkUpserts).toHaveLength(0);
+    // Nothing was even listed from ElevenLabs for the drifted business.
+    expect((fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(0);
+  });
+
+  it("a matching approved snapshot changes nothing — the pass proceeds normally", async () => {
+    const { supabase } = makeMockSupabase({});
+    const approvedConfig = {
+      greeting: "g",
+      notificationRecipientPhone: BUSINESS.notification_recipient_phone,
+      notificationRecipientEmail: BUSINESS.notification_recipient_email,
+      notificationChannels: BUSINESS.notification_channels,
+      storeTranscripts: BUSINESS.store_transcripts,
+      storeRecordings: BUSINESS.store_recordings,
+      storeSummaries: BUSINESS.store_summaries,
+      dataRetentionDays: 90,
+      identifiesAsAutomatedAssistant: true,
+      requiredAutomatedDisclosurePhrase: "automated assistant",
+      callsRecorded: false,
+      recordingLegalReviewConfirmed: false,
+    };
+    const result = await reconcileMissedConversations({
+      supabase, apiKey: "k", claimant: "c", log: noopLog, fetchImpl: makeFetch(approvedDetails), approvedConfig,
+    });
+    expect(result.recovered).toBe(1);
+  });
+
   it("a thrown fetch error costs one business's pass, not the whole run", async () => {
     const businessB = { ...BUSINESS, business_id: "aaaaaaaa-0000-0000-0000-00000000000b", agent_id: "agent-2" };
     const { supabase } = makeMockSupabase({ businesses: [BUSINESS, businessB] });

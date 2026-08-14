@@ -80,6 +80,14 @@ async function main(): Promise<void> {
     providers,
     claimant: randomUUID(),
     log,
+    // Use-time destination enforcement (audit #1, eleventh pass): the
+    // sender re-compares every row's RENEWED recipient against these
+    // approved values immediately before the provider call — the startup
+    // check above is the coarse layer, this is the fine one.
+    approvedRecipients: {
+      sms: config.notifications.recipientPhone,
+      email: config.notifications.recipientEmail,
+    },
   });
   log.info({ ...result }, "notification drain pass complete");
 }

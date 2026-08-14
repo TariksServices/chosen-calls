@@ -31,6 +31,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./supabase";
+import { redactLast2 } from "../config/fixedAllowlists";
 
 export type ApprovedBusinessConfig = {
   greeting: string;
@@ -126,15 +127,26 @@ export function compareBusinessRowToApprovedConfig(
       `${name}: database has ${JSON.stringify(dbValue)}, approved configuration has ${JSON.stringify(approvedValue)}`
     );
   };
+  // Contact values never appear in diagnostics (audit #6, eleventh
+  // pass): these strings reach startup logs, worker logs, and — with
+  // detailed errors enabled — the /health body, and printing a full
+  // phone number or email there defeats the redaction policy applied
+  // everywhere else. Last-2 redaction still tells the operator WHICH
+  // side carries which value.
+  const contactField = (name: string, dbValue: string | null, approvedValue: string) => {
+    mismatches.push(
+      `${name}: database value ends in "${dbValue === null ? "(null)" : redactLast2(dbValue)}", approved configuration value ends in "${redactLast2(approvedValue)}"`
+    );
+  };
 
   if ((row.greeting ?? "") !== approved.greeting) {
     field("greeting", row.greeting, approved.greeting);
   }
   if ((row.notification_recipient_phone ?? "") !== approved.notificationRecipientPhone) {
-    field("notification_recipient_phone", row.notification_recipient_phone, approved.notificationRecipientPhone);
+    contactField("notification_recipient_phone", row.notification_recipient_phone, approved.notificationRecipientPhone);
   }
   if ((row.notification_recipient_email ?? "") !== approved.notificationRecipientEmail) {
-    field("notification_recipient_email", row.notification_recipient_email, approved.notificationRecipientEmail);
+    contactField("notification_recipient_email", row.notification_recipient_email, approved.notificationRecipientEmail);
   }
   const dbChannels = [...(row.notification_channels ?? [])].sort().join(",");
   const approvedChannels = [...approved.notificationChannels].sort().join(",");

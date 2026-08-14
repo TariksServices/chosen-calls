@@ -87,6 +87,26 @@ describe("compareBusinessRowToApprovedConfig", () => {
     expect(mismatches.length).toBe(2);
   });
 
+  it("never prints full contact values in mismatch diagnostics — last-2 redaction only (audit #6, eleventh pass)", () => {
+    const mismatches = compareBusinessRowToApprovedConfig(
+      matchingRow({
+        notification_recipient_phone: "+15555550100",
+        notification_recipient_email: "drifted@example.com",
+      }),
+      APPROVED
+    );
+    const joined = mismatches.join("\n");
+    // Field names identify WHAT drifted...
+    expect(joined).toContain("notification_recipient_phone");
+    expect(joined).toContain("notification_recipient_email");
+    // ...but neither side's full contact value ever appears.
+    expect(joined).not.toContain("+15555550100");
+    expect(joined).not.toContain("drifted@example.com");
+    expect(joined).not.toContain(APPROVED.notificationRecipientPhone);
+    expect(joined).not.toContain(APPROVED.notificationRecipientEmail);
+    expect(joined).toContain('ends in "**00"'); // drifted phone, redacted
+  });
+
   it("flags drift in disclosure and legal-review state (audit #4, third pass)", () => {
     const mismatches = compareBusinessRowToApprovedConfig(
       matchingRow({

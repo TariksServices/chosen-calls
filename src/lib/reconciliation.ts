@@ -54,6 +54,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./supabase";
 import type { ResolvedBusinessForPostCall } from "./postCallProcessing";
 import { processPostCallTranscription } from "./postCallProcessing";
+import type { ApprovedBusinessConfig } from "./configDbConsistency";
 
 const ELEVENLABS_API_BASE = "https://api.elevenlabs.io";
 
@@ -81,6 +82,15 @@ export type ReconcileParams = {
   lookbackHours?: number;
   // Injectable for tests; defaults to global fetch.
   fetchImpl?: typeof fetch;
+  // The env-approved configuration snapshot (audit #1, eleventh pass):
+  // when provided, each business row's storage flags, channels, and
+  // recipients — the fields this worker actually CONSUMES — are compared
+  // against it immediately before that business's conversations are
+  // processed, not only at worker startup. A drifted business is skipped
+  // for the pass (watermark untouched) with a field-names-only log.
+  // Optional so tests and the future per-business configuration can omit
+  // it; the production worker always passes it.
+  approvedConfig?: ApprovedBusinessConfig;
 };
 
 export type ReconcileResult = {
@@ -184,7 +194,7 @@ export type BusinessForReconciliation = ResolvedBusinessForPostCall & {
 };
 
 export async function reconcileMissedConversations(params: ReconcileParams): Promise<ReconcileResult> {
-  const { supabase, apiKey, claimant, log, lookbackHours = 24, fetchImpl = fetch } = params;
+  const { supabase, apiKey, claimant, log, lookbackHours = 24, fetchImpl = fetch, approvedConfig } = params;
   const result: ReconcileResult = {
     businessesChecked: 0,
     conversationsListed: 0,
@@ -270,6 +280,34 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
         "reconciliation: business has no approved agent version/environment — skipping (nothing is approved until an operator sets one)"
       );
       continue;
+    }
+
+    // Use-time drift comparison (audit #1, eleventh pass): the fields
+    // this pass is about to consume must match the approved snapshot NOW,
+    // not just when the worker booted. Field names only in the log —
+    // contact values never print (same redaction policy as
+    // configDbConsistency).
+    if (approvedConfig !== undefined) {
+      const drifted: string[] = [];
+      if ((business.store_transcripts ?? null) !== approvedConfig.storeTranscripts) drifted.push("store_transcripts");
+      if ((business.store_recordings ?? null) !== approvedConfig.storeRecordings) drifted.push("store_recordings");
+      if ((business.store_summaries ?? null) !== approvedConfig.storeSummaries) drifted.push("store_summaries");
+      const dbChannels = [...(business.notification_channels ?? [])].sort().join(",");
+      const approvedChannels = [...approvedConfig.notificationChannels].sort().join(",");
+      if (dbChannels !== approvedChannels) drifted.push("notification_channels");
+      if ((business.notification_recipient_phone ?? "") !== approvedConfig.notificationRecipientPhone) {
+        drifted.push("notification_recipient_phone");
+      }
+      if ((business.notification_recipient_email ?? "") !== approvedConfig.notificationRecipientEmail) {
+        drifted.push("notification_recipient_email");
+      }
+      if (drifted.length > 0) {
+        log.error(
+          { businessId: business.business_id, driftedFields: drifted },
+          "reconciliation: business row drifted from the approved configuration — skipping this business for the pass (watermark untouched)"
+        );
+        continue;
+      }
     }
 
     // A thrown fetch/JSON error (timeout, DNS, truncated body) must cost
