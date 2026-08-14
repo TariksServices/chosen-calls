@@ -33,11 +33,12 @@ import "dotenv/config";
 // (Deliberately NOT applied to scripts/drain-recording-deletions.ts:
 // privacy deletion must keep functioning even when prompt/FAQ approval
 // is stale.)
-import "../src/config/config";
+import { config, readinessGateRequired } from "../src/config/config";
 import { randomUUID } from "node:crypto";
 import { supabase } from "../src/lib/supabase";
 import { resolveConfiguredProviders } from "../src/lib/notificationProviders";
 import { drainPendingNotifications } from "../src/lib/notificationSender";
+import { checkConfigDbConsistency, approvedBusinessConfigFromConfig } from "../src/lib/configDbConsistency";
 
 const log = {
   info: (obj: Record<string, unknown>, msg: string) => console.log(msg, JSON.stringify(obj)),
@@ -46,6 +47,33 @@ const log = {
 };
 
 async function main(): Promise<void> {
+  // The env↔DB drift gate the web service applies per-request (audit #1,
+  // tenth pass): the env fingerprint import above proves the ENVIRONMENT
+  // was approved, but this worker sends caller PII to whatever recipient
+  // the DATABASE rows carry — and the recipient-correction trigger
+  // retargets queued rows to the businesses row's recipient. A drifted
+  // row must therefore refuse the drain exactly like the web tier
+  // refuses requests, not just degrade a health page this worker never
+  // reads. Same posture split: refuse in staging/production, warn in
+  // development. An unverifiable state (check errored) also refuses —
+  // sending PII under an uncheckable approval state is the same hazard.
+  const consistency = await checkConfigDbConsistency(supabase, approvedBusinessConfigFromConfig(config));
+  if (consistency.status !== "ok") {
+    const detail = consistency.status === "mismatch" ? consistency.mismatches.join("; ") : consistency.message;
+    if (readinessGateRequired) {
+      log.error(
+        { detail },
+        "approved configuration does not match the live businesses row — refusing this drain pass (same drift gate as the web service); cron retries next tick"
+      );
+      process.exitCode = 1;
+      return;
+    }
+    log.warn(
+      { detail },
+      "approved configuration differs from the live businesses row (allowed in development, would refuse in staging/production)"
+    );
+  }
+
   const providers = resolveConfiguredProviders();
   const result = await drainPendingNotifications({
     supabase,

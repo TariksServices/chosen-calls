@@ -18,10 +18,11 @@ import "dotenv/config";
 // config.ts) — stated explicitly here so a future refactor of that
 // import chain cannot silently drop the gate from a worker that ingests
 // caller PII and queues outbound notification rows.
-import "../src/config/config";
+import { config, readinessGateRequired } from "../src/config/config";
 import { randomUUID } from "node:crypto";
 import { supabase } from "../src/lib/supabase";
 import { reconcileMissedConversations } from "../src/lib/reconciliation";
+import { checkConfigDbConsistency, approvedBusinessConfigFromConfig } from "../src/lib/configDbConsistency";
 
 const log = {
   info: (obj: Record<string, unknown>, msg: string) => console.log(msg, JSON.stringify(obj)),
@@ -38,6 +39,29 @@ async function main(): Promise<void> {
     );
     process.exitCode = 1;
     return;
+  }
+
+  // Same env↔DB drift gate as the web service and the notification
+  // sender (audit #1, tenth pass): this worker ingests caller PII and
+  // queues notification rows against the DATABASE's storage flags and
+  // recipients — a drifted businesses row must refuse the pass, not run
+  // under configuration nobody approved. Refuse in staging/production,
+  // warn in development; an unverifiable state also refuses.
+  const consistency = await checkConfigDbConsistency(supabase, approvedBusinessConfigFromConfig(config));
+  if (consistency.status !== "ok") {
+    const detail = consistency.status === "mismatch" ? consistency.mismatches.join("; ") : consistency.message;
+    if (readinessGateRequired) {
+      log.error(
+        { detail },
+        "approved configuration does not match the live businesses row — refusing this reconciliation pass (same drift gate as the web service); cron retries next tick"
+      );
+      process.exitCode = 1;
+      return;
+    }
+    log.warn(
+      { detail },
+      "approved configuration differs from the live businesses row (allowed in development, would refuse in staging/production)"
+    );
   }
 
   const result = await reconcileMissedConversations({
