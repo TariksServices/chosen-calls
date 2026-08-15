@@ -496,6 +496,42 @@ describe("processPostCallTranscription", () => {
     expect(caller).not.toBeNull();
     expect(caller.phone).toBe("+15551234567");
     expect(caller.name).toBe("Tyrone");
+    // The downgrade must never be silent (twelfth pass): a
+    // failed-validation category flags the call for human review — the
+    // buyer detail/qualification/urgency it discarded are only
+    // recoverable if someone is told to look.
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("flagged");
+    const lead = args.p_lead as Record<string, unknown> | null;
+    if (lead !== null) {
+      expect(lead.lead_type).toBe("other");
+    }
+    const notifications = args.p_notifications as { message_body: string }[];
+    expect(notifications.length).toBeGreaterThan(0);
+    expect(notifications[0].message_body).toContain("Flagged for review");
+  });
+
+  it("an invalid callback_reason also flags the call for review (twelfth pass)", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-11", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-11",
+      rawBody: makePayload({
+        caller_category: "buyer",
+        buyer_name: "Ada",
+        buyer_phone_number: "(555) 123-9999",
+        callback_reason: "Qualified_Buyer", // malformed casing — fails the strict allowlist
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("flagged");
+    const notifications = args.p_notifications as { message_body: string }[];
+    expect(notifications.length).toBeGreaterThan(0);
+    expect(notifications[0].message_body).toContain("Flagged for review");
   });
 
   it("also recovers buyer/seller contact fields when caller_category VALIDLY resolves to unclear (not just a malformed extraction)", async () => {
