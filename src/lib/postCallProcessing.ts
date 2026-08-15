@@ -49,6 +49,8 @@ import {
   reconcileBuyerSellerField,
   shouldNotifyForCall,
   transcriptShowsCallerNeverSpoke,
+  isCallerCategory,
+  isCallbackReason,
   type CallerCategory,
 } from "./postCallExtraction";
 import {
@@ -318,14 +320,47 @@ export async function processPostCallTranscription(
   const misclassified = detectPossibleMisclassification(category, dataCollectionResults, transcriptSummary);
 
   const callOutcome = resolveCallOutcome(category, usablePhoneNumber !== null || usableEmail !== null);
-  // review_status covers two distinct safety nets that both land on the
-  // same column: the spam/wrong_number misclassification check
-  // (ARCHITECTURE.md's "Requirements carried into implementation" item 3)
-  // and an unresolved buyer/seller field conflict during unclear-category
-  // recovery just above — neither is a general urgency flag; see
+  // A failed-validation extraction is itself a review trigger (twelfth
+  // pass): when caller_category or callback_reason failed the strict
+  // allowlist (e.g. the model output "Buyer" instead of "buyer"), the
+  // fallback silently DOWNGRADED the call — buyer/seller detail,
+  // qualification, and urgency all discarded into an unreviewed
+  // "unclear" record with no signal anything went wrong. The downgrade
+  // itself stays (fail-closed extraction is correct); what changes is
+  // that a human now gets told: the call is flagged and the notification
+  // routes through the flagged path instead of vanishing as a plain
+  // unclear lead.
+  // Two exclusions keep the flag meaningful, not noisy:
+  //   - MISSING fields (a dropped call, a terse spam hangup where the
+  //     model emitted nothing) are the ordinary partial-answer fallback,
+  //     not a validation failure.
+  //   - a KNOWN label downgraded by policy reconciliation (e.g.
+  //     qualified_buyer while the qualification rule is not yet
+  //     Bo-approved, or a bo-claim without transcript evidence) is the
+  //     approval/evidence gate WORKING — flagging every such call would
+  //     bury the review queue until sign-off, hiding the real errors.
+  // What flags is a value that was PRESENT and is NOT EVEN A KNOWN LABEL
+  // (malformed casing, invented value): real buyer/seller detail,
+  // qualification, and urgency were actively discarded because the
+  // model's output was garbled — exactly the case a human must see.
+  const rawCategory = dataCollectionResults.caller_category?.value;
+  const rawCallbackReason = dataCollectionResults.callback_reason?.value;
+  const categoryMalformed =
+    rawCategory != null && String(rawCategory).trim() !== "" && !isCallerCategory(rawCategory);
+  const callbackReasonMalformed =
+    rawCallbackReason != null && String(rawCallbackReason).trim() !== "" && !isCallbackReason(rawCallbackReason);
+  const extractionInvalid = categoryMalformed || callbackReasonMalformed;
+  // review_status covers the safety nets that all land on the same
+  // column: the spam/wrong_number misclassification check
+  // (ARCHITECTURE.md's "Requirements carried into implementation" item 3),
+  // an unresolved buyer/seller field conflict during unclear-category
+  // recovery just above, withdrawn callback consent, and a
+  // failed-validation extraction — none is a general urgency flag; see
   // calls.review_status's migration comment.
   const reviewStatus =
-    misclassified || hasCrossCategoryFieldConflict || callbackPermissionWithdrawn ? "flagged" : "unreviewed";
+    misclassified || hasCrossCategoryFieldConflict || callbackPermissionWithdrawn || extractionInvalid
+      ? "flagged"
+      : "unreviewed";
 
   const durationSeconds = metadata.durationSeconds;
   // Unreachable under the current extraction bounds (max operational
@@ -475,7 +510,11 @@ export async function processPostCallTranscription(
     urgentCategories: config.notifications.urgentCategories,
     category,
     callbackReason,
-    misclassified,
+    // The force-notify safety net covers BOTH flag sources (twelfth
+    // pass): a suspected misclassification and a failed-validation
+    // extraction each mean "a human must see this call even if its
+    // (fallback) category isn't in the notify list."
+    misclassified: misclassified || extractionInvalid,
   });
   // The message content is composed HERE and frozen into the outbox row
   // (record_post_call_result stores it in the same transaction as the
@@ -486,7 +525,7 @@ export async function processPostCallTranscription(
         urgency: leadUrgency,
         callbackReason,
         qualified,
-        flaggedForReview: misclassified || hasCrossCategoryFieldConflict,
+        flaggedForReview: misclassified || hasCrossCategoryFieldConflict || extractionInvalid,
         // The misclassification safety net's recovered contact (audit
         // #16): spam/wrong_number categories null usablePhoneNumber by
         // design, so the extracted-but-unstored contact rides ONLY in
