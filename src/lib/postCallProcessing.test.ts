@@ -510,6 +510,98 @@ describe("processPostCallTranscription", () => {
     expect(notifications[0].message_body).toContain("Flagged for review");
   });
 
+  it("a MISSING caller_category with populated buyer fields flags for review — same silent-loss path, different entry point (thirteenth pass)", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-12", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-12",
+      rawBody: makePayload({
+        // No caller_category at all — but real buyer data was collected.
+        buyer_name: "Maya",
+        buyer_phone_number: "(555) 222-3333",
+        buyer_area: "Reston",
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_call as Record<string, unknown>).caller_category).toBe("unclear");
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("flagged");
+    const notifications = args.p_notifications as { message_body: string }[];
+    expect(notifications.length).toBeGreaterThan(0);
+    expect(notifications[0].message_body).toContain("Flagged for review");
+  });
+
+  it("a MISSING caller_category with NO collected signal stays unreviewed — ordinary partial answer, not a flag", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-13", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-13",
+      rawBody: makePayload({}),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("unreviewed");
+  });
+
+  it("a recognized URGENT label downgraded by its evidence check flags for review (thirteenth pass)", async () => {
+    // callback_from_bo with no Bo mention anywhere: the downgrade to
+    // unclear stands (fail-closed), but the claimed-urgent call must not
+    // vanish into an unreviewed low-urgency record.
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-14", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-14",
+      rawBody: makePayload({
+        caller_category: "buyer",
+        buyer_name: "Ada",
+        buyer_phone_number: "(555) 123-8888",
+        callback_reason: "callback_from_bo", // no supporting evidence in the default summary
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("flagged");
+    const lead = args.p_lead as Record<string, unknown>;
+    expect(lead.callback_reason).toBe("unclear"); // the downgrade itself stands
+    const notifications = args.p_notifications as { message_body: string }[];
+    expect(notifications.length).toBeGreaterThan(0);
+    expect(notifications[0].message_body).toContain("Flagged for review");
+  });
+
+  it("existing_client_urgent without explicit urgency language in the caller's words flags for review (thirteenth pass)", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-15", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+
+    await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-15",
+      rawBody: makePayload({
+        caller_category: "existing_client",
+        caller_name: "Sam",
+        caller_phone_number: "(555) 444-5555",
+        callback_reason: "existing_client_urgent",
+        existing_client_expressed_urgency: "just checking in on my paperwork, no rush",
+      }),
+      log: noopLog,
+    });
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("flagged");
+  });
+
   it("an invalid callback_reason also flags the call for review (twelfth pass)", async () => {
     const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-11", already_existed: false }], error: null });
     const supabase = makeMockSupabase(rpc);
