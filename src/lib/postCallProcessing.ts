@@ -330,26 +330,62 @@ export async function processPostCallTranscription(
   // that a human now gets told: the call is flagged and the notification
   // routes through the flagged path instead of vanishing as a plain
   // unclear lead.
-  // Two exclusions keep the flag meaningful, not noisy:
-  //   - MISSING fields (a dropped call, a terse spam hangup where the
-  //     model emitted nothing) are the ordinary partial-answer fallback,
-  //     not a validation failure.
-  //   - a KNOWN label downgraded by policy reconciliation (e.g.
-  //     qualified_buyer while the qualification rule is not yet
-  //     Bo-approved, or a bo-claim without transcript evidence) is the
-  //     approval/evidence gate WORKING — flagging every such call would
-  //     bury the review queue until sign-off, hiding the real errors.
-  // What flags is a value that was PRESENT and is NOT EVEN A KNOWN LABEL
-  // (malformed casing, invented value): real buyer/seller detail,
-  // qualification, and urgency were actively discarded because the
-  // model's output was garbled — exactly the case a human must see.
+  // What flags for review here (twelfth/thirteenth pass), and what
+  // deliberately doesn't:
+  //   FLAGS — a PRESENT value that is not even a known label (malformed
+  //   casing, invented value): real detail was discarded because the
+  //   model's output was garbled.
+  //   FLAGS — a MISSING caller_category WITH populated buyer/seller
+  //   fields: same silent-loss path, different entry point — the model
+  //   collected real buyer/seller data but never emitted the category
+  //   that would have routed it.
+  //   FLAGS — a recognized URGENT label (callback_from_bo,
+  //   bo_requested_transfer, existing_client_urgent) downgraded because
+  //   its evidence check found no supporting text: the downgrade stands
+  //   (fail-closed), but a claimed-urgent call must never vanish into an
+  //   unreviewed low-urgency record.
+  //   DOESN'T — a bare missing field with no collected signal (dropped
+  //   call, terse hangup): ordinary partial answer, flagging it would
+  //   bury the queue.
+  //   DOESN'T — qualified_buyer/qualified_seller downgraded by the
+  //   calculated qualification result: while the qualification rule
+  //   awaits Bo's sign-off that downgrade fires on EVERY such call by
+  //   design; the buyer/seller still notifies through its category.
   const rawCategory = dataCollectionResults.caller_category?.value;
   const rawCallbackReason = dataCollectionResults.callback_reason?.value;
-  const categoryMalformed =
-    rawCategory != null && String(rawCategory).trim() !== "" && !isCallerCategory(rawCategory);
-  const callbackReasonMalformed =
-    rawCallbackReason != null && String(rawCallbackReason).trim() !== "" && !isCallbackReason(rawCallbackReason);
-  const extractionInvalid = categoryMalformed || callbackReasonMalformed;
+  const categoryPresent = rawCategory != null && String(rawCategory).trim() !== "";
+  const categoryMalformed = categoryPresent && !isCallerCategory(rawCategory);
+  const callbackReasonPresent = rawCallbackReason != null && String(rawCallbackReason).trim() !== "";
+  const callbackReasonMalformed = callbackReasonPresent && !isCallbackReason(rawCallbackReason);
+  const buyerSellerSignalPresent = [
+    buyer.name,
+    buyer.phoneNumber,
+    buyer.alreadyWorkingWithAgent,
+    buyer.preapprovalStatus,
+    buyer.area,
+    buyer.budget,
+    buyer.reasonForCalling,
+    buyer.timeline,
+    buyer.financingType,
+    buyer.specificPropertyInterest,
+    seller.name,
+    seller.phoneNumber,
+    seller.propertyAddress,
+    seller.reasonOrTimeline,
+    seller.alreadyListedWithAgent,
+  ].some((value) => value !== null);
+  const categoryMissingWithSignal = !categoryPresent && buyerSellerSignalPresent;
+  const URGENT_CLAIM_LABELS: readonly string[] = [
+    "callback_from_bo",
+    "bo_requested_transfer",
+    "existing_client_urgent",
+  ];
+  const urgentClaimDowngraded =
+    typeof rawCallbackReason === "string" &&
+    URGENT_CLAIM_LABELS.includes(rawCallbackReason) &&
+    !callbackReasonWasValid;
+  const extractionInvalid =
+    categoryMalformed || callbackReasonMalformed || categoryMissingWithSignal || urgentClaimDowngraded;
   // review_status covers the safety nets that all land on the same
   // column: the spam/wrong_number misclassification check
   // (ARCHITECTURE.md's "Requirements carried into implementation" item 3),
