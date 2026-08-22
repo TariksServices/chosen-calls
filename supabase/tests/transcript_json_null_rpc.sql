@@ -47,7 +47,7 @@ begin
         'elevenlabs_call_sid', null,
         'recording_url', null,
         'start_time', now()::text,
-        'end_time', now()::text,
+        'end_time', (now() + interval '10 seconds')::text,
         'duration_seconds', 10,
         'caller_phone', null,
         'called_phone', v_phone,
