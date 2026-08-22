@@ -64,6 +64,12 @@ export type ComposedNotificationMessage = {
   body: string;
 };
 
+// Carrier-required opt-out language (A2P 10DLC): must appear on every
+// outbound SMS. The single frozen body serves both SMS and email, so the
+// line rides along on email too — accepted, per the SMS-first posture
+// documented in the header.
+const SMS_OPT_OUT_LINE = "Reply STOP to opt out.";
+
 const CATEGORY_LABELS: Record<CallerCategory, string> = {
   buyer: "Buyer",
   seller: "Seller",
@@ -174,6 +180,7 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
     }
   }
   lines.push(`Next: ${recommendNextAction(inputs)}`);
+  lines.push(SMS_OPT_OUT_LINE);
 
   return { subject, body: lines.join("\n") };
 }
@@ -187,6 +194,7 @@ export function composeCallFailureNotificationMessage(failureReason: string): Co
       "An incoming call to your line failed before it could be answered.",
       `Reported reason: ${failureReason}`,
       "Next: if this repeats, your phone line/agent configuration needs attention — the caller was not helped and no callback information exists.",
+      SMS_OPT_OUT_LINE,
     ].join("\n"),
   };
 }

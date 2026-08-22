@@ -49,6 +49,7 @@ describe("composeCallNotificationMessage", () => {
         "Buyer details — preapproval: preapproved; area: Fairfax; budget: ~$1M; timeline: next 3 months",
         "Reason for calling: wants to buy a single-family home",
         "Next: Qualified buyer — call back at +15551234567 to follow up.",
+        "Reply STOP to opt out.",
       ].join("\n")
     );
   });
@@ -136,5 +137,41 @@ describe("composeCallFailureNotificationMessage", () => {
     expect(message.subject).toBe("Call failure: an incoming call could not be connected");
     expect(message.body).toContain("Reported reason: no_agent_available");
     expect(message.body).toContain("your phone line/agent configuration needs attention");
+  });
+});
+
+describe("A2P opt-out line", () => {
+  // Carrier requirement (A2P 10DLC): every outbound SMS must carry
+  // opt-out language. The composers append it as the final line of every
+  // message — including edge branches, so a regression on any one path
+  // fails here.
+  const OPT_OUT = "Reply STOP to opt out.";
+
+  it("is the last line of a plain call notification", () => {
+    const message = composeCallNotificationMessage({ ...baseInputs });
+    expect(message.body.split("\n").at(-1)).toBe(OPT_OUT);
+  });
+
+  it("is the last line even after the withdrawal branch", () => {
+    const message = composeCallNotificationMessage({
+      ...baseInputs,
+      callbackPermissionWithdrawn: true,
+    });
+    expect(message.body.split("\n").at(-1)).toBe(OPT_OUT);
+  });
+
+  it("is the last line even on a flagged-for-review message with recovered contact", () => {
+    const message = composeCallNotificationMessage({
+      ...baseInputs,
+      category: "spam",
+      flaggedForReview: true,
+      misclassifiedExtractedPhone: "+15552223333",
+    });
+    expect(message.body.split("\n").at(-1)).toBe(OPT_OUT);
+  });
+
+  it("is the last line of a call-failure notification", () => {
+    const message = composeCallFailureNotificationMessage("no_agent_available");
+    expect(message.body.split("\n").at(-1)).toBe(OPT_OUT);
   });
 });
