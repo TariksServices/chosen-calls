@@ -499,7 +499,12 @@ describe("end-to-end through the REAL provider adapters (mocked fetch)", () => {
     }) as unknown as typeof fetch;
 
     const sms = createTwilioSmsProvider(
-      { TWILIO_ACCOUNT_SID: "AC1", TWILIO_AUTH_TOKEN: "t", TWILIO_PHONE_NUMBER: "+15550009999" } as NodeJS.ProcessEnv,
+      {
+        TWILIO_ACCOUNT_SID: "AC1",
+        TWILIO_API_KEY_SID: "SK1",
+        TWILIO_API_KEY_SECRET: "s",
+        TWILIO_PHONE_NUMBER: "+15550009999",
+      } as NodeJS.ProcessEnv,
       fetchImpl
     );
     const email = createSendGridEmailProvider(
