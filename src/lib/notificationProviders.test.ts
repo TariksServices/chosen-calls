@@ -10,7 +10,8 @@ import {
 
 const TWILIO_ENV = {
   TWILIO_ACCOUNT_SID: "ACxxxx",
-  TWILIO_AUTH_TOKEN: "token",
+  TWILIO_API_KEY_SID: "SKtestkey",
+  TWILIO_API_KEY_SECRET: "testsecret",
   TWILIO_PHONE_NUMBER: "+15550009999",
 } as NodeJS.ProcessEnv;
 
@@ -41,7 +42,9 @@ describe("createTwilioSmsProvider", () => {
     const [url, init] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
     expect(url).toBe("https://api.twilio.com/2010-04-01/Accounts/ACxxxx/Messages.json");
     expect((init.headers as Record<string, string>).Authorization).toBe(
-      `Basic ${Buffer.from("ACxxxx:token").toString("base64")}`
+      // Authenticates as the API key (SID:Secret) — the Account SID only
+      // addresses the URL (2026-08-18 API-key switch).
+      `Basic ${Buffer.from("SKtestkey:testsecret").toString("base64")}`
     );
     expect(String(init.body)).toContain("From=%2B15550009999");
     expect(String(init.body)).toContain("To=%2B15555550100");
@@ -88,8 +91,8 @@ describe("createTwilioSmsProvider", () => {
   });
 
   it("throws at creation when a credential is missing (fail loud, never silently unprovidered)", () => {
-    expect(() => createTwilioSmsProvider({ ...TWILIO_ENV, TWILIO_AUTH_TOKEN: "" } as NodeJS.ProcessEnv)).toThrow(
-      /TWILIO_AUTH_TOKEN/
+    expect(() => createTwilioSmsProvider({ ...TWILIO_ENV, TWILIO_API_KEY_SECRET: "" } as NodeJS.ProcessEnv)).toThrow(
+      /TWILIO_API_KEY_SECRET/
     );
   });
 });

@@ -191,7 +191,17 @@ export function createTwilioSmsProvider(
   fetchImpl: typeof fetch = fetch
 ): SmsProvider {
   const accountSid = requiredCredential(env, "TWILIO_ACCOUNT_SID", "Twilio SMS");
-  const authToken = requiredCredential(env, "TWILIO_AUTH_TOKEN", "Twilio SMS");
+  // API key (SID + Secret), NOT the account Auth Token (2026-08-18,
+  // user-decided): a Standard API key authenticates the same Messages
+  // endpoint via Basic auth while being individually revocable and not
+  // granting full account control the way the Auth Token does. The
+  // Account SID stays — it addresses the account in the URL; only the
+  // AUTHENTICATING credential changed. The Auth Token is no longer read
+  // from the environment anywhere in this codebase; its one remaining
+  // use is ElevenLabs' number-import form, entered there directly from
+  // the Twilio console.
+  const apiKeySid = requiredCredential(env, "TWILIO_API_KEY_SID", "Twilio SMS");
+  const apiKeySecret = requiredCredential(env, "TWILIO_API_KEY_SECRET", "Twilio SMS");
   const fromNumber = requiredCredential(env, "TWILIO_PHONE_NUMBER", "Twilio SMS");
   // Shape validation at resolution (fail loud at startup, not per-row at
   // send time): a malformed From would make Twilio 400 every SMS row.
@@ -204,7 +214,7 @@ export function createTwilioSmsProvider(
       `TWILIO_PHONE_NUMBER is not a valid E.164 phone number (e.g. +15551234567; value ends in "${redactLast2(fromNumber)}") — refusing to start the SMS channel with a sender Twilio would reject.`
     );
   }
-  const basicAuth = Buffer.from(`${accountSid}:${authToken}`).toString("base64");
+  const basicAuth = Buffer.from(`${apiKeySid}:${apiKeySecret}`).toString("base64");
 
   return {
     name: "twilio",
