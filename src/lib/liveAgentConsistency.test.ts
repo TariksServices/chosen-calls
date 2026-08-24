@@ -43,6 +43,7 @@ function liveAgent(overrides: {
 const baseInputs = {
   approvedVersionId: APPROVED_VERSION,
   requiredDisclosurePhrase: "automated assistant",
+  approvedGreeting: "Thank you for calling, this is an automated assistant.",
   callsRecorded: false,
   dataRetentionDays: 90,
   repoSpokenPrompt: PROMPT,
@@ -124,6 +125,35 @@ describe("evaluateLiveAgent", () => {
       agent: liveAgent({ first_message: "Don't worry, this is not an automated assistant." }),
     });
     expect(problems.join("\n")).toContain("NEGATED form");
+  });
+
+  it("flags a greeting that contains the disclosure phrase but is NOT the approved wording (found by ear, 2026-08-24)", () => {
+    // The exact real-world miss: a stale business name in the greeting
+    // kept every check green because "automated assistant" was present.
+    const problems = evaluateLiveAgent({
+      ...baseInputs,
+      agent: liveAgent({
+        first_message: "Thank you for calling Some Old Name, this is an automated assistant. How can I help?",
+      }),
+    });
+    expect(problems.join("\n")).toContain("does not match the approved greeting text");
+  });
+
+  it("accepts the approved greeting with insignificant whitespace differences", () => {
+    const problems = evaluateLiveAgent({
+      ...baseInputs,
+      agent: liveAgent({ first_message: "  Thank you for calling,   this is an automated assistant. " }),
+    });
+    expect(problems).toEqual([]);
+  });
+
+  it("skips the greeting-equality check when no approved greeting is provided", () => {
+    const problems = evaluateLiveAgent({
+      ...baseInputs,
+      approvedGreeting: null,
+      agent: liveAgent({ first_message: "Anything with an automated assistant mention." }),
+    });
+    expect(problems).toEqual([]);
   });
 });
 

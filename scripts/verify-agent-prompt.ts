@@ -45,7 +45,7 @@ async function main(): Promise<void> {
   const { data: businesses, error } = await supabase
     .from("businesses")
     .select(
-      "business_id, agent_id, approved_agent_version_id, required_automated_disclosure_phrase, calls_recorded, data_retention_days"
+      "business_id, agent_id, approved_agent_version_id, required_automated_disclosure_phrase, greeting, calls_recorded, data_retention_days"
     )
     .not("agent_id", "is", null);
   if (error) throw new Error(`businesses lookup failed: ${error.message}`);
@@ -70,6 +70,7 @@ async function main(): Promise<void> {
     agent,
     approvedVersionId: business.approved_agent_version_id,
     requiredDisclosurePhrase: business.required_automated_disclosure_phrase,
+    approvedGreeting: business.greeting,
     callsRecorded: business.calls_recorded === true,
     dataRetentionDays: business.data_retention_days ?? 90,
     repoSpokenPrompt: extractSpokenPrompt(readFileSync(PROMPT_FILE, "utf8")),
