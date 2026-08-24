@@ -6,10 +6,11 @@ export const dynamic = "force-dynamic";
 
 const PAGE_SIZE = 50;
 
-function formatWhen(iso: string): string {
+function formatWhen(iso: string, timeZone: string): string {
   return new Date(iso).toLocaleString("en-US", {
     dateStyle: "medium",
     timeStyle: "short",
+    timeZone,
   });
 }
 
@@ -52,13 +53,14 @@ export default async function CallsPage({
   }
 
   const biz = business.data[0];
+  const timeZone = biz.time_zone ?? "America/New_York";
   return (
     <main>
       <header className="site">
         <div>
           <h1>{biz.name}</h1>
           <p className="muted">
-            Line: {biz.phone_number ?? "—"} · Calls, newest first
+            Line: {biz.phone_number ?? "—"} · Calls, newest first · times in {timeZone.replace("_", " ")}
           </p>
         </div>
         <form className="logout-form" action="/logout" method="post">
@@ -84,7 +86,7 @@ export default async function CallsPage({
             {calls.data.map((call) => (
               <tr key={call.call_id}>
                 <td>
-                  <Link href={`/calls/${call.call_id}`}>{formatWhen(call.start_time)}</Link>
+                  <Link href={`/calls/${call.call_id}`}>{formatWhen(call.start_time, timeZone)}</Link>
                 </td>
                 <td>{call.caller_phone ?? "not captured"}</td>
                 <td>

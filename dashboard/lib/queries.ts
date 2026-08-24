@@ -34,6 +34,9 @@ export type BusinessSummary = {
   business_id: string;
   name: string;
   phone_number: string | null;
+  // IANA timezone the business operates in — the dashboard renders all
+  // call times in this zone, never raw UTC.
+  time_zone: string | null;
 };
 
 export type CallListItem = {
@@ -100,7 +103,7 @@ function wrap<T>(data: T | null, error: { message: string } | null): QueryResult
 export async function getMyBusiness(client: DashboardClient): Promise<QueryResult<BusinessSummary[]>> {
   const { data, error } = await client
     .from("businesses")
-    .select("business_id, name, phone_number")
+    .select("business_id, name, phone_number, time_zone")
     .order("name");
   return wrap(data as BusinessSummary[] | null, error);
 }
