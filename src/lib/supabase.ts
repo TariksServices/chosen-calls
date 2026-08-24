@@ -614,6 +614,10 @@ export type SmsConsentRecordsRow = {
   consent_text: string;
   consented_at: string;
   source: string;
+  // 'unverified' until the submitter proves control of the number via
+  // SMS code; only 'verified' rows are consent evidence (20260824110000).
+  verification_status: "unverified" | "verified";
+  verified_at: string | null;
 };
 export type SmsConsentRecordsInsert = {
   business_name: string;
@@ -622,6 +626,8 @@ export type SmsConsentRecordsInsert = {
   consent_text: string;
   consented_at?: string;
   source?: string;
+  verification_status?: "unverified" | "verified";
+  verified_at?: string | null;
 };
 
 export interface Database {

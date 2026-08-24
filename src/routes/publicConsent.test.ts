@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   CANONICAL_CONSENT_TEXT,
+  CONSENT_FORM_ORIGIN,
   collapseWhitespace,
   consentRateLimitExceeded,
+  originRejected,
+  rateLimitClientIp,
   resetConsentRateLimitForTests,
   validateConsentSubmission,
 } from "./publicConsent";
@@ -105,6 +108,36 @@ describe("consentRateLimitExceeded", () => {
       expect(consentRateLimitExceeded("1.2.3.4", now + i)).toBe(false);
     }
     expect(consentRateLimitExceeded("1.2.3.4", now + 60 * 60 * 1000 + 100)).toBe(false);
+  });
+});
+
+describe("originRejected", () => {
+  it("rejects a present-but-wrong Origin", () => {
+    expect(originRejected("https://evil.example.com")).toBe(true);
+    expect(originRejected("https://checkmate-legal-the-estates.vercel.app.evil.com")).toBe(true);
+  });
+
+  it("allows the form origin and absent Origin (non-browser clients)", () => {
+    expect(originRejected(CONSENT_FORM_ORIGIN)).toBe(false);
+    expect(originRejected(undefined)).toBe(false);
+    expect(originRejected("")).toBe(false);
+  });
+});
+
+describe("rateLimitClientIp", () => {
+  it("uses the rightmost X-Forwarded-For entry — client-prepended fakes are ignored", () => {
+    expect(rateLimitClientIp("6.6.6.6, 7.7.7.7, 203.0.113.9", "10.0.0.1")).toBe("203.0.113.9");
+    expect(rateLimitClientIp("203.0.113.9", "10.0.0.1")).toBe("203.0.113.9");
+  });
+
+  it("handles array headers by taking the last header's last entry", () => {
+    expect(rateLimitClientIp(["6.6.6.6", "7.7.7.7, 203.0.113.9"], "10.0.0.1")).toBe("203.0.113.9");
+  });
+
+  it("falls back to the socket address when the header is absent or empty", () => {
+    expect(rateLimitClientIp(undefined, "10.0.0.1")).toBe("10.0.0.1");
+    expect(rateLimitClientIp("", "10.0.0.1")).toBe("10.0.0.1");
+    expect(rateLimitClientIp("  ,  ", "10.0.0.1")).toBe("10.0.0.1");
   });
 });
 
