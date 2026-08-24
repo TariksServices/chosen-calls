@@ -38,7 +38,7 @@ export default async function CallsPage({
     return (
       <main>
         <header className="site">
-          <h1>Checkmate Dashboard</h1>
+          <h1>Chosen Calls</h1>
           <form className="logout-form" action="/logout" method="post">
             <button type="submit">Log out</button>
           </form>

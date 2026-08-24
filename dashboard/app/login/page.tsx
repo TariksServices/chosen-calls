@@ -31,7 +31,7 @@ export default function LoginPage() {
   return (
     <main>
       <h1>Sign in</h1>
-      <p className="muted">Checkmate AI Receptionist — client dashboard</p>
+      <p className="muted">Chosen Calls — client dashboard</p>
       <form onSubmit={onSubmit}>
         <label>
           Email

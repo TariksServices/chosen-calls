@@ -45,7 +45,7 @@ export default function SignupPage() {
   return (
     <main>
       <h1>Create an account</h1>
-      <p className="muted">Checkmate AI Receptionist — client dashboard</p>
+      <p className="muted">Chosen Calls — client dashboard</p>
       <form onSubmit={onSubmit}>
         <label>
           Email
