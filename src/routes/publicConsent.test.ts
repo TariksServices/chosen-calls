@@ -8,6 +8,9 @@ import {
   rateLimitClientIp,
   resetConsentRateLimitForTests,
   validateConsentSubmission,
+  validateVerifyRequest,
+  verificationStartCapExceeded,
+  verifyAttemptLimitExceeded,
 } from "./publicConsent";
 
 const validBody = {
@@ -138,6 +141,45 @@ describe("rateLimitClientIp", () => {
     expect(rateLimitClientIp(undefined, "10.0.0.1")).toBe("10.0.0.1");
     expect(rateLimitClientIp("", "10.0.0.1")).toBe("10.0.0.1");
     expect(rateLimitClientIp("  ,  ", "10.0.0.1")).toBe("10.0.0.1");
+  });
+});
+
+describe("validateVerifyRequest", () => {
+  it("accepts a UUID consent_id and a 4-8 digit code", () => {
+    const result = validateVerifyRequest({ consent_id: "d5fffa9b-aa04-4401-9e94-801474c26fde", code: " 123456 " });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.code).toBe("123456");
+  });
+
+  it("rejects malformed ids, codes, and bodies", () => {
+    expect(validateVerifyRequest({ consent_id: "not-a-uuid", code: "123456" }).ok).toBe(false);
+    expect(validateVerifyRequest({ consent_id: "d5fffa9b-aa04-4401-9e94-801474c26fde", code: "12ab56" }).ok).toBe(false);
+    expect(validateVerifyRequest({ consent_id: "d5fffa9b-aa04-4401-9e94-801474c26fde", code: "123" }).ok).toBe(false);
+    expect(validateVerifyRequest(null).ok).toBe(false);
+  });
+});
+
+describe("verification start cap and attempt limit", () => {
+  beforeEach(() => {
+    resetConsentRateLimitForTests();
+  });
+
+  it("caps verification starts per day and resets on a new day", () => {
+    const day1 = new Date("2026-08-24T10:00:00Z");
+    for (let i = 0; i < 100; i++) {
+      expect(verificationStartCapExceeded(day1)).toBe(false);
+    }
+    expect(verificationStartCapExceeded(day1)).toBe(true);
+    expect(verificationStartCapExceeded(new Date("2026-08-25T00:01:00Z"))).toBe(false);
+  });
+
+  it("allows 15 code attempts per hour per IP", () => {
+    const now = 1_000_000_000;
+    for (let i = 0; i < 15; i++) {
+      expect(verifyAttemptLimitExceeded("1.2.3.4", now + i)).toBe(false);
+    }
+    expect(verifyAttemptLimitExceeded("1.2.3.4", now + 20)).toBe(true);
+    expect(verifyAttemptLimitExceeded("5.6.7.8", now + 20)).toBe(false);
   });
 });
 

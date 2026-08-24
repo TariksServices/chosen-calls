@@ -67,10 +67,27 @@ notifications for your business.</p>
   <button type="submit" id="submit-btn" disabled>Sign up for SMS notifications</button>
 </form>
 
+<div id="code-step" style="display:none; margin-top:2rem;">
+  <p><strong>We just texted a 6-digit code to your mobile number.</strong>
+  Enter it below to verify your number and complete your opt-in.</p>
+  <label for="verify-code">Verification code
+    <input type="text" id="verify-code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" style="display:block; width:100%; max-width:12rem; padding:0.5rem; margin-top:0.3rem; font-size:1.1rem; font-family:inherit; border:1px solid #999; border-radius:4px; letter-spacing:0.2em;">
+  </label>
+  <button type="button" id="verify-btn">Verify code</button>
+  <p id="code-error" role="alert" style="display:none; color:#b3261e;"></p>
+</div>
+
 <div id="confirmation" role="status">
+  <strong>Your number is verified and your opt-in has been recorded.</strong><br>
+  You have opted in to SMS call notifications for your business. You can
+  opt out at any time by replying STOP to any message.
+</div>
+
+<div id="pending-note" role="status" style="display:none; margin-top:2rem; padding:1rem; border:1px solid #8a6d1f; border-radius:4px; background:#fdf8ec;">
   <strong>Thanks — your request was received.</strong><br>
-  To complete your opt-in, we'll verify your mobile number by text
-  message. You can opt out at any time by replying STOP to any message.
+  We couldn't send a verification text right now, so your opt-in is
+  pending. We'll follow up to verify your number and complete it. You can
+  opt out at any time by replying STOP to any message.
 </div>
 
 <div id="submit-error" role="alert" style="display:none; margin-top:2rem; padding:1rem; border:1px solid #b3261e; border-radius:4px; background:#fdf2f1;">
@@ -84,7 +101,11 @@ notifications for your business.</p>
   var consent = document.getElementById("sms-consent");
   var submitBtn = document.getElementById("submit-btn");
   var errorBox = document.getElementById("submit-error");
+  var codeStep = document.getElementById("code-step");
+  var codeError = document.getElementById("code-error");
+  var verifyBtn = document.getElementById("verify-btn");
   var CONSENT_ENDPOINT = "https://checkmate-ai-receptionist.onrender.com/public/sms-consent";
+  var consentId = null;
 
   // Consent is unchecked by default and required: the submit button stays
   // disabled until the box is actively checked.
@@ -123,15 +144,65 @@ notifications for your business.</p>
         if (!res.ok) throw new Error("HTTP " + res.status);
         return res.json();
       })
-      .then(function () {
-        // Confirmation only after the server actually recorded it.
+      .then(function (data) {
         form.style.display = "none";
-        document.getElementById("confirmation").style.display = "block";
+        if (data.code_sent && data.consent_id) {
+          consentId = data.consent_id;
+          codeStep.style.display = "block";
+          document.getElementById("verify-code").focus();
+        } else {
+          // Recorded but unverified (code could not be sent) — say so
+          // honestly rather than claiming a completed opt-in.
+          document.getElementById("pending-note").style.display = "block";
+        }
       })
       .catch(function () {
         errorBox.style.display = "block";
         submitBtn.disabled = false;
         submitBtn.textContent = "Sign up for SMS notifications";
+      });
+  });
+
+  verifyBtn.addEventListener("click", function () {
+    var code = document.getElementById("verify-code").value.replace(/\D/g, "");
+    if (code.length < 4) {
+      codeError.textContent = "Enter the 6-digit code from the text message.";
+      codeError.style.display = "block";
+      return;
+    }
+    verifyBtn.disabled = true;
+    verifyBtn.textContent = "Verifying…";
+    codeError.style.display = "none";
+
+    fetch(CONSENT_ENDPOINT + "/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ consent_id: consentId, code: code })
+    })
+      .then(function (res) {
+        return res.json().then(function (data) {
+          return { status: res.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (result.status === 200 && result.data.verified) {
+          codeStep.style.display = "none";
+          document.getElementById("confirmation").style.display = "block";
+        } else {
+          codeError.textContent =
+            result.data && result.data.error
+              ? result.data.error
+              : "Verification failed — please try again.";
+          codeError.style.display = "block";
+          verifyBtn.disabled = false;
+          verifyBtn.textContent = "Verify code";
+        }
+      })
+      .catch(function () {
+        codeError.textContent = "Connection problem — please try again.";
+        codeError.style.display = "block";
+        verifyBtn.disabled = false;
+        verifyBtn.textContent = "Verify code";
       });
   });
 </script>
