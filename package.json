@@ -14,7 +14,8 @@
     "purge:recordings": "tsx scripts/drain-recording-deletions.ts",
     "notifications:send": "tsx scripts/send-notifications.ts",
     "reconcile:conversations": "tsx scripts/reconcile-conversations.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "verify:dashboard-isolation": "tsx scripts/verify-dashboard-isolation.ts"
   },
   "repository": {
     "type": "git",

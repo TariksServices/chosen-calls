@@ -1,0 +1,183 @@
+/**
+ * Dashboard data access — THE single place the client dashboard reads
+ * data from Supabase.
+ *
+ * Contract (Phase 14):
+ *   - Every page goes through these functions; no inline .from() in page
+ *     code (enforced by scripts/verify-dashboard-isolation.ts, which
+ *     greps for violations, and by review).
+ *   - Callers pass a Supabase client built with the ANON key and the
+ *     signed-in user's session. Tenant isolation comes from the Phase
+ *     6.5 RLS policies (20260805110000_auth_rls_policies.sql) — these
+ *     functions add NO business_id filtering of their own, deliberately:
+ *     if RLS is wrong, the isolation test must fail loudly rather than
+ *     be masked by frontend filtering.
+ *   - scripts/verify-dashboard-isolation.ts imports THESE functions and
+ *     runs the full identity x query matrix against the live database —
+ *     the test exercises exactly what ships. Add a query here and the
+ *     matrix picks it up via DASHBOARD_QUERIES below; a query that
+ *     bypasses this module fails the grep check.
+ *   - Read-only: nothing in this module writes. The database enforces
+ *     that too (authenticated has SELECT grants only).
+ */
+
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+// Loosely-typed client on purpose: the dashboard is a separate app from
+// the backend and must not import the backend's Database type (which
+// carries service-role-only tables and RPC argument shapes). Row shapes
+// are declared here, narrowed to exactly what the dashboard renders.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type DashboardClient = SupabaseClient<any, "public", any>;
+
+export type BusinessSummary = {
+  business_id: string;
+  name: string;
+  phone_number: string | null;
+};
+
+export type CallListItem = {
+  call_id: string;
+  start_time: string;
+  caller_phone: string | null;
+  caller_category: string;
+  call_outcome: string;
+};
+
+export type CallDetail = CallListItem & {
+  end_time: string | null;
+  duration_seconds: number | null;
+  called_phone: string;
+  confidence: number | null;
+  review_status: string;
+  transcript: unknown | null;
+  summary: string | null;
+  caller_id: string | null;
+};
+
+export type CallerInfo = {
+  caller_id: string;
+  name: string | null;
+  phone: string | null;
+  email: string | null;
+  preferred_contact_time: string | null;
+  existing_or_new: string | null;
+  last_contact_at: string | null;
+};
+
+export type LeadInfo = {
+  lead_id: string;
+  lead_type: string;
+  areas_of_interest: string | null;
+  budget: string | null;
+  timeline: string | null;
+  preapproval_status: string | null;
+  property_address: string | null;
+  listing_status: string | null;
+  urgency: string | null;
+  callback_reason: string | null;
+  follow_up_action: string | null;
+};
+
+export type NotificationInfo = {
+  notification_id: string;
+  type: string;
+  delivery_status: string;
+  sent_time: string | null;
+  failure_reason: string | null;
+};
+
+export type QueryResult<T> = { data: T; error: null } | { data: null; error: string };
+
+function wrap<T>(data: T | null, error: { message: string } | null): QueryResult<T> {
+  if (error) return { data: null, error: error.message };
+  return { data: data as T, error: null };
+}
+
+// The signed-in member's business (RLS: members see only their own).
+// Returns an array — a user with no membership sees [], which the UI
+// renders as "no business linked to this account", never an error page.
+export async function getMyBusiness(client: DashboardClient): Promise<QueryResult<BusinessSummary[]>> {
+  const { data, error } = await client
+    .from("businesses")
+    .select("business_id, name, phone_number")
+    .order("name");
+  return wrap(data as BusinessSummary[] | null, error);
+}
+
+// Calls list page: newest first, paged.
+export async function listCalls(
+  client: DashboardClient,
+  opts: { limit?: number; offset?: number } = {}
+): Promise<QueryResult<CallListItem[]>> {
+  const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
+  const offset = Math.max(opts.offset ?? 0, 0);
+  const { data, error } = await client
+    .from("calls")
+    .select("call_id, start_time, caller_phone, caller_category, call_outcome")
+    .order("start_time", { ascending: false })
+    .range(offset, offset + limit - 1);
+  return wrap(data as CallListItem[] | null, error);
+}
+
+// Call detail page: full call row. Returns [] when the call doesn't
+// exist OR belongs to another business — RLS makes those two cases
+// indistinguishable on purpose (no existence leak).
+export async function getCallDetail(client: DashboardClient, callId: string): Promise<QueryResult<CallDetail[]>> {
+  const { data, error } = await client
+    .from("calls")
+    .select(
+      "call_id, start_time, end_time, duration_seconds, caller_phone, called_phone, caller_category, confidence, call_outcome, review_status, transcript, summary, caller_id"
+    )
+    .eq("call_id", callId);
+  return wrap(data as CallDetail[] | null, error);
+}
+
+// Caller profile for a call: resolved via the call's caller_id, both
+// steps RLS-scoped. [] when the call is foreign/unknown or has no
+// linked caller.
+export async function getCallerForCall(client: DashboardClient, callId: string): Promise<QueryResult<CallerInfo[]>> {
+  const call = await getCallDetail(client, callId);
+  if (call.error !== null) return { data: null, error: call.error };
+  const callerId = call.data[0]?.caller_id ?? null;
+  if (callerId === null) return { data: [], error: null };
+  const { data, error } = await client
+    .from("callers")
+    .select("caller_id, name, phone, email, preferred_contact_time, existing_or_new, last_contact_at")
+    .eq("caller_id", callerId);
+  return wrap(data as CallerInfo[] | null, error);
+}
+
+export async function getLeadForCall(client: DashboardClient, callId: string): Promise<QueryResult<LeadInfo[]>> {
+  const { data, error } = await client
+    .from("leads")
+    .select(
+      "lead_id, lead_type, areas_of_interest, budget, timeline, preapproval_status, property_address, listing_status, urgency, callback_reason, follow_up_action"
+    )
+    .eq("call_id", callId);
+  return wrap(data as LeadInfo[] | null, error);
+}
+
+export async function getNotificationsForCall(
+  client: DashboardClient,
+  callId: string
+): Promise<QueryResult<NotificationInfo[]>> {
+  const { data, error } = await client
+    .from("notifications")
+    .select("notification_id, type, delivery_status, sent_time, failure_reason")
+    .eq("call_id", callId)
+    .order("type");
+  return wrap(data as NotificationInfo[] | null, error);
+}
+
+// The complete query surface, enumerated so the isolation test can
+// assert coverage: a function added above but not listed here fails the
+// test's completeness check (and vice versa).
+export const DASHBOARD_QUERIES = {
+  getMyBusiness,
+  listCalls,
+  getCallDetail,
+  getCallerForCall,
+  getLeadForCall,
+  getNotificationsForCall,
+} as const;
