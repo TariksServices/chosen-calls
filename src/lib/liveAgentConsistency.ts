@@ -89,6 +89,10 @@ export type LiveAgentEvaluationInputs = {
   agent: Record<string, unknown>;
   approvedVersionId: string | null;
   requiredDisclosurePhrase: string | null;
+  // The approved greeting text (businesses.greeting — itself pinned to
+  // CALL_GREETING by the env<->DB drift gate). null skips the equality
+  // check (callers without the value still get the disclosure checks).
+  approvedGreeting: string | null;
   // The approved recording/retention policy (businesses row values).
   callsRecorded: boolean;
   dataRetentionDays: number;
@@ -165,6 +169,23 @@ export function evaluateLiveAgent(inputs: LiveAgentEvaluationInputs): string[] {
       // opposite — a negated occurrence is never a valid disclosure.
       problems.push(
         `live first_message contains the disclosure phrase ("${phrase}") in a NEGATED form — it denies automation instead of disclosing it`
+      );
+    }
+  }
+
+  // 3b. Greeting binding (2026-08-24): the live first_message must equal
+  // the approved greeting text, not merely contain the disclosure
+  // phrase. Found by ear, not by this check: after the demo rebrand the
+  // agent still greeted with the OLD business name for hours while every
+  // check here stayed green, because "automated assistant" was present
+  // in both greetings. What callers hear first is approved wording, and
+  // drift in it must fail loudly. Whitespace-collapsed comparison — the
+  // ElevenLabs editor normalizes spacing without changing what is said.
+  if (typeof inputs.approvedGreeting === "string" && inputs.approvedGreeting.trim() !== "" && liveFirstMessage !== null) {
+    const collapse = (s: string): string => s.replace(/\s+/g, " ").trim();
+    if (collapse(liveFirstMessage) !== collapse(inputs.approvedGreeting)) {
+      problems.push(
+        `live first_message does not match the approved greeting text —\n  approved: ${collapse(inputs.approvedGreeting)}\n  live:     ${collapse(liveFirstMessage)}`
       );
     }
   }
@@ -408,7 +429,7 @@ async function checkLiveAgentConsistency(params: {
   const { data: businesses, error } = await supabase
     .from("businesses")
     .select(
-      "business_id, agent_id, approved_agent_version_id, required_automated_disclosure_phrase, calls_recorded, data_retention_days"
+      "business_id, agent_id, approved_agent_version_id, required_automated_disclosure_phrase, greeting, calls_recorded, data_retention_days"
     )
     .not("agent_id", "is", null);
   if (error) {
@@ -424,6 +445,7 @@ async function checkLiveAgentConsistency(params: {
     agent_id: string | null;
     approved_agent_version_id: string | null;
     required_automated_disclosure_phrase: string | null;
+    greeting: string | null;
     calls_recorded: boolean | null;
     data_retention_days: number | null;
   };
@@ -457,6 +479,7 @@ async function checkLiveAgentConsistency(params: {
     agent,
     approvedVersionId: business.approved_agent_version_id,
     requiredDisclosurePhrase: business.required_automated_disclosure_phrase,
+    approvedGreeting: business.greeting,
     callsRecorded: business.calls_recorded === true,
     dataRetentionDays: business.data_retention_days ?? 90,
     repoSpokenPrompt: repoSpokenPrompt(),
