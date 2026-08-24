@@ -1,0 +1,75 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { createSupabaseBrowserClient } from "../../lib/supabase/client";
+
+export default function SignupPage() {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    const supabase = createSupabaseBrowserClient();
+    const { error: signUpError } = await supabase.auth.signUp({ email, password });
+    if (signUpError) {
+      setError(signUpError.message);
+      setBusy(false);
+      return;
+    }
+    setDone(true);
+  }
+
+  if (done) {
+    return (
+      <main>
+        <h1>Check your email</h1>
+        <p className="notice">
+          We sent a confirmation link to <strong>{email}</strong>. Confirm your address, then{" "}
+          <Link href="/login">sign in</Link>.
+        </p>
+        <p className="muted">
+          Note: an account shows your business&apos;s calls only after it has been linked to your
+          business by the service operator. If you sign in and see no business, contact us — that
+          step hasn&apos;t happened yet.
+        </p>
+      </main>
+    );
+  }
+
+  return (
+    <main>
+      <h1>Create an account</h1>
+      <p className="muted">Checkmate AI Receptionist — client dashboard</p>
+      <form onSubmit={onSubmit}>
+        <label>
+          Email
+          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
+        </label>
+        <label>
+          Password
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            minLength={8}
+            autoComplete="new-password"
+          />
+        </label>
+        <button type="submit" disabled={busy}>
+          {busy ? "Creating…" : "Create account"}
+        </button>
+      </form>
+      {error !== null && <p className="error">{error}</p>}
+      <p className="muted">
+        Already have an account? <Link href="/login">Sign in</Link>
+      </p>
+    </main>
+  );
+}

@@ -1,0 +1,173 @@
+import Link from "next/link";
+import { createSupabaseServerClient } from "../../../lib/supabase/server";
+import {
+  getCallDetail,
+  getCallerForCall,
+  getLeadForCall,
+  getNotificationsForCall,
+} from "../../../lib/queries";
+
+export const dynamic = "force-dynamic";
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function formatWhen(iso: string | null): string {
+  if (iso === null) return "—";
+  return new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
+}
+
+// The transcript column is jsonb; render it as readable text without
+// pretending to know its exact shape.
+function transcriptText(transcript: unknown): string | null {
+  if (transcript === null || transcript === undefined) return null;
+  if (typeof transcript === "string") return transcript;
+  return JSON.stringify(transcript, null, 2);
+}
+
+export default async function CallDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  if (!UUID_PATTERN.test(id)) {
+    return notFoundView();
+  }
+  const supabase = await createSupabaseServerClient();
+
+  const detail = await getCallDetail(supabase, id);
+  if (detail.error !== null) {
+    return (
+      <main>
+        <h1>Something went wrong</h1>
+        <p className="error">Could not load this call right now. Try again in a minute.</p>
+      </main>
+    );
+  }
+  // Zero rows covers both "doesn't exist" and "not your business's call"
+  // — indistinguishable by design (RLS returns empty, never an
+  // existence-revealing error).
+  if (detail.data.length === 0) {
+    return notFoundView();
+  }
+  const call = detail.data[0];
+
+  const [caller, lead, notifications] = await Promise.all([
+    getCallerForCall(supabase, id),
+    getLeadForCall(supabase, id),
+    getNotificationsForCall(supabase, id),
+  ]);
+
+  const transcript = transcriptText(call.transcript);
+
+  return (
+    <main>
+      <p className="muted">
+        <Link href="/calls">← All calls</Link>
+      </p>
+      <h1>Call on {formatWhen(call.start_time)}</h1>
+      <p className="muted">
+        <span className="pill">{call.caller_category}</span> · {call.call_outcome} ·{" "}
+        {call.duration_seconds !== null ? `${call.duration_seconds}s` : "duration unknown"} · review:{" "}
+        {call.review_status}
+      </p>
+
+      <h2>Caller</h2>
+      {caller.error === null && caller.data.length > 0 ? (
+        <dl className="detail">
+          <dt>Name</dt>
+          <dd>{caller.data[0].name ?? "not given"}</dd>
+          <dt>Phone</dt>
+          <dd>{caller.data[0].phone ?? "—"}</dd>
+          <dt>Email</dt>
+          <dd>{caller.data[0].email ?? "—"}</dd>
+          <dt>Client status</dt>
+          <dd>{caller.data[0].existing_or_new ?? "—"}</dd>
+          <dt>Last contact</dt>
+          <dd>{formatWhen(caller.data[0].last_contact_at)}</dd>
+        </dl>
+      ) : (
+        <p className="muted">No caller profile linked to this call.</p>
+      )}
+
+      <h2>Lead details</h2>
+      {lead.error === null && lead.data.length > 0 ? (
+        <dl className="detail">
+          <dt>Type</dt>
+          <dd>{lead.data[0].lead_type}</dd>
+          <dt>Urgency</dt>
+          <dd>{lead.data[0].urgency ?? "—"}</dd>
+          <dt>Areas of interest</dt>
+          <dd>{lead.data[0].areas_of_interest ?? "—"}</dd>
+          <dt>Budget</dt>
+          <dd>{lead.data[0].budget ?? "—"}</dd>
+          <dt>Timeline</dt>
+          <dd>{lead.data[0].timeline ?? "—"}</dd>
+          <dt>Preapproval</dt>
+          <dd>{lead.data[0].preapproval_status ?? "—"}</dd>
+          <dt>Property</dt>
+          <dd>{lead.data[0].property_address ?? "—"}</dd>
+          <dt>Listing status</dt>
+          <dd>{lead.data[0].listing_status ?? "—"}</dd>
+          <dt>Callback reason</dt>
+          <dd>{lead.data[0].callback_reason ?? "—"}</dd>
+          <dt>Follow-up</dt>
+          <dd>{lead.data[0].follow_up_action ?? "—"}</dd>
+        </dl>
+      ) : (
+        <p className="muted">No lead record for this call.</p>
+      )}
+
+      <h2>Notifications</h2>
+      {notifications.error === null && notifications.data.length > 0 ? (
+        <table>
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th>Status</th>
+              <th>Sent</th>
+            </tr>
+          </thead>
+          <tbody>
+            {notifications.data.map((n) => (
+              <tr key={n.notification_id}>
+                <td>{n.type}</td>
+                <td>
+                  {n.delivery_status}
+                  {n.failure_reason !== null ? ` — ${n.failure_reason}` : ""}
+                </td>
+                <td>{formatWhen(n.sent_time)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="muted">No notifications for this call.</p>
+      )}
+
+      <h2>Summary</h2>
+      {call.summary !== null ? (
+        <p>{call.summary}</p>
+      ) : (
+        <p className="muted">Not stored — summary storage is disabled for your business.</p>
+      )}
+
+      <h2>Transcript</h2>
+      {transcript !== null ? (
+        <pre style={{ whiteSpace: "pre-wrap", background: "#f7f7f7", padding: "1rem", borderRadius: 4 }}>
+          {transcript}
+        </pre>
+      ) : (
+        <p className="muted">Not stored — transcript storage is disabled for your business.</p>
+      )}
+    </main>
+  );
+}
+
+function notFoundView() {
+  return (
+    <main>
+      <p className="muted">
+        <Link href="/calls">← All calls</Link>
+      </p>
+      <h1>Call not found</h1>
+      <p className="muted">This call doesn&apos;t exist or isn&apos;t part of your business.</p>
+    </main>
+  );
+}
