@@ -15,7 +15,8 @@
     "notifications:send": "tsx scripts/send-notifications.ts",
     "reconcile:conversations": "tsx scripts/reconcile-conversations.ts",
     "test": "vitest run",
-    "verify:dashboard-isolation": "tsx scripts/verify-dashboard-isolation.ts"
+    "verify:dashboard-isolation": "tsx scripts/verify-dashboard-isolation.ts",
+    "set:dashboard-password": "tsx scripts/set-dashboard-password.ts"
   },
   "repository": {
     "type": "git",
