@@ -33,7 +33,7 @@ function getRequiredEnv(name: string): string {
 const SUPABASE_URL = getRequiredEnv("SUPABASE_URL");
 const SUPABASE_ANON_KEY = getRequiredEnv("SUPABASE_ANON_KEY");
 
-function newAnonClient(): SupabaseClient<Database> {
+export function newAnonClient(): SupabaseClient<Database> {
   // A fresh instance per "user" — each keeps its own in-memory session
   // (or none, for the logged-out case) independently of the others.
   // persistSession: false since this is a script, not a browser; the
@@ -62,7 +62,7 @@ function record(step: string, description: string, pass: boolean, detail?: strin
 // Seed data captured per test business, used throughout
 // ---------------------------------------------------------------------------
 
-interface SeededBusiness {
+export interface SeededBusiness {
   label: "A" | "B";
   businessId: string;
   businessPhoneNumber: string;
@@ -90,7 +90,7 @@ interface SeededBusiness {
 // plain (non-cascading) business_id -> businesses FK, so `businesses`
 // itself must be deleted last, and pushing it FIRST (so it drains LAST)
 // guarantees that automatically, for both a full and a partial stack.
-type CleanupAction = {
+export type CleanupAction = {
   business: "A" | "B";
   resource: string;
   run: () => Promise<{ error: string | null }>;
@@ -98,7 +98,7 @@ type CleanupAction = {
 
 const CLIENT_SCOPED_TABLES = ["calls", "leads", "notifications", "callers"] as const;
 
-async function seedBusiness(
+export async function seedBusiness(
   label: "A" | "B",
   cleanupStack: CleanupAction[]
 ): Promise<SeededBusiness> {
@@ -666,6 +666,12 @@ async function main(): Promise<void> {
   }
 }
 
+// Run only when executed directly (`npm run verify:rls`) — the seeding
+// machinery above is also imported by verify-dashboard-isolation.ts,
+// which must not trigger this whole suite as an import side effect.
+if (require.main !== module) {
+  // imported as a library — do nothing
+} else {
 main()
   .then(() => {
     const failed = results.filter((r) => !r.pass);
@@ -686,3 +692,4 @@ main()
     console.error("\nRLS verification script crashed before completing:", err);
     process.exitCode = 1;
   });
+}
