@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SMS Notification Sign-Up — Checkmate AI Receptionist</title>
+<style>
+  body { font-family: Georgia, "Times New Roman", serif; max-width: 46rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; color: #1a1a1a; background: #ffffff; line-height: 1.6; }
+  h1 { font-size: 1.7rem; margin-bottom: 0.25rem; }
+  .updated { color: #555; font-size: 0.95rem; margin-bottom: 2rem; }
+  a { color: #1a4fa0; }
+  form { margin-top: 1.5rem; }
+  label { display: block; margin-top: 1.1rem; font-weight: bold; }
+  input[type="text"], input[type="tel"] {
+    display: block; width: 100%; max-width: 24rem; padding: 0.5rem;
+    margin-top: 0.3rem; font-size: 1rem; font-family: inherit;
+    border: 1px solid #999; border-radius: 4px; box-sizing: border-box;
+  }
+  .consent { display: flex; gap: 0.6rem; align-items: flex-start; margin-top: 1.5rem; font-weight: normal; }
+  .consent input { margin-top: 0.35rem; flex-shrink: 0; }
+  button {
+    margin-top: 1.5rem; padding: 0.6rem 1.6rem; font-size: 1rem;
+    font-family: inherit; background: #1a4fa0; color: #ffffff;
+    border: none; border-radius: 4px; cursor: pointer;
+  }
+  button:disabled { background: #9aa7bd; cursor: not-allowed; }
+  #confirmation { display: none; margin-top: 2rem; padding: 1rem; border: 1px solid #2e7d32; border-radius: 4px; background: #f0f7f0; }
+</style>
+</head>
+<body>
+<h1>SMS Notification Sign-Up</h1>
+<p class="updated">Checkmate AI Receptionist &middot; operated by Tarik Cil (sole proprietor)</p>
+
+<p>Checkmate AI Receptionist answers your business phone line with an AI
+agent and sends you a text message after each answered call, summarizing
+the caller and their request. Use this form to opt in to those SMS
+notifications for your business.</p>
+
+<form id="signup-form">
+  <label for="business-name">Business name
+    <input type="text" id="business-name" name="business_name" required autocomplete="organization">
+  </label>
+  <label for="contact-name">Contact name
+    <input type="text" id="contact-name" name="contact_name" required autocomplete="name">
+  </label>
+  <label for="mobile-number">Mobile number
+    <input type="tel" id="mobile-number" name="mobile_number" required autocomplete="tel" placeholder="+1 555 555 5555">
+  </label>
+
+  <label class="consent" for="sms-consent">
+    <input type="checkbox" id="sms-consent" name="sms_consent" required>
+    <span>I agree to receive text message notifications from Tarik Cil
+    about calls answered by my AI receptionist. Message frequency varies
+    based on my call volume. Message and data rates may apply. Reply STOP
+    to opt out or HELP for help. See
+    <a href="/privacy">Privacy Policy</a> and
+    <a href="/terms">Terms of Service</a>.</span>
+  </label>
+
+  <button type="submit" id="submit-btn" disabled>Sign up for SMS notifications</button>
+</form>
+
+<div id="confirmation" role="status">
+  <strong>Thank you — your sign-up was received.</strong><br>
+  You have opted in to SMS call notifications for your business. You can
+  opt out at any time by replying STOP to any message.
+</div>
+
+<script>
+  var form = document.getElementById("signup-form");
+  var consent = document.getElementById("sms-consent");
+  var submitBtn = document.getElementById("submit-btn");
+
+  // Consent is unchecked by default and required: the submit button stays
+  // disabled until the box is actively checked.
+  consent.addEventListener("change", function () {
+    submitBtn.disabled = !consent.checked;
+  });
+
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (!form.reportValidity() || !consent.checked) return;
+    form.style.display = "none";
+    document.getElementById("confirmation").style.display = "block";
+  });
+</script>
+</body>
+</html>
