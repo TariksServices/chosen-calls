@@ -150,7 +150,7 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
 
       <h2>Transcript</h2>
       {transcript !== null ? (
-        <pre style={{ whiteSpace: "pre-wrap", background: "#f7f7f7", padding: "1rem", borderRadius: 4 }}>
+        <pre style={{ whiteSpace: "pre-wrap", background: "#f3ecdc", padding: "1rem", borderRadius: 4 }}>
           {transcript}
         </pre>
       ) : (
