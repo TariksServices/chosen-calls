@@ -2,10 +2,11 @@
 
 ## Project Summary
 
-Checkmate AI Receptionist is an AI phone-answering system built for a real
-estate team, **Checkmate Group** (primary contact: **Bo**). The system:
+Checkmate AI Receptionist is an AI phone-answering platform for real
+estate businesses, built and operated by Tarik Cil (sole proprietor).
+The system:
 
-- Answers incoming calls to the business line.
+- Answers incoming calls to a business line.
 - Classifies each caller into one of: buyer, seller, existing client, vendor,
   wrong number, likely spam, or unclear.
 - Collects lead information from callers.
@@ -13,15 +14,26 @@ estate team, **Checkmate Group** (primary contact: **Bo**). The system:
 - Collects caller info and promises a callback — **the pilot has no live
   in-call transfer** (see "Decisions Already Made" below).
 - Saves all call data to a database.
-- Sends Bo a notification after each qualified call.
+- Sends the business owner a notification after each qualified call.
 
-This started as a pilot for one business (Checkmate Group) and is now
-expanding into a **multi-tenant platform**: multiple client businesses will
-each sign in through a web app with their own account, their own
-ElevenLabs agent/phone number, and their own fully isolated view of their
-calls, transcripts, and caller information — completely separated from
-every other client's data. Checkmate Group (Bo) is the first client
-business. See hard rules below.
+**Client status (2026-08-24): there is currently NO live client.** The
+original pilot client, Checkmate Group (contact: Bo), is no longer a
+client. The live ElevenLabs agent now runs a **neutral demo identity —
+"Harborview Realty" with fictional team lead "Alex"** (both invented,
+for prospect demos only; never present them as a real business). The
+`callback_from_bo` / `bo_requested_transfer` classification labels are
+code-facing identifiers and deliberately keep their original names.
+"Checkmate AI Receptionist" remains the PRODUCT brand (legal pages, A2P
+registration, dashboard) — it is unrelated to the departed client
+despite the similar name.
+
+The platform is **multi-tenant**: client businesses each sign in through
+the web dashboard with their own account, their own ElevenLabs
+agent/phone number, and a fully isolated view of their calls and caller
+information — completely separated from every other client's data. See
+hard rules below. Known blocker before onboarding a real client: the
+config↔DB consistency gate assumes exactly one businesses row and must
+be redesigned per-tenant first.
 
 ## Hard Engineering Rules
 
@@ -60,24 +72,30 @@ business. See hard rules below.
   the start of pre-launch (~$1/mo each, ~$3/mo total) — a deliberate,
   small, accepted cost (decided 2026-08-10): running the real workers
   during pre-launch testing lets the full system, including actual
-  notification delivery, be exercised end-to-end before Bo goes live,
-  instead of the workers' first real runs happening in production.
+  notification delivery, be exercised end-to-end before any client goes
+  live, instead of the workers' first real runs happening in production.
   Service shape in `render.yaml`; secrets entered only in the Render
   dashboard. Vercel was considered and rejected: its free tier prohibits
   commercial use and Pro costs more than Render while requiring a
   serverless restructure.
 - **Database:** Supabase.
 - **No live in-call transfer for the pilot.** All caller types (buyer,
-  seller, existing client, callback-from-Bo, Bo-requested) get the same
-  outcome: the AI collects their info, tells them a callback is coming, and
-  ends the call — never a live handoff. This isn't a product preference;
+  seller, existing client, callback-from-owner, owner-requested) get the
+  same outcome: the AI collects their info, tells them a callback is
+  coming, and ends the call — never a live handoff. This isn't a product preference;
   it's because ElevenLabs does not currently offer a documented way to
   authenticate a mid-call action, which any live transfer would have to be
   built on (confirmed across multiple research rounds). See
   [ARCHITECTURE.md](ARCHITECTURE.md) and [PILOT_CONFIG.md](PILOT_CONFIG.md)
   for the full reasoning.
 
-## Decisions Still Open (Section 20 — from Bo)
+## Decisions Still Open (Section 20 — the next real client's onboarding questionnaire)
+
+These were originally Bo's open questions. With no current client, they
+now define the **onboarding questionnaire for the next real client**:
+every one of these must be answered by that client (and reflected in
+config, the agent prompt, and their sign-off fingerprints) before their
+go-live. Until then, the demo identity runs with placeholder answers.
 
 ### Call handling
 - Should the AI answer every call, missed calls, after-hours calls, or a separate number?
@@ -99,14 +117,14 @@ moved under Notifications below (backup notification recipient).
 - SMS, email, or both?
 - Which calls should generate notifications?
 - Who should receive them?
-- Should another team member receive backup notifications, in case Bo
-  doesn't see or respond to the primary one?
+- Should another team member receive backup notifications, in case the
+  primary recipient doesn't see or respond?
 - What counts as urgent?
 
 ### Buyer qualification
 - Which questions are required?
 - Which questions are optional?
-- Does Bo want to ask whether the buyer already has an agent?
+- Does the client want to ask whether the buyer already has an agent?
 - What makes a buyer a qualified lead?
 
 ### Seller qualification
@@ -122,7 +140,7 @@ moved under Notifications below (backup notification recipient).
 ### Appointments and CRM
 - Should the AI schedule appointments?
 - What calendar system is used?
-- Does Bo use a CRM?
+- Does the client use a CRM?
 - Should leads automatically enter the CRM?
 
 ### Volume and cost
@@ -134,4 +152,4 @@ moved under Notifications below (backup notification recipient).
 ### Data
 - How long should transcripts and recordings be retained?
 - Who may view call information?
-- Does Bo need recordings, transcripts, or only summaries?
+- Does the client need recordings, transcripts, or only summaries?
