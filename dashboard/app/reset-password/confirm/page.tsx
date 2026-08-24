@@ -1,14 +1,28 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
 import { createSupabaseBrowserClient } from "../../../lib/supabase/client";
 
-// Landed on from the emailed reset link — Supabase has already signed
-// the visitor into a recovery session by the time they arrive here, so
-// updateUser sets the new password for that session's user.
+// Landed on from the emailed reset link. Two supported arrivals:
+//   1. token_hash + type=recovery in the query string (our customized
+//      email template): the token is redeemed ONLY inside the submit
+//      handler — an email scanner prefetching the link consumes
+//      nothing, which is the whole point (Gmail's link scanner was
+//      eating the default one-time links before the user could click).
+//   2. The Supabase default flow, where the visitor already arrives
+//      with a recovery session: updateUser alone suffices.
 export default function ResetPasswordConfirmPage() {
+  return (
+    <Suspense>
+      <ResetPasswordConfirmForm />
+    </Suspense>
+  );
+}
+
+function ResetPasswordConfirmForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -18,6 +32,22 @@ export default function ResetPasswordConfirmPage() {
     setBusy(true);
     setError(null);
     const supabase = createSupabaseBrowserClient();
+
+    const tokenHash = searchParams.get("token_hash");
+    if (tokenHash !== null) {
+      const { error: verifyError } = await supabase.auth.verifyOtp({
+        type: "recovery",
+        token_hash: tokenHash,
+      });
+      if (verifyError) {
+        setError(
+          "This reset link is no longer valid — it may have been used or expired. Request a new one from the sign-in page."
+        );
+        setBusy(false);
+        return;
+      }
+    }
+
     const { error: updateError } = await supabase.auth.updateUser({ password });
     if (updateError) {
       setError(
