@@ -269,7 +269,17 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const server = Fastify({ logger: true });
+  // trustProxy: Render terminates TLS at its load balancer and forwards
+  // with X-Forwarded-For; without this, request.ip is the balancer's
+  // address for EVERY client, which collapsed the per-IP consent rate
+  // limit into one global bucket (found live 2026-08-24 — the fifth
+  // visitor ever would have been rate-limited). Known limitation: `true`
+  // trusts the leftmost X-Forwarded-For entry, which a client can spoof
+  // to rotate rate-limit buckets — acceptable because the limiter is a
+  // junk-volume bound, not a security boundary (validation, the canonical
+  // consent-text match, and the honeypot are the real guards; nothing
+  // else in the codebase keys off request.ip).
+  const server = Fastify({ logger: true, trustProxy: true });
 
   // Enforced guard, not a comment: while configuration is invalid OR
   // Supabase is unreachable, no route other than /health may run — this
