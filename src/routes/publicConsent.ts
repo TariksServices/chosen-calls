@@ -5,9 +5,16 @@
  *
  * This is the codebase's FIRST public, unauthenticated write path into
  * the database, and it is deliberately narrow:
- *   - CORS is locked to the one origin that hosts the form; the
- *     browser preflight for any other site is refused. (CORS protects
- *     browsers, not curl — the layers below assume hostile input.)
+ *   - A row written here is NOT consent evidence by itself: nothing at
+ *     this endpoint proves the number's holder made the submission
+ *     (audit, 2026-08-24). Rows are stored verification_status
+ *     'unverified' and only flip to 'verified' when the submitter
+ *     proves control of the number via SMS code (Twilio Verify). Only
+ *     'verified' rows may ever be cited as consent evidence.
+ *   - Origin is enforced server-side (originRejected): a present-but-
+ *     wrong Origin header is a 403. The CORS headers additionally make
+ *     browsers refuse cross-origin POSTs; they constrain nothing but
+ *     browsers.
  *   - Every field is validated and length-capped server-side; the
  *     phone number must normalize to E.164 (normalizePhoneNumber's
  *     strict rules) or the submission is rejected.
@@ -18,11 +25,12 @@
  *     recording consent to unapproved wording.
  *   - A hidden honeypot field ("website") rejects trivial form bots
  *     with a 200 that records nothing — no signal back to the bot.
- *   - Per-IP rate limiting (in-memory sliding window) bounds junk
- *     writes from a single source. In-memory is accepted: a restart
- *     resetting the window is harmless for this table (worst case a
- *     few extra rows), unlike the live-agent blind streak which needed
- *     durable state.
+ *   - Per-IP rate limiting (in-memory sliding window, applied AFTER
+ *     validation, keyed on the spoof-resistant rightmost X-Forwarded-For
+ *     entry) bounds junk writes from a single source. In-memory is
+ *     accepted: a restart resetting the window is harmless for this
+ *     table (worst case a few extra rows), unlike the live-agent blind
+ *     streak which needed durable state.
  *
  * The global onRequest gates in src/index.ts (config validity, Supabase
  * reachability, config↔DB drift, live-agent consistency) apply to this
@@ -109,7 +117,27 @@ export function validateConsentSubmission(body: unknown): ConsentValidationResul
   return { ok: true, submission: { businessName, contactName, mobileNumber, consentText } };
 }
 
-// Sliding-window per-IP rate limit. Exported with a reset for tests.
+// Rate-limit key: the RIGHTMOST X-Forwarded-For entry — the one Render's
+// own proxy appended, i.e. the TCP peer that actually connected to
+// Render. Client-supplied X-Forwarded-For values sit to the LEFT of it
+// (and are what Fastify's trustProxy:true request.ip returns), so keying
+// on the rightmost entry means an attacker can neither rotate fake IPs
+// to dodge the limit nor pre-fill a victim IP's bucket by spoofing the
+// header (audit, 2026-08-24). Falls back to the socket address when the
+// header is absent (local dev, direct connections).
+export function rateLimitClientIp(xffHeader: unknown, socketAddress: string): string {
+  const raw = Array.isArray(xffHeader) ? xffHeader[xffHeader.length - 1] : xffHeader;
+  if (typeof raw !== "string" || raw.trim() === "") {
+    return socketAddress;
+  }
+  const entries = raw.split(",");
+  const rightmost = entries[entries.length - 1]?.trim() ?? "";
+  return rightmost !== "" ? rightmost : socketAddress;
+}
+
+// Sliding-window per-IP rate limit — a junk-volume bound, not a security
+// boundary (validation + the canonical consent-text match + the honeypot
+// are the real guards). Exported with a reset for tests.
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
 const RATE_LIMIT_MAX_PER_WINDOW = 5;
 const submissionTimesByIp = new Map<string, number[]>();
@@ -130,11 +158,26 @@ export function resetConsentRateLimitForTests(): void {
   submissionTimesByIp.clear();
 }
 
+// What these headers do and do not do: a fixed Access-Control-Allow-Origin
+// makes BROWSERS refuse cross-origin JSON POSTs from any other site (their
+// preflight comparison fails). They constrain nothing else — curl and
+// scripts ignore CORS entirely. Server-side enforcement is originRejected
+// below; the durable guarantee that a row means anything is the SMS
+// verification status, not either of these.
 function applyCorsHeaders(reply: { header: (name: string, value: string) => unknown }): void {
   reply.header("Access-Control-Allow-Origin", CONSENT_FORM_ORIGIN);
   reply.header("Access-Control-Allow-Methods", "POST, OPTIONS");
   reply.header("Access-Control-Allow-Headers", "Content-Type");
   reply.header("Vary", "Origin");
+}
+
+// Server-side Origin enforcement: a present-but-wrong Origin header is
+// rejected outright. An ABSENT Origin is allowed — browsers always send
+// one on cross-site POSTs, so absent means a non-browser client, which
+// could trivially forge any Origin anyway; rejecting absence would add
+// no security while breaking curl-based operational checks.
+export function originRejected(originHeader: unknown): boolean {
+  return typeof originHeader === "string" && originHeader !== "" && originHeader !== CONSENT_FORM_ORIGIN;
 }
 
 export type PublicConsentRouteDeps = {
@@ -154,8 +197,8 @@ export async function publicConsentRoutes(
     applyCorsHeaders(reply);
     const log = request.log;
 
-    if (consentRateLimitExceeded(request.ip, Date.now())) {
-      return reply.code(429).send({ error: "too many submissions — try again later" });
+    if (originRejected(request.headers.origin)) {
+      return reply.code(403).send({ error: "origin not allowed" });
     }
 
     const result = validateConsentSubmission(request.body);
@@ -165,6 +208,14 @@ export async function publicConsentRoutes(
         return reply.code(200).send({ recorded: true });
       }
       return reply.code(400).send({ error: result.error });
+    }
+
+    // After validation (audit, 2026-08-24): malformed junk never consumes
+    // quota, so a garbage flood can't starve a real visitor's bucket —
+    // and the key derivation above makes the bucket itself unspoofable.
+    const rateLimitIp = rateLimitClientIp(request.headers["x-forwarded-for"], request.socket.remoteAddress ?? "unknown");
+    if (consentRateLimitExceeded(rateLimitIp, Date.now())) {
+      return reply.code(429).send({ error: "too many submissions — try again later" });
     }
 
     // Same dynamic-require posture as the webhook route: missing Supabase
@@ -188,6 +239,9 @@ export async function publicConsentRoutes(
       contact_name: submission.contactName,
       mobile_number: submission.mobileNumber,
       consent_text: submission.consentText,
+      // Explicit, not just the column default: this row proves nothing
+      // about the number's holder until SMS verification flips it.
+      verification_status: "unverified",
     });
     if (error) {
       // Field names only — no caller-provided values in logs.
