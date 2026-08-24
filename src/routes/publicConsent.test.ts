@@ -125,6 +125,15 @@ describe("originRejected", () => {
     expect(originRejected(undefined)).toBe(false);
     expect(originRejected("")).toBe(false);
   });
+
+  it("allows every allowlisted origin — real domain, www, and vercel fallback", () => {
+    expect(originRejected("https://chosencalls.com")).toBe(false);
+    expect(originRejected("https://www.chosencalls.com")).toBe(false);
+    expect(originRejected("https://checkmate-legal-the-estates.vercel.app")).toBe(false);
+    // Lookalikes still rejected
+    expect(originRejected("https://chosencalls.com.evil.example")).toBe(true);
+    expect(originRejected("http://chosencalls.com")).toBe(true);
+  });
 });
 
 describe("rateLimitClientIp", () => {

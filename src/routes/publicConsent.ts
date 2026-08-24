@@ -57,7 +57,18 @@ export const CANONICAL_CONSENT_TEXT =
   "on my call volume. Message and data rates may apply. Reply STOP to " +
   "opt out or HELP for help. See Privacy Policy and Terms of Service.";
 
-export const CONSENT_FORM_ORIGIN = "https://checkmate-legal-the-estates.vercel.app";
+// Origins allowed to submit the consent form. chosencalls.com is the
+// real domain (2026-08-24); the .vercel.app origin stays valid so the
+// old URL keeps working during and after the move (it remains the
+// project's fallback address).
+export const CONSENT_FORM_ORIGINS = [
+  "https://chosencalls.com",
+  "https://www.chosencalls.com",
+  "https://checkmate-legal-the-estates.vercel.app",
+] as const;
+// Primary origin, used for the CORS header when a request carries no
+// recognizable Origin (non-browser clients — the header is inert there).
+export const CONSENT_FORM_ORIGIN = CONSENT_FORM_ORIGINS[0];
 
 const MAX_NAME_LENGTH = 200;
 const MAX_CONSENT_TEXT_LENGTH = 1000;
@@ -232,8 +243,18 @@ export function resetConsentRateLimitForTests(): void {
 // scripts ignore CORS entirely. Server-side enforcement is originRejected
 // below; the durable guarantee that a row means anything is the SMS
 // verification status, not either of these.
-function applyCorsHeaders(reply: { header: (name: string, value: string) => unknown }): void {
-  reply.header("Access-Control-Allow-Origin", CONSENT_FORM_ORIGIN);
+function applyCorsHeaders(
+  reply: { header: (name: string, value: string) => unknown },
+  requestOrigin: unknown
+): void {
+  // Echo the request's origin only when it is allowlisted; otherwise the
+  // primary origin — browsers on any other site fail their CORS
+  // comparison either way.
+  const allowed =
+    typeof requestOrigin === "string" && (CONSENT_FORM_ORIGINS as readonly string[]).includes(requestOrigin)
+      ? requestOrigin
+      : CONSENT_FORM_ORIGIN;
+  reply.header("Access-Control-Allow-Origin", allowed);
   reply.header("Access-Control-Allow-Methods", "POST, OPTIONS");
   reply.header("Access-Control-Allow-Headers", "Content-Type");
   reply.header("Vary", "Origin");
@@ -245,7 +266,11 @@ function applyCorsHeaders(reply: { header: (name: string, value: string) => unkn
 // could trivially forge any Origin anyway; rejecting absence would add
 // no security while breaking curl-based operational checks.
 export function originRejected(originHeader: unknown): boolean {
-  return typeof originHeader === "string" && originHeader !== "" && originHeader !== CONSENT_FORM_ORIGIN;
+  return (
+    typeof originHeader === "string" &&
+    originHeader !== "" &&
+    !(CONSENT_FORM_ORIGINS as readonly string[]).includes(originHeader)
+  );
 }
 
 export type PublicConsentRouteDeps = {
@@ -280,12 +305,12 @@ export async function publicConsentRoutes(
   opts: { deps?: PublicConsentRouteDeps } = {}
 ): Promise<void> {
   app.options("/public/sms-consent", async (_request, reply) => {
-    applyCorsHeaders(reply);
+    applyCorsHeaders(reply, _request.headers.origin);
     return reply.code(204).send();
   });
 
   app.post("/public/sms-consent", async (request, reply) => {
-    applyCorsHeaders(reply);
+    applyCorsHeaders(reply, request.headers.origin);
     const log = request.log;
 
     if (originRejected(request.headers.origin)) {
@@ -358,12 +383,12 @@ export async function publicConsentRoutes(
   });
 
   app.options("/public/sms-consent/verify", async (_request, reply) => {
-    applyCorsHeaders(reply);
+    applyCorsHeaders(reply, _request.headers.origin);
     return reply.code(204).send();
   });
 
   app.post("/public/sms-consent/verify", async (request, reply) => {
-    applyCorsHeaders(reply);
+    applyCorsHeaders(reply, request.headers.origin);
     const log = request.log;
 
     if (originRejected(request.headers.origin)) {
