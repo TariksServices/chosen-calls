@@ -4,6 +4,7 @@ import {
   getCallDetail,
   getCallerForCall,
   getLeadForCall,
+  getMyBusiness,
   getNotificationsForCall,
 } from "../../../lib/queries";
 
@@ -11,9 +12,9 @@ export const dynamic = "force-dynamic";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function formatWhen(iso: string | null): string {
+function formatWhen(iso: string | null, timeZone: string): string {
   if (iso === null) return "—";
-  return new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
+  return new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short", timeZone });
 }
 
 // The transcript column is jsonb; render it as readable text without
@@ -48,11 +49,13 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
   }
   const call = detail.data[0];
 
-  const [caller, lead, notifications] = await Promise.all([
+  const [caller, lead, notifications, business] = await Promise.all([
     getCallerForCall(supabase, id),
     getLeadForCall(supabase, id),
     getNotificationsForCall(supabase, id),
+    getMyBusiness(supabase),
   ]);
+  const timeZone = business.error === null ? (business.data[0]?.time_zone ?? "America/New_York") : "America/New_York";
 
   const transcript = transcriptText(call.transcript);
 
@@ -61,7 +64,7 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
       <p className="muted">
         <Link href="/calls">← All calls</Link>
       </p>
-      <h1>Call on {formatWhen(call.start_time)}</h1>
+      <h1>Call on {formatWhen(call.start_time, timeZone)}</h1>
       <p className="muted">
         <span className="pill">{call.caller_category}</span> · {call.call_outcome} ·{" "}
         {call.duration_seconds !== null ? `${call.duration_seconds}s` : "duration unknown"} · review:{" "}
@@ -80,7 +83,7 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
           <dt>Client status</dt>
           <dd>{caller.data[0].existing_or_new ?? "—"}</dd>
           <dt>Last contact</dt>
-          <dd>{formatWhen(caller.data[0].last_contact_at)}</dd>
+          <dd>{formatWhen(caller.data[0].last_contact_at, timeZone)}</dd>
         </dl>
       ) : (
         <p className="muted">No caller profile linked to this call.</p>
@@ -132,7 +135,7 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
                   {n.delivery_status}
                   {n.failure_reason !== null ? ` — ${n.failure_reason}` : ""}
                 </td>
-                <td>{formatWhen(n.sent_time)}</td>
+                <td>{formatWhen(n.sent_time, timeZone)}</td>
               </tr>
             ))}
           </tbody>
