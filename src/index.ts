@@ -4,6 +4,7 @@ import dotenv from "dotenv";
 import Fastify from "fastify";
 import { getConfigState, getHealthResponse, healthRoutes, initializeConfig } from "./routes/health";
 import { webhookRoutes } from "./routes/webhooks";
+import { publicConsentRoutes } from "./routes/publicConsent";
 
 const DEFAULT_PORT = 3000;
 const MIN_PORT = 1;
@@ -407,6 +408,13 @@ async function main(): Promise<void> {
   // regardless of what it does internally. See src/routes/webhooks.ts's
   // own header comment for what this route validates beyond that.
   server.register(webhookRoutes);
+
+  // Public SMS-consent recording for the /signup opt-in form — the one
+  // unauthenticated write path (see src/routes/publicConsent.ts header
+  // for its containment: origin-locked CORS, strict validation, canonical
+  // consent-text match, honeypot, per-IP rate limit). Behind the same
+  // onRequest gates as everything else.
+  server.register(publicConsentRoutes);
 
   if (configState.status === "error") {
     // Only reachable when isLocalEnvironment is true — a deployed or

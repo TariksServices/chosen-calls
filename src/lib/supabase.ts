@@ -603,6 +603,27 @@ export type OperationalStateRow = {
   updated_at: string;
 };
 
+// A2P SMS opt-in evidence rows (20260824100000) — written only by the
+// backend's POST /public/sms-consent; consent_text is the exact
+// disclosure shown at submission time.
+export type SmsConsentRecordsRow = {
+  consent_id: string;
+  business_name: string;
+  contact_name: string;
+  mobile_number: string;
+  consent_text: string;
+  consented_at: string;
+  source: string;
+};
+export type SmsConsentRecordsInsert = {
+  business_name: string;
+  contact_name: string;
+  mobile_number: string;
+  consent_text: string;
+  consented_at?: string;
+  source?: string;
+};
+
 export interface Database {
   public: {
     Tables: {
@@ -661,6 +682,12 @@ export interface Database {
         Row: ReconciliationStateRow;
         Insert: ReconciliationStateRow;
         Update: Partial<ReconciliationStateRow>;
+        Relationships: [];
+      };
+      sms_consent_records: {
+        Row: SmsConsentRecordsRow;
+        Insert: SmsConsentRecordsInsert;
+        Update: Partial<SmsConsentRecordsRow>;
         Relationships: [];
       };
     };

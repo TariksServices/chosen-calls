@@ -1,0 +1,115 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  CANONICAL_CONSENT_TEXT,
+  collapseWhitespace,
+  consentRateLimitExceeded,
+  resetConsentRateLimitForTests,
+  validateConsentSubmission,
+} from "./publicConsent";
+
+const validBody = {
+  business_name: "Checkmate Group",
+  contact_name: "Bo Example",
+  mobile_number: "+15551234567",
+  consent_text: CANONICAL_CONSENT_TEXT,
+  sms_consent: true,
+};
+
+describe("validateConsentSubmission", () => {
+  it("accepts a valid submission and normalizes fields", () => {
+    const result = validateConsentSubmission({
+      ...validBody,
+      business_name: "  Checkmate   Group ",
+      mobile_number: "(555) 123-4567",
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.submission.businessName).toBe("Checkmate Group");
+      expect(result.submission.mobileNumber).toBe("+15551234567");
+      expect(result.submission.consentText).toBe(CANONICAL_CONSENT_TEXT);
+    }
+  });
+
+  it("accepts the consent text with rendered-page whitespace (newlines, doubled spaces)", () => {
+    const rendered = CANONICAL_CONSENT_TEXT.replace(/ /g, (m, i) => (i % 40 === 0 ? "\n  " : m));
+    const result = validateConsentSubmission({ ...validBody, consent_text: rendered });
+    expect(result.ok).toBe(true);
+  });
+
+  it("rejects consent text that differs from the approved disclosure", () => {
+    const result = validateConsentSubmission({
+      ...validBody,
+      consent_text: CANONICAL_CONSENT_TEXT.replace("STOP", "UNSUBSCRIBE"),
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok && "error" in result) {
+      expect(result.error).toContain("approved disclosure");
+    }
+  });
+
+  it("rejects a missing or unchecked consent flag", () => {
+    expect(validateConsentSubmission({ ...validBody, sms_consent: false }).ok).toBe(false);
+    const withoutFlag: Record<string, unknown> = { ...validBody };
+    delete withoutFlag.sms_consent;
+    expect(validateConsentSubmission(withoutFlag).ok).toBe(false);
+  });
+
+  it("rejects an unnormalizable phone number", () => {
+    const result = validateConsentSubmission({ ...validBody, mobile_number: "555-123" });
+    expect(result.ok).toBe(false);
+  });
+
+  it("rejects missing names and non-object bodies", () => {
+    expect(validateConsentSubmission({ ...validBody, business_name: "  " }).ok).toBe(false);
+    expect(validateConsentSubmission({ ...validBody, contact_name: undefined }).ok).toBe(false);
+    expect(validateConsentSubmission(null).ok).toBe(false);
+    expect(validateConsentSubmission("string").ok).toBe(false);
+    expect(validateConsentSubmission([validBody]).ok).toBe(false);
+  });
+
+  it("rejects oversized fields", () => {
+    expect(validateConsentSubmission({ ...validBody, business_name: "x".repeat(201) }).ok).toBe(false);
+    expect(
+      validateConsentSubmission({ ...validBody, consent_text: CANONICAL_CONSENT_TEXT + "x".repeat(1000) }).ok
+    ).toBe(false);
+  });
+
+  it("silently drops honeypot submissions without an error message", () => {
+    const result = validateConsentSubmission({ ...validBody, website: "https://spam.example.com" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect("silentDrop" in result && result.silentDrop).toBe(true);
+      expect("error" in result).toBe(false);
+    }
+  });
+});
+
+describe("consentRateLimitExceeded", () => {
+  beforeEach(() => {
+    resetConsentRateLimitForTests();
+  });
+
+  it("allows five submissions per hour per IP, then blocks the sixth", () => {
+    const now = 1_000_000_000;
+    for (let i = 0; i < 5; i++) {
+      expect(consentRateLimitExceeded("1.2.3.4", now + i)).toBe(false);
+    }
+    expect(consentRateLimitExceeded("1.2.3.4", now + 10)).toBe(true);
+    // A different IP is unaffected.
+    expect(consentRateLimitExceeded("5.6.7.8", now + 10)).toBe(false);
+  });
+
+  it("frees the slot after the window slides past old submissions", () => {
+    const now = 1_000_000_000;
+    for (let i = 0; i < 5; i++) {
+      expect(consentRateLimitExceeded("1.2.3.4", now + i)).toBe(false);
+    }
+    expect(consentRateLimitExceeded("1.2.3.4", now + 60 * 60 * 1000 + 100)).toBe(false);
+  });
+});
+
+describe("collapseWhitespace", () => {
+  it("collapses runs of whitespace and trims", () => {
+    expect(collapseWhitespace("  a\n\n b\tc  ")).toBe("a b c");
+  });
+});

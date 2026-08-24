@@ -47,9 +47,16 @@ notifications for your business.</p>
     <input type="tel" id="mobile-number" name="mobile_number" required autocomplete="tel" placeholder="+1 555 555 5555">
   </label>
 
+  <!-- Honeypot: hidden from real users; bots that fill it are dropped. -->
+  <div style="position:absolute; left:-9999px;" aria-hidden="true">
+    <label for="website">Website
+      <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
+    </label>
+  </div>
+
   <label class="consent" for="sms-consent">
     <input type="checkbox" id="sms-consent" name="sms_consent" required>
-    <span>I agree to receive text message notifications from Tarik Cil
+    <span id="consent-text">I agree to receive text message notifications from Tarik Cil
     about calls answered by my AI receptionist. Message frequency varies
     based on my call volume. Message and data rates may apply. Reply STOP
     to opt out or HELP for help. See
@@ -61,15 +68,23 @@ notifications for your business.</p>
 </form>
 
 <div id="confirmation" role="status">
-  <strong>Thank you — your sign-up was received.</strong><br>
+  <strong>Thank you — your opt-in has been recorded.</strong><br>
   You have opted in to SMS call notifications for your business. You can
   opt out at any time by replying STOP to any message.
+</div>
+
+<div id="submit-error" role="alert" style="display:none; margin-top:2rem; padding:1rem; border:1px solid #b3261e; border-radius:4px; background:#fdf2f1;">
+  <strong>Sorry — we couldn't record your sign-up right now.</strong><br>
+  Please try again in a few minutes, or email
+  <a href="mailto:tarikcil.us@gmail.com">tarikcil.us@gmail.com</a>.
 </div>
 
 <script>
   var form = document.getElementById("signup-form");
   var consent = document.getElementById("sms-consent");
   var submitBtn = document.getElementById("submit-btn");
+  var errorBox = document.getElementById("submit-error");
+  var CONSENT_ENDPOINT = "https://checkmate-ai-receptionist.onrender.com/public/sms-consent";
 
   // Consent is unchecked by default and required: the submit button stays
   // disabled until the box is actively checked.
@@ -80,8 +95,44 @@ notifications for your business.</p>
   form.addEventListener("submit", function (e) {
     e.preventDefault();
     if (!form.reportValidity() || !consent.checked) return;
-    form.style.display = "none";
-    document.getElementById("confirmation").style.display = "block";
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Submitting…";
+    errorBox.style.display = "none";
+
+    // The consent_text sent is the text actually rendered on this page
+    // (whitespace-collapsed); the server rejects the submission if it
+    // does not match the approved disclosure wording exactly.
+    var renderedConsentText = document
+      .getElementById("consent-text")
+      .textContent.replace(/\s+/g, " ")
+      .trim();
+
+    fetch(CONSENT_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        business_name: document.getElementById("business-name").value,
+        contact_name: document.getElementById("contact-name").value,
+        mobile_number: document.getElementById("mobile-number").value,
+        consent_text: renderedConsentText,
+        sms_consent: true,
+        website: document.getElementById("website").value
+      })
+    })
+      .then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      })
+      .then(function () {
+        // Confirmation only after the server actually recorded it.
+        form.style.display = "none";
+        document.getElementById("confirmation").style.display = "block";
+      })
+      .catch(function () {
+        errorBox.style.display = "block";
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Sign up for SMS notifications";
+      });
   });
 </script>
 </body>
