@@ -42,6 +42,10 @@
 import type { FastifyInstance } from "fastify";
 import { normalizePhoneNumber } from "../lib/postCallExtraction";
 import type { supabase as SupabaseClientInstance } from "../lib/supabase";
+import type {
+  startSmsVerification as StartSmsVerificationFn,
+  checkSmsVerification as CheckSmsVerificationFn,
+} from "../lib/twilioVerify";
 
 // Must stay in sync with the consent label in legal-site/signup.html —
 // the endpoint rejects submissions whose rendered text differs, so a
@@ -154,8 +158,72 @@ export function consentRateLimitExceeded(ip: string, nowMs: number): boolean {
   return false;
 }
 
+// Code-entry attempts get their own, more generous bucket (legitimate
+// users may need a few tries across resends); Twilio Verify additionally
+// enforces its own per-verification attempt limit and 10-minute expiry.
+const VERIFY_ATTEMPT_MAX_PER_WINDOW = 15;
+const verifyAttemptTimesByIp = new Map<string, number[]>();
+
+export function verifyAttemptLimitExceeded(ip: string, nowMs: number): boolean {
+  const cutoff = nowMs - RATE_LIMIT_WINDOW_MS;
+  const times = (verifyAttemptTimesByIp.get(ip) ?? []).filter((t) => t > cutoff);
+  if (times.length >= VERIFY_ATTEMPT_MAX_PER_WINDOW) {
+    verifyAttemptTimesByIp.set(ip, times);
+    return true;
+  }
+  times.push(nowMs);
+  verifyAttemptTimesByIp.set(ip, times);
+  return false;
+}
+
+// SMS-pumping circuit breaker: each verification start sends a real SMS
+// that costs money, making this endpoint a toll-fraud target. A global
+// daily cap bounds the worst case regardless of IP rotation. In-memory
+// (resets on restart) is accepted — the cap is a cost bound, not an
+// exact quota, and legitimate volume is nowhere near it.
+const VERIFICATION_STARTS_PER_DAY_MAX = 100;
+let verificationStartDay = "";
+let verificationStartCount = 0;
+
+export function verificationStartCapExceeded(now: Date): boolean {
+  const day = now.toISOString().slice(0, 10);
+  if (day !== verificationStartDay) {
+    verificationStartDay = day;
+    verificationStartCount = 0;
+  }
+  if (verificationStartCount >= VERIFICATION_STARTS_PER_DAY_MAX) {
+    return true;
+  }
+  verificationStartCount += 1;
+  return false;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CODE_PATTERN = /^\d{4,8}$/;
+
+export type VerifyRequestValidation = { ok: true; consentId: string; code: string } | { ok: false; error: string };
+
+export function validateVerifyRequest(body: unknown): VerifyRequestValidation {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "body must be a JSON object" };
+  }
+  const record = body as Record<string, unknown>;
+  const consentId = typeof record.consent_id === "string" ? record.consent_id.trim() : "";
+  const code = typeof record.code === "string" ? record.code.trim() : "";
+  if (!UUID_PATTERN.test(consentId)) {
+    return { ok: false, error: "consent_id must be a UUID" };
+  }
+  if (!CODE_PATTERN.test(code)) {
+    return { ok: false, error: "code must be 4-8 digits" };
+  }
+  return { ok: true, consentId, code };
+}
+
 export function resetConsentRateLimitForTests(): void {
   submissionTimesByIp.clear();
+  verifyAttemptTimesByIp.clear();
+  verificationStartDay = "";
+  verificationStartCount = 0;
 }
 
 // What these headers do and do not do: a fixed Access-Control-Allow-Origin
@@ -182,7 +250,30 @@ export function originRejected(originHeader: unknown): boolean {
 
 export type PublicConsentRouteDeps = {
   supabase: typeof SupabaseClientInstance;
+  startSmsVerification: typeof StartSmsVerificationFn;
+  checkSmsVerification: typeof CheckSmsVerificationFn;
 };
+
+function resolveDeps(opts: { deps?: PublicConsentRouteDeps }): PublicConsentRouteDeps {
+  if (opts.deps) {
+    return opts.deps;
+  }
+  // Same dynamic-require posture as the webhook route: missing Supabase
+  // or Twilio configuration fails the REQUEST with a clear 500, never
+  // the process.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { supabase } = require("../lib/supabase") as { supabase: typeof SupabaseClientInstance };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const verify = require("../lib/twilioVerify") as {
+    startSmsVerification: typeof StartSmsVerificationFn;
+    checkSmsVerification: typeof CheckSmsVerificationFn;
+  };
+  return {
+    supabase,
+    startSmsVerification: verify.startSmsVerification,
+    checkSmsVerification: verify.checkSmsVerification,
+  };
+}
 
 export async function publicConsentRoutes(
   app: FastifyInstance,
@@ -218,38 +309,128 @@ export async function publicConsentRoutes(
       return reply.code(429).send({ error: "too many submissions — try again later" });
     }
 
-    // Same dynamic-require posture as the webhook route: missing Supabase
-    // credentials fail THIS request with a clear 500, not the process.
-    let supabase: typeof SupabaseClientInstance;
+    let deps: PublicConsentRouteDeps;
     try {
-      if (opts.deps) {
-        ({ supabase } = opts.deps);
-      } else {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        ({ supabase } = require("../lib/supabase") as { supabase: typeof SupabaseClientInstance });
-      }
+      deps = resolveDeps(opts);
     } catch (err) {
-      log.error({ err: err instanceof Error ? err.message : String(err) }, "sms-consent: supabase client unavailable");
+      log.error({ err: err instanceof Error ? err.message : String(err) }, "sms-consent: dependencies unavailable");
       return reply.code(500).send({ error: "internal error" });
     }
 
     const { submission } = result;
-    const { error } = await supabase.from("sms_consent_records").insert({
-      business_name: submission.businessName,
-      contact_name: submission.contactName,
-      mobile_number: submission.mobileNumber,
-      consent_text: submission.consentText,
-      // Explicit, not just the column default: this row proves nothing
-      // about the number's holder until SMS verification flips it.
-      verification_status: "unverified",
-    });
-    if (error) {
+    const { data: inserted, error } = await deps.supabase
+      .from("sms_consent_records")
+      .insert({
+        business_name: submission.businessName,
+        contact_name: submission.contactName,
+        mobile_number: submission.mobileNumber,
+        consent_text: submission.consentText,
+        // Explicit, not just the column default: this row proves nothing
+        // about the number's holder until SMS verification flips it.
+        verification_status: "unverified",
+      })
+      .select("consent_id");
+    if (error || !inserted || inserted.length === 0) {
       // Field names only — no caller-provided values in logs.
-      log.error({ err: error.message }, "sms-consent: insert failed");
+      log.error({ err: error?.message ?? "no row returned" }, "sms-consent: insert failed");
+      return reply.code(500).send({ error: "internal error" });
+    }
+    const consentId = inserted[0].consent_id;
+
+    // Send the verification code. A failed send still keeps the
+    // unverified row — the submitter is told verification is pending
+    // rather than shown a fake success, and the row can be verified
+    // later through operator follow-up.
+    let codeSent = false;
+    if (verificationStartCapExceeded(new Date())) {
+      log.warn("sms-consent: daily verification-start cap reached — code not sent");
+    } else {
+      const started = await deps.startSmsVerification(submission.mobileNumber);
+      if (started.ok) {
+        codeSent = true;
+      } else {
+        log.error({ err: started.reason }, "sms-consent: verification code send failed");
+      }
+    }
+
+    log.info({ codeSent }, "sms-consent: recorded a web opt-in (unverified)");
+    return reply.code(200).send({ recorded: true, consent_id: consentId, code_sent: codeSent });
+  });
+
+  app.options("/public/sms-consent/verify", async (_request, reply) => {
+    applyCorsHeaders(reply);
+    return reply.code(204).send();
+  });
+
+  app.post("/public/sms-consent/verify", async (request, reply) => {
+    applyCorsHeaders(reply);
+    const log = request.log;
+
+    if (originRejected(request.headers.origin)) {
+      return reply.code(403).send({ error: "origin not allowed" });
+    }
+
+    const validated = validateVerifyRequest(request.body);
+    if (!validated.ok) {
+      return reply.code(400).send({ error: validated.error });
+    }
+
+    const rateLimitIp = rateLimitClientIp(request.headers["x-forwarded-for"], request.socket.remoteAddress ?? "unknown");
+    if (verifyAttemptLimitExceeded(rateLimitIp, Date.now())) {
+      return reply.code(429).send({ error: "too many attempts — try again later" });
+    }
+
+    let deps: PublicConsentRouteDeps;
+    try {
+      deps = resolveDeps(opts);
+    } catch (err) {
+      log.error({ err: err instanceof Error ? err.message : String(err) }, "sms-consent verify: dependencies unavailable");
       return reply.code(500).send({ error: "internal error" });
     }
 
-    log.info("sms-consent: recorded a web opt-in");
-    return reply.code(200).send({ recorded: true });
+    const { data: rows, error: readError } = await deps.supabase
+      .from("sms_consent_records")
+      .select("consent_id, mobile_number, verification_status")
+      .eq("consent_id", validated.consentId);
+    if (readError) {
+      log.error({ err: readError.message }, "sms-consent verify: read failed");
+      return reply.code(500).send({ error: "internal error" });
+    }
+    if (!rows || rows.length === 0) {
+      return reply.code(404).send({ error: "unknown consent_id" });
+    }
+    const row = rows[0];
+    if (row.verification_status === "verified") {
+      // Idempotent: re-submitting the code after success is not an error.
+      return reply.code(200).send({ verified: true });
+    }
+
+    const check = await deps.checkSmsVerification(row.mobile_number, validated.code);
+    if (!check.ok) {
+      log.error({ err: check.reason }, "sms-consent verify: verification check failed");
+      return reply.code(502).send({ error: "verification service unavailable — try again later" });
+    }
+    if (!check.approved) {
+      return reply.code(400).send({ error: "incorrect or expired code" });
+    }
+
+    const { data: updated, error: updateError } = await deps.supabase
+      .from("sms_consent_records")
+      .update({ verification_status: "verified", verified_at: new Date().toISOString() })
+      .eq("consent_id", validated.consentId)
+      .eq("verification_status", "unverified")
+      .select("consent_id");
+    if (updateError || !updated || updated.length === 0) {
+      // A concurrent verify may have already flipped it — re-read rather
+      // than reporting failure for a state that is actually success.
+      if (!updateError) {
+        return reply.code(200).send({ verified: true });
+      }
+      log.error({ err: updateError.message }, "sms-consent verify: update failed");
+      return reply.code(500).send({ error: "internal error" });
+    }
+
+    log.info("sms-consent verify: consent verified — row is now evidence");
+    return reply.code(200).send({ verified: true });
   });
 }
