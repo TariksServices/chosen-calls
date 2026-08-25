@@ -488,7 +488,7 @@ export function resolveConfidence(dataCollectionResults: Record<string, DataColl
 // ---------------------------------------------------------------------------
 
 // Best-effort, deliberately US-centric normalizer (matches Checkmate
-// Group's actual service area — Fairfax, VA / DC metro, per
+// demo identity: Northern Virginia / DC metro service area, per
 // system-prompt.md §6's approved service-areas answer): strips everything
 // but digits, then accepts exactly a 10-digit NANP number (assumes +1) or
 // an 11-digit number already carrying a leading 1. Anything else — too
