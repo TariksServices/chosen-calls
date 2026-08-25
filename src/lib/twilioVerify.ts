@@ -61,6 +61,11 @@ async function verifyApiPost(
         "Content-Type": "application/x-www-form-urlencoded",
       },
       body: new URLSearchParams(form).toString(),
+      // Bounded like every other external call in this codebase (the
+      // sender's and reconciliation's discipline): a hung Twilio
+      // connection must fail the submission into the honest "pending"
+      // path, not stall the /signup request indefinitely.
+      signal: AbortSignal.timeout(30_000),
     });
     status = response.status;
     text = await response.text();
