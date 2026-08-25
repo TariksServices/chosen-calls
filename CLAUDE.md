@@ -38,6 +38,10 @@ operator sign-off via `npm run approve:business`). Remaining before a
 real client #2: the live-agent gate is still single-agent (per-business
 prompt/agent registry is the planned Phase 2).
 
+Future work that is recorded but deliberately NOT being built yet
+(self-serve onboarding, per-tier enforcement, usage page — all gated on
+Stripe and A2P approval) lives in [ROADMAP.md](ROADMAP.md).
+
 ## Hard Engineering Rules
 
 1. **TypeScript everywhere on the backend.**
