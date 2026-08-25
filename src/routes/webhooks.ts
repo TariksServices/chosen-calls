@@ -278,7 +278,9 @@ type ParsedWebhookPayload = {
 // durably recorded — it must not be the one where parsing gets loose.
 function extractStrictDataField(dataRecord: Record<string, unknown> | null, field: string): string | null {
   const value = dataRecord?.[field];
-  return typeof value === "string" && value.trim() !== "" ? value : null;
+  // Trimmed, matching reconciliation's strictStringField — the two
+  // ingestion paths must never disagree about the same identity value.
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
 }
 
 type FallbackFieldResult = { value: string | null } | { conflict: true };
