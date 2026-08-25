@@ -85,16 +85,48 @@ type DataCollectionEntry = {
   rationale: string | null;
 };
 
-// Extracts data.analysis.data_collection_results as a map of
+// Extracts the data-collection results as a map of
 // {fieldId: {value, rationale}}, tolerating any level of the path being
 // missing, non-object, or malformed — returns an empty map rather than
 // throwing, since a missing/malformed analysis block is exactly the
 // "malformed classification" case this module's callers must fail safe on,
 // not a reason to crash the webhook handler.
+//
+// Two payload shapes (observed live 2026-08-25): ElevenLabs' webhook now
+// delivers data.analysis.data_collection_results_list — an ARRAY of
+// {data_collection_id, value, rationale, json_schema} — alongside the
+// original data.analysis.data_collection_results map. The list is read
+// first; the map remains the fallback so older payloads and the
+// GET /conversations API response (which reconciliation wraps into this
+// same shape) keep working. A list that yields no usable entries falls
+// through to the map rather than masking it.
 export function extractDataCollectionResults(rawBody: unknown): Record<string, DataCollectionEntry> {
   const body = asRecord(rawBody);
   const data = asRecord(body?.data);
   const analysis = asRecord(data?.analysis);
+
+  const list = analysis?.data_collection_results_list;
+  if (Array.isArray(list)) {
+    const out: Record<string, DataCollectionEntry> = {};
+    for (const entryRaw of list) {
+      const entry = asRecord(entryRaw);
+      if (entry === null) {
+        continue;
+      }
+      const fieldId = entry.data_collection_id;
+      if (typeof fieldId !== "string" || fieldId === "") {
+        continue;
+      }
+      out[fieldId] = {
+        value: entry.value,
+        rationale: typeof entry.rationale === "string" ? entry.rationale : null,
+      };
+    }
+    if (Object.keys(out).length > 0) {
+      return out;
+    }
+  }
+
   const results = asRecord(analysis?.data_collection_results);
   if (results === null) {
     return {};
@@ -122,12 +154,42 @@ type EvaluationCriteriaEntry = {
 // criteria are explicitly "draft suggestions only, not yet approved by Bo"
 // (system-prompt.md §9.2), so a payload missing this block entirely is an
 // expected, unremarkable case, not malformed.
+//
+// Same dual shape as data collection (2026-08-25): the webhook's
+// evaluation_criteria_results_list is an ARRAY of {criteria_id, result,
+// rationale, score, max_score, scoring_mode}; the map form remains the
+// fallback.
 export function extractEvaluationCriteriaResults(
   rawBody: unknown
 ): Record<string, EvaluationCriteriaEntry> {
   const body = asRecord(rawBody);
   const data = asRecord(body?.data);
   const analysis = asRecord(data?.analysis);
+
+  const toEntry = (entry: JsonRecord | null): EvaluationCriteriaEntry => {
+    const result = entry?.result;
+    return {
+      result: result === "success" || result === "failure" || result === "unknown" ? result : null,
+      rationale: entry && typeof entry.rationale === "string" ? entry.rationale : null,
+    };
+  };
+
+  const list = analysis?.evaluation_criteria_results_list;
+  if (Array.isArray(list)) {
+    const out: Record<string, EvaluationCriteriaEntry> = {};
+    for (const entryRaw of list) {
+      const entry = asRecord(entryRaw);
+      const criteriaId = entry?.criteria_id;
+      if (typeof criteriaId !== "string" || criteriaId === "") {
+        continue;
+      }
+      out[criteriaId] = toEntry(entry);
+    }
+    if (Object.keys(out).length > 0) {
+      return out;
+    }
+  }
+
   const results = asRecord(analysis?.evaluation_criteria_results);
   if (results === null) {
     return {};
@@ -135,12 +197,7 @@ export function extractEvaluationCriteriaResults(
 
   const out: Record<string, EvaluationCriteriaEntry> = {};
   for (const [criteriaId, entryRaw] of Object.entries(results)) {
-    const entry = asRecord(entryRaw);
-    const result = entry?.result;
-    out[criteriaId] = {
-      result: result === "success" || result === "failure" || result === "unknown" ? result : null,
-      rationale: entry && typeof entry.rationale === "string" ? entry.rationale : null,
-    };
+    out[criteriaId] = toEntry(asRecord(entryRaw));
   }
   return out;
 }
