@@ -52,6 +52,7 @@ import {
   isCallerCategory,
   isCallbackReason,
   type CallerCategory,
+  extractLeadFieldProvenance,
 } from "./postCallExtraction";
 import {
   composeCallNotificationMessage,
@@ -533,6 +534,11 @@ export async function processPostCallTranscription(
         leadType === "no_response"
           ? "No response from caller — the call connected but the caller never spoke and no information was collected."
           : buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared),
+      // Answer-state provenance (2026-08-25): why the null fields above
+      // are null — "declined" vs "not_asked". Answered fields carry
+      // their value and are omitted. Only meaningful for buyer/seller
+      // categories; empty object otherwise.
+      field_provenance: extractLeadFieldProvenance(dataCollectionResults, category),
     };
   }
 

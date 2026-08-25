@@ -528,13 +528,61 @@ export function normalizeEmail(raw: unknown): string | null {
 // field identifiers
 // ---------------------------------------------------------------------------
 
+// The extraction model's answer-state convention (2026-08-25, see
+// scripts/update-agent-extraction.ts): empty = the question was never
+// asked; the literal sentinel below = asked and the caller declined;
+// anything else = the caller's answer (clean value or their own words
+// verbatim). The sentinel never reaches a lead column as a value.
+export const DECLINED_SENTINEL = "DECLINED";
+
 function stringField(dataCollectionResults: Record<string, DataCollectionEntry>, fieldId: string): string | null {
   const value = dataCollectionResults[fieldId]?.value;
   if (typeof value !== "string") {
     return null;
   }
   const trimmed = value.trim();
-  return trimmed === "" ? null : trimmed;
+  if (trimmed === "" || trimmed.toUpperCase() === DECLINED_SENTINEL) {
+    return null;
+  }
+  return trimmed;
+}
+
+// Answer-state provenance for the qualitative lead fields, keyed by the
+// LEADS column each one feeds (display-ready for the dashboard). Only
+// null-valued states are recorded — a field with a value is answered by
+// definition. Fields outside a call's category simply come back
+// not_asked, which the caller of this function filters by category.
+export type FieldProvenanceStatus = "declined" | "not_asked";
+
+const PROVENANCE_FIELD_TO_LEAD_COLUMN: Record<string, string> = {
+  buyer_preapproval_status: "preapproval_status",
+  buyer_area: "areas_of_interest",
+  buyer_budget: "budget",
+  buyer_timeline: "timeline",
+  buyer_reason_for_calling: "follow_up_action",
+  seller_property_address: "property_address",
+  seller_reason_or_timeline: "timeline",
+};
+
+export function extractLeadFieldProvenance(
+  dataCollectionResults: Record<string, DataCollectionEntry>,
+  category: string
+): Record<string, FieldProvenanceStatus> {
+  const prefix = category === "buyer" ? "buyer_" : category === "seller" ? "seller_" : null;
+  const provenance: Record<string, FieldProvenanceStatus> = {};
+  if (prefix === null) return provenance;
+  for (const [fieldId, leadColumn] of Object.entries(PROVENANCE_FIELD_TO_LEAD_COLUMN)) {
+    if (!fieldId.startsWith(prefix)) continue;
+    const raw = dataCollectionResults[fieldId]?.value;
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    if (trimmed.toUpperCase() === DECLINED_SENTINEL) {
+      provenance[leadColumn] = "declined";
+    } else if (trimmed === "") {
+      provenance[leadColumn] = "not_asked";
+    }
+    // non-empty, non-sentinel: answered — carried by the value itself.
+  }
+  return provenance;
 }
 
 function booleanField(

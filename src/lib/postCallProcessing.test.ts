@@ -234,6 +234,10 @@ describe("processPostCallTranscription", () => {
     // buyer_area/buyer_budget fields, not a duplicated combined value.
     expect(lead.areas_of_interest).toBe("Fairfax");
     expect(lead.budget).toBe("~$1M");
+    // Answer-state provenance rides in the lead insert: every buyer
+    // qualitative field in this payload is answered except
+    // buyer_timeline, which was never asked.
+    expect(lead.field_provenance).toEqual({ timeline: "not_asked" });
 
     const notifications = args.p_notifications as {
       type: string;
