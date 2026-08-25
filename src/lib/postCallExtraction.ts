@@ -95,19 +95,33 @@ type DataCollectionEntry = {
 // Two payload shapes (observed live 2026-08-25): ElevenLabs' webhook now
 // delivers data.analysis.data_collection_results_list — an ARRAY of
 // {data_collection_id, value, rationale, json_schema} — alongside the
-// original data.analysis.data_collection_results map. The list is read
-// first; the map remains the fallback so older payloads and the
+// original data.analysis.data_collection_results map. The two are MERGED
+// (review fix, 2026-08-25): map entries fill first, then list entries
+// overwrite — the list wins on conflicts as the newer shape, but a field
+// id present only in the map is never silently dropped if ElevenLabs'
+// rollout ever makes the shapes diverge. Older payloads and the
 // GET /conversations API response (which reconciliation wraps into this
-// same shape) keep working. A list that yields no usable entries falls
-// through to the map rather than masking it.
+// same shape) carry only the map and keep working unchanged.
 export function extractDataCollectionResults(rawBody: unknown): Record<string, DataCollectionEntry> {
   const body = asRecord(rawBody);
   const data = asRecord(body?.data);
   const analysis = asRecord(data?.analysis);
 
+  const out: Record<string, DataCollectionEntry> = {};
+
+  const results = asRecord(analysis?.data_collection_results);
+  if (results !== null) {
+    for (const [fieldId, entryRaw] of Object.entries(results)) {
+      const entry = asRecord(entryRaw);
+      out[fieldId] = {
+        value: entry ? entry.value : undefined,
+        rationale: entry && typeof entry.rationale === "string" ? entry.rationale : null,
+      };
+    }
+  }
+
   const list = analysis?.data_collection_results_list;
   if (Array.isArray(list)) {
-    const out: Record<string, DataCollectionEntry> = {};
     for (const entryRaw of list) {
       const entry = asRecord(entryRaw);
       if (entry === null) {
@@ -122,24 +136,8 @@ export function extractDataCollectionResults(rawBody: unknown): Record<string, D
         rationale: typeof entry.rationale === "string" ? entry.rationale : null,
       };
     }
-    if (Object.keys(out).length > 0) {
-      return out;
-    }
   }
 
-  const results = asRecord(analysis?.data_collection_results);
-  if (results === null) {
-    return {};
-  }
-
-  const out: Record<string, DataCollectionEntry> = {};
-  for (const [fieldId, entryRaw] of Object.entries(results)) {
-    const entry = asRecord(entryRaw);
-    out[fieldId] = {
-      value: entry ? entry.value : undefined,
-      rationale: entry && typeof entry.rationale === "string" ? entry.rationale : null,
-    };
-  }
   return out;
 }
 
@@ -157,8 +155,9 @@ type EvaluationCriteriaEntry = {
 //
 // Same dual shape as data collection (2026-08-25): the webhook's
 // evaluation_criteria_results_list is an ARRAY of {criteria_id, result,
-// rationale, score, max_score, scoring_mode}; the map form remains the
-// fallback.
+// rationale, score, max_score, scoring_mode}. Merged the same way
+// (review fix): map fills first, list overwrites, nothing map-only is
+// dropped.
 export function extractEvaluationCriteriaResults(
   rawBody: unknown
 ): Record<string, EvaluationCriteriaEntry> {
@@ -174,9 +173,17 @@ export function extractEvaluationCriteriaResults(
     };
   };
 
+  const out: Record<string, EvaluationCriteriaEntry> = {};
+
+  const results = asRecord(analysis?.evaluation_criteria_results);
+  if (results !== null) {
+    for (const [criteriaId, entryRaw] of Object.entries(results)) {
+      out[criteriaId] = toEntry(asRecord(entryRaw));
+    }
+  }
+
   const list = analysis?.evaluation_criteria_results_list;
   if (Array.isArray(list)) {
-    const out: Record<string, EvaluationCriteriaEntry> = {};
     for (const entryRaw of list) {
       const entry = asRecord(entryRaw);
       const criteriaId = entry?.criteria_id;
@@ -185,20 +192,8 @@ export function extractEvaluationCriteriaResults(
       }
       out[criteriaId] = toEntry(entry);
     }
-    if (Object.keys(out).length > 0) {
-      return out;
-    }
   }
 
-  const results = asRecord(analysis?.evaluation_criteria_results);
-  if (results === null) {
-    return {};
-  }
-
-  const out: Record<string, EvaluationCriteriaEntry> = {};
-  for (const [criteriaId, entryRaw] of Object.entries(results)) {
-    out[criteriaId] = toEntry(asRecord(entryRaw));
-  }
   return out;
 }
 
@@ -590,6 +585,14 @@ export function normalizeEmail(raw: unknown): string | null {
 // asked; the literal sentinel below = asked and the caller declined;
 // anything else = the caller's answer (clean value or their own words
 // verbatim). The sentinel never reaches a lead column as a value.
+//
+// Matched CASE-SENSITIVELY on the exact token (review fix, 2026-08-25):
+// "declined" is a plausible real answer — a buyer whose preapproval
+// application was denied — and mislabeling that as "caller declined to
+// say" silently destroys a lead detail. The convention instructs the
+// model to output exactly the uppercase token, so a lowercase miss
+// surfaces as a visible literal string (recoverable by eye) instead of
+// a false refusal (invisible).
 export const DECLINED_SENTINEL = "DECLINED";
 
 function stringField(dataCollectionResults: Record<string, DataCollectionEntry>, fieldId: string): string | null {
@@ -598,7 +601,7 @@ function stringField(dataCollectionResults: Record<string, DataCollectionEntry>,
     return null;
   }
   const trimmed = value.trim();
-  if (trimmed === "" || trimmed.toUpperCase() === DECLINED_SENTINEL) {
+  if (trimmed === "" || trimmed === DECLINED_SENTINEL) {
     return null;
   }
   return trimmed;
@@ -631,8 +634,17 @@ export function extractLeadFieldProvenance(
   for (const [fieldId, leadColumn] of Object.entries(PROVENANCE_FIELD_TO_LEAD_COLUMN)) {
     if (!fieldId.startsWith(prefix)) continue;
     const raw = dataCollectionResults[fieldId]?.value;
+    // A non-string, non-null value (extraction is not schema-enforced —
+    // a budget can arrive as the number 300000) means the question WAS
+    // answered; stringField drops the value, but claiming "not asked"
+    // here would be a false statement to the client. Omit instead — the
+    // dashboard degrades to its honest dash (review fix, 2026-08-25).
+    if (raw !== undefined && raw !== null && typeof raw !== "string") {
+      continue;
+    }
     const trimmed = typeof raw === "string" ? raw.trim() : "";
-    if (trimmed.toUpperCase() === DECLINED_SENTINEL) {
+    if (trimmed === DECLINED_SENTINEL) {
+      // Exact-token, case-sensitive — see DECLINED_SENTINEL's comment.
       provenance[leadColumn] = "declined";
     } else if (trimmed === "") {
       provenance[leadColumn] = "not_asked";
