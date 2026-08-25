@@ -10,7 +10,7 @@ preconditions gate almost everything below:
 
 Prices referenced here must stay in sync with the live pricing page
 (legal-site/pricing.html): Agent $399/mo · 225 min · 1 recipient; Team
-$699/mo · 1,100 min · 4 recipients; Brokerage $1,299/mo · 3,500 min ·
+$699/mo · 1,100 min · 3 recipients; Brokerage $1,299/mo · 3,500 min ·
 6 recipients; extra recipient $35/mo.
 
 ## Self-serve onboarding (needs Stripe first)
@@ -28,7 +28,7 @@ $699/mo · 1,100 min · 4 recipients; Brokerage $1,299/mo · 3,500 min ·
 
 ## Per-tier enforcement
 
-- Lead-text recipient limits enforced by tier (1 / 4 / 6)
+- Lead-text recipient limits enforced by tier (1 / 3 / 6)
 - Adding recipients beyond the tier limit charges $35/mo each,
   automatically via Stripe
 - Minute tracking per business per billing period
