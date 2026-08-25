@@ -16,7 +16,8 @@
     "reconcile:conversations": "tsx scripts/reconcile-conversations.ts",
     "test": "vitest run",
     "verify:dashboard-isolation": "tsx scripts/verify-dashboard-isolation.ts",
-    "set:dashboard-password": "tsx scripts/set-dashboard-password.ts"
+    "set:dashboard-password": "tsx scripts/set-dashboard-password.ts",
+    "approve:business": "tsx scripts/approve-business.ts"
   },
   "repository": {
     "type": "git",

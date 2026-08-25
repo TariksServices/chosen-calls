@@ -253,6 +253,7 @@ describe("tenant isolation — webhook route attribution root", () => {
       processCallInitiationFailure: vi
         .fn<WebhookRouteDeps["processCallInitiationFailure"]>()
         .mockResolvedValue({ ok: true, callId: "call-2", alreadyExisted: false }),
+      verifyBusinessApproval: () => ({ ok: true }),
     };
     return { deps, rpcCalls, processTranscription };
   }

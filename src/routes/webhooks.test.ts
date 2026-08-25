@@ -122,6 +122,11 @@ const deps: WebhookRouteDeps = {
   supabase: mockSupabase,
   processPostCallTranscription: processTranscription,
   processCallInitiationFailure: processInitiationFailure,
+  // Multi-tenant gate: fixtures are unsigned rows, so tests inject a
+  // pass-through verifier; the signature logic itself is unit-tested in
+  // approvedConfigSignature.test.ts, and one dedicated test below
+  // overrides this with a rejection to prove the 503 path.
+  verifyBusinessApproval: () => ({ ok: true }),
 };
 
 const AGENT_A = "agent-elevenlabs-aaa";

@@ -191,35 +191,47 @@ async function main(): Promise<void> {
   // unverifiable approved-vs-effective state is not a healthy one.
   if (configState.status === "ok" && supabaseState.status === "ok") {
     try {
+      // Multi-tenant gate (20260825100000): startup validates the HMAC
+      // KEY (a missing/invalid key in a gated environment means no
+      // business signature can ever verify — refuse loudly), then logs a
+      // per-business signature census. Individual businesses are NOT
+      // gated here: enforcement is per-tenant at every use site (webhook
+      // route, sender, reconciliation), so an unsigned business
+      // fail-closes alone without taking the service down for others.
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { config, readinessGateRequired } = require("./config/config");
+      const { readinessGateRequired } = require("./config/config");
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { supabase } = require("./lib/supabase");
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { checkConfigDbConsistency, approvedBusinessConfigFromConfig } = require("./lib/configDbConsistency");
-      const result = await checkConfigDbConsistency(supabase, approvedBusinessConfigFromConfig(config));
-      if (result.status !== "ok") {
-        const detail =
-          result.status === "mismatch" ? result.mismatches.join("; ") : result.message;
+      const {
+        getApprovedConfigHmacKey,
+        verifyBusinessSignature,
+        SIGNED_BUSINESS_SELECT,
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+      } = require("./lib/approvedConfigSignature");
+      let hmacKey: string;
+      try {
+        hmacKey = getApprovedConfigHmacKey();
+      } catch (keyErr) {
+        const message = keyErr instanceof Error ? keyErr.message : String(keyErr);
         if (readinessGateRequired) {
-          console.error(
-            `Refusing to start: approved configuration does not match the live businesses row — ${detail}`
-          );
+          console.error(`Refusing to start: ${message}`);
           process.exit(1);
         }
-        console.warn(
-          `[startup] approved configuration differs from the live businesses row (allowed in development, would refuse in staging/production): ${detail}`
-        );
+        throw keyErr;
+      }
+      const { data: rows, error } = await supabase.from("businesses").select(SIGNED_BUSINESS_SELECT);
+      if (error) throw new Error(error.message);
+      for (const row of rows ?? []) {
+        const verdict = verifyBusinessSignature(row, hmacKey);
+        if (!verdict.ok) {
+          console.warn(
+            `[startup] business ${row.business_id} approved-config signature: ${verdict.reason} — this business is fail-closed at every use site until approve:business is run`
+          );
+        }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const gateRequired = (() => { try { return require("./config/config").readinessGateRequired === true; } catch { return true; } })();
-      if (gateRequired) {
-        console.error(`Refusing to start: approved-config consistency check could not run — ${message}`);
-        process.exit(1);
-      }
-      console.warn(`[startup] approved-config consistency check could not run: ${message}`);
+      console.warn(`[startup] approved-config signature census could not run: ${message}`);
     }
   }
 
@@ -327,16 +339,14 @@ async function main(): Promise<void> {
       return reply;
     }
 
-    // Audit #1: the startup consistency check and /health's per-probe
-    // report are not enough — drift landing AFTER boot must stop actual
-    // processing, not just degrade a health page nobody is forced to
-    // read before the next webhook arrives. In gated environments
-    // (staging/production, same scope as the readiness gate) every
-    // non-/health request re-verifies the approved-config-vs-businesses-
-    // row comparison through a short-TTL cache; a mismatch — or the
-    // check itself failing — refuses the request. Development skips
-    // this (startup warned, /health reports), matching the startup
-    // check's own posture.
+    // Approved-config enforcement is PER BUSINESS at use time now
+    // (multi-tenant gate, 20260825100000): the webhook route verifies
+    // the resolved business's signature before processing, and the
+    // workers verify per row/business — an unsigned or tampered tenant
+    // fail-closes alone. The global gate that remains here is the
+    // LIVE-AGENT check (still single-agent until its own per-business
+    // phase): a proven mismatch must stop processing, not just degrade
+    // /health.
     if (pathname !== "/health" && state.status === "ok" && supabaseReadiness.status === "ok") {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -344,26 +354,6 @@ async function main(): Promise<void> {
         if (readinessGateRequired) {
           // eslint-disable-next-line @typescript-eslint/no-require-imports
           const { supabase } = require("./lib/supabase");
-          const {
-            getCachedConfigDbConsistency,
-            approvedBusinessConfigFromConfig,
-            // eslint-disable-next-line @typescript-eslint/no-require-imports
-          } = require("./lib/configDbConsistency");
-          const result = await getCachedConfigDbConsistency(
-            supabase,
-            approvedBusinessConfigFromConfig(config)
-          );
-          if (result.status !== "ok") {
-            request.log.error(
-              { approvedConfig: result.status },
-              "request refused: approved configuration does not match the live businesses row"
-            );
-            await reply.code(503).send({
-              status: "error",
-              approved_config: result.status === "mismatch" ? "mismatch" : "error",
-            });
-            return reply;
-          }
 
           // Audit #1 (fifth pass): a PROVEN live-agent mismatch (wrong
           // version armed, drifted prompt, recording/retention violating
