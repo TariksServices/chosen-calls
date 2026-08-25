@@ -1011,3 +1011,116 @@ describe("extractLeadFieldProvenance — answer state per lead column", () => {
     expect(provenance.timeline).toBeUndefined();
   });
 });
+
+describe("list-shaped analysis payloads (ElevenLabs schema change, 2026-08-25)", () => {
+  function payloadWithLists(opts: {
+    dcList?: unknown;
+    dcMap?: Record<string, unknown>;
+    evalList?: unknown;
+    evalMap?: Record<string, unknown>;
+  }): unknown {
+    const analysis: Record<string, unknown> = {};
+    if (opts.dcList !== undefined) analysis.data_collection_results_list = opts.dcList;
+    if (opts.evalList !== undefined) analysis.evaluation_criteria_results_list = opts.evalList;
+    if (opts.dcMap !== undefined) {
+      const map: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(opts.dcMap)) {
+        map[key] = { data_collection_id: key, rationale: "map-rationale", value };
+      }
+      analysis.data_collection_results = map;
+    }
+    if (opts.evalMap !== undefined) analysis.evaluation_criteria_results = opts.evalMap;
+    return { type: "post_call_transcription", data: { analysis } };
+  }
+
+  it("reads data_collection_results_list entries keyed by data_collection_id", () => {
+    const results = extractDataCollectionResults(
+      payloadWithLists({
+        dcList: [
+          { data_collection_id: "caller_category", value: "buyer", rationale: "said so", json_schema: {} },
+          { data_collection_id: "buyer_budget", value: "around 300K", rationale: "stated" },
+        ],
+      })
+    );
+    expect(results.caller_category.value).toBe("buyer");
+    expect(results.caller_category.rationale).toBe("said so");
+    expect(results.buyer_budget.value).toBe("around 300K");
+  });
+
+  it("prefers the list over the map when both are present", () => {
+    const results = extractDataCollectionResults(
+      payloadWithLists({
+        dcList: [{ data_collection_id: "buyer_budget", value: "from-list", rationale: "r" }],
+        dcMap: { buyer_budget: "from-map" },
+      })
+    );
+    expect(results.buyer_budget.value).toBe("from-list");
+  });
+
+  it("skips malformed list entries and falls back to the map when the list yields nothing", () => {
+    const withGarbage = extractDataCollectionResults(
+      payloadWithLists({
+        dcList: [null, "not-an-object", { value: "no id" }, { data_collection_id: "", value: "empty id" }],
+        dcMap: { buyer_area: "Fairfax" },
+      })
+    );
+    expect(withGarbage.buyer_area.value).toBe("Fairfax");
+
+    const emptyList = extractDataCollectionResults(
+      payloadWithLists({ dcList: [], dcMap: { buyer_area: "Fairfax" } })
+    );
+    expect(emptyList.buyer_area.value).toBe("Fairfax");
+
+    const listOnlyGarbage = extractDataCollectionResults(payloadWithLists({ dcList: [null] }));
+    expect(listOnlyGarbage).toEqual({});
+  });
+
+  it("a non-array data_collection_results_list is ignored in favor of the map", () => {
+    const results = extractDataCollectionResults(
+      payloadWithLists({ dcList: { not: "an array" }, dcMap: { buyer_area: "Vienna" } })
+    );
+    expect(results.buyer_area.value).toBe("Vienna");
+  });
+
+  it("reads evaluation_criteria_results_list entries keyed by criteria_id", () => {
+    const results = extractEvaluationCriteriaResults(
+      payloadWithLists({
+        evalList: [
+          { criteria_id: "greeting_given", result: "success", rationale: "greeted", score: 1, max_score: 1 },
+          { criteria_id: "odd_one", result: "sideways", rationale: 42 },
+        ],
+      })
+    );
+    expect(results.greeting_given).toEqual({ result: "success", rationale: "greeted" });
+    // Unknown result strings and non-string rationales degrade to null,
+    // same as the map path.
+    expect(results.odd_one).toEqual({ result: null, rationale: null });
+  });
+
+  it("evaluation list falls back to the map when empty or garbage", () => {
+    const results = extractEvaluationCriteriaResults(
+      payloadWithLists({
+        evalList: [{ result: "success" }],
+        evalMap: { greeting_given: { result: "failure", rationale: "missed it" } },
+      })
+    );
+    expect(results.greeting_given).toEqual({ result: "failure", rationale: "missed it" });
+  });
+
+  it("the full-payload extraction path (list shape) drives buyer answers end to end", () => {
+    const results = extractDataCollectionResults(
+      payloadWithLists({
+        dcList: [
+          { data_collection_id: "buyer_name", value: "Tyrone", rationale: "r" },
+          { data_collection_id: "buyer_timeline", value: "maybe four weeks", rationale: "r" },
+          { data_collection_id: "buyer_budget", value: "DECLINED", rationale: "r" },
+        ],
+      })
+    );
+    const buyer = extractBuyerAnswers(results);
+    expect(buyer.name).toBe("Tyrone");
+    expect(buyer.timeline).toBe("maybe four weeks");
+    expect(buyer.budget).toBeNull(); // DECLINED sentinel
+    expect(extractLeadFieldProvenance(results, "buyer")).toMatchObject({ budget: "declined" });
+  });
+});
