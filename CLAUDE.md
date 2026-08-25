@@ -31,9 +31,12 @@ The platform is **multi-tenant**: client businesses each sign in through
 the web dashboard with their own account, their own ElevenLabs
 agent/phone number, and a fully isolated view of their calls and caller
 information — completely separated from every other client's data. See
-hard rules below. Known blocker before onboarding a real client: the
-config↔DB consistency gate assumes exactly one businesses row and must
-be redesigned per-tenant first.
+hard rules below. The former single-business consistency-gate blocker
+is RESOLVED (2026-08-25): each businesses row now carries an HMAC-signed
+approved config (APPROVED_CONFIG_HMAC_KEY, per-tenant fail-closed;
+operator sign-off via `npm run approve:business`). Remaining before a
+real client #2: the live-agent gate is still single-agent (per-business
+prompt/agent registry is the planned Phase 2).
 
 ## Hard Engineering Rules
 
