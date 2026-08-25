@@ -933,18 +933,18 @@ describe("extractCallbackPermissionWithdrawn — explicit true only", () => {
 });
 
 describe("DECLINED sentinel — never reaches a lead column as a value", () => {
-  it("stringField-backed answers treat the sentinel as null, case-insensitively", () => {
+  it("nulls the exact uppercase token only — a lowercase 'declined' is a real answer (e.g. a denied preapproval), kept verbatim", () => {
     const results = extractDataCollectionResults(
       payloadWithDataCollection({
         buyer_timeline: "DECLINED",
         buyer_budget: "declined",
-        buyer_area: "Declined",
+        buyer_preapproval_status: "Declined",
       })
     );
     const buyer = extractBuyerAnswers(results);
     expect(buyer.timeline).toBeNull();
-    expect(buyer.budget).toBeNull();
-    expect(buyer.area).toBeNull();
+    expect(buyer.budget).toBe("declined");
+    expect(buyer.preapprovalStatus).toBe("Declined");
   });
 
   it("verbatim answers that merely contain unusual wording still pass through", () => {
@@ -984,7 +984,7 @@ describe("extractLeadFieldProvenance — answer state per lead column", () => {
   it("seller: maps seller_property_address and seller_reason_or_timeline to their lead columns", () => {
     const results = extractDataCollectionResults(
       payloadWithDataCollection({
-        seller_property_address: "declined", // case-insensitive sentinel
+        seller_property_address: "DECLINED", // exact token only
         // seller_reason_or_timeline absent
       })
     );
@@ -992,6 +992,30 @@ describe("extractLeadFieldProvenance — answer state per lead column", () => {
       property_address: "declined",
       timeline: "not_asked",
     });
+  });
+
+  it("a lowercase 'declined' counts as an answered value, never a refusal", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({ seller_property_address: "declined" })
+    );
+    const provenance = extractLeadFieldProvenance(results, "seller");
+    expect(provenance.property_address).toBeUndefined();
+  });
+
+  it("non-string values count as answered (omitted), never 'not asked' — extraction is not schema-enforced", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({
+        buyer_budget: 300000,
+        buyer_timeline: false,
+        // buyer_area genuinely absent
+      })
+    );
+    const provenance = extractLeadFieldProvenance(results, "buyer");
+    // The values themselves still drop at stringField (typed columns),
+    // but the provenance map must not claim these were never asked.
+    expect(provenance.budget).toBeUndefined();
+    expect(provenance.timeline).toBeUndefined();
+    expect(provenance.areas_of_interest).toBe("not_asked");
   });
 
   it("returns an empty map for categories that carry no qualitative lead fields", () => {
@@ -1057,7 +1081,18 @@ describe("list-shaped analysis payloads (ElevenLabs schema change, 2026-08-25)",
     expect(results.buyer_budget.value).toBe("from-list");
   });
 
-  it("skips malformed list entries and falls back to the map when the list yields nothing", () => {
+  it("merges disjoint shapes — a field id present only in the map is never dropped", () => {
+    const results = extractDataCollectionResults(
+      payloadWithLists({
+        dcList: [{ data_collection_id: "buyer_area", value: "Fairfax", rationale: "r" }],
+        dcMap: { buyer_budget: "~$1M" },
+      })
+    );
+    expect(results.buyer_area.value).toBe("Fairfax");
+    expect(results.buyer_budget.value).toBe("~$1M");
+  });
+
+  it("skips malformed list entries; map entries survive the merge regardless", () => {
     const withGarbage = extractDataCollectionResults(
       payloadWithLists({
         dcList: [null, "not-an-object", { value: "no id" }, { data_collection_id: "", value: "empty id" }],
