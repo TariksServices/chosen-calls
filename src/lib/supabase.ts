@@ -146,6 +146,10 @@ export type LeadsRow = {
   urgency: Urgency | null;
   callback_reason: CallbackReason | null;
   follow_up_action: string | null;
+  // Answer-state provenance for null-valued qualitative fields
+  // (20260825110000): {lead_column: "declined" | "not_asked"}. A field
+  // with a value is answered by definition and is not listed here.
+  field_provenance: Record<string, string> | null;
   created_at: string;
 };
 // business_id required — see the comment on CallsInsert above. Also must
@@ -153,8 +157,8 @@ export type LeadsRow = {
 // composite foreign key added in the multi-tenant foundation migration) —
 // this type only enforces presence, not that agreement; the database is
 // the actual source of truth for that invariant.
-export type LeadsInsert = Omit<LeadsRow, "lead_id" | "created_at"> &
-  Partial<Pick<LeadsRow, "lead_id" | "created_at">>;
+export type LeadsInsert = Omit<LeadsRow, "lead_id" | "created_at" | "field_provenance"> &
+  Partial<Pick<LeadsRow, "lead_id" | "created_at" | "field_provenance">>;
 export type LeadsUpdate = Partial<LeadsInsert>;
 
 export type NotificationsRow = {

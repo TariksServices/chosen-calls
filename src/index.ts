@@ -350,7 +350,7 @@ async function main(): Promise<void> {
     if (pathname !== "/health" && state.status === "ok" && supabaseReadiness.status === "ok") {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { config, readinessGateRequired } = require("./config/config");
+        const { readinessGateRequired } = require("./config/config");
         if (readinessGateRequired) {
           // eslint-disable-next-line @typescript-eslint/no-require-imports
           const { supabase } = require("./lib/supabase");

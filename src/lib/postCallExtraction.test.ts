@@ -29,6 +29,7 @@ import {
   reconcileBuyerSellerField,
   transcriptShowsCallerNeverSpoke,
   extractCallbackPermissionWithdrawn,
+  extractLeadFieldProvenance,
   type QualificationRule,
 } from "./postCallExtraction";
 
@@ -928,5 +929,85 @@ describe("extractCallbackPermissionWithdrawn — explicit true only", () => {
     expect(extractCallbackPermissionWithdrawn(withField("yes"))).toBe(false);
     expect(extractCallbackPermissionWithdrawn(withField(1))).toBe(false);
     expect(extractCallbackPermissionWithdrawn(withField(null))).toBe(false);
+  });
+});
+
+describe("DECLINED sentinel — never reaches a lead column as a value", () => {
+  it("stringField-backed answers treat the sentinel as null, case-insensitively", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({
+        buyer_timeline: "DECLINED",
+        buyer_budget: "declined",
+        buyer_area: "Declined",
+      })
+    );
+    const buyer = extractBuyerAnswers(results);
+    expect(buyer.timeline).toBeNull();
+    expect(buyer.budget).toBeNull();
+    expect(buyer.area).toBeNull();
+  });
+
+  it("verbatim answers that merely contain unusual wording still pass through", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({ buyer_timeline: "maybe four weeks" })
+    );
+    expect(extractBuyerAnswers(results).timeline).toBe("maybe four weeks");
+  });
+});
+
+describe("extractLeadFieldProvenance — answer state per lead column", () => {
+  it("buyer: answered fields are omitted, DECLINED maps to declined, missing/empty to not_asked", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({
+        buyer_area: "Fairfax", // answered — carried by the value, omitted here
+        buyer_budget: "DECLINED",
+        buyer_timeline: "", // asked-tracking can't distinguish empty from absent — both not_asked
+        // buyer_preapproval_status and buyer_reason_for_calling absent entirely
+      })
+    );
+    expect(extractLeadFieldProvenance(results, "buyer")).toEqual({
+      budget: "declined",
+      timeline: "not_asked",
+      preapproval_status: "not_asked",
+      follow_up_action: "not_asked",
+    });
+  });
+
+  it("buyer: seller-prefixed fields never leak into a buyer's provenance map", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({ seller_property_address: "DECLINED" })
+    );
+    const provenance = extractLeadFieldProvenance(results, "buyer");
+    expect(provenance.property_address).toBeUndefined();
+  });
+
+  it("seller: maps seller_property_address and seller_reason_or_timeline to their lead columns", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({
+        seller_property_address: "declined", // case-insensitive sentinel
+        // seller_reason_or_timeline absent
+      })
+    );
+    expect(extractLeadFieldProvenance(results, "seller")).toEqual({
+      property_address: "declined",
+      timeline: "not_asked",
+    });
+  });
+
+  it("returns an empty map for categories that carry no qualitative lead fields", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({ buyer_budget: "DECLINED" })
+    );
+    for (const category of ["existing_client", "vendor", "wrong_number", "spam", "unclear"]) {
+      expect(extractLeadFieldProvenance(results, category)).toEqual({});
+    }
+  });
+
+  it("a verbatim non-fitting answer counts as answered, not declined or not_asked", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({ buyer_timeline: "maybe four weeks" })
+    );
+    const provenance = extractLeadFieldProvenance(results, "buyer");
+    expect(provenance.timeline).toBeUndefined();
   });
 });

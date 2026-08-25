@@ -17,6 +17,20 @@ function formatWhen(iso: string | null, timeZone: string): string {
   return new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short", timeZone });
 }
 
+// Renders a lead field with its answer state instead of an ambiguous
+// dash: an answered field shows its value (verbatim caller words when
+// the answer didn't fit the expected format); a NULL field says WHY it's
+// empty via leads.field_provenance — the question was never asked, or
+// the caller declined. A NULL field with no provenance entry (leads
+// recorded before this column existed) keeps the plain dash.
+function leadField(value: string | null, provenance: Record<string, string> | null, column: string): string {
+  if (value !== null) return value;
+  const state = provenance?.[column];
+  if (state === "declined") return "caller declined to say";
+  if (state === "not_asked") return "not asked on this call";
+  return "—";
+}
+
 // The transcript column is jsonb; render it as readable text without
 // pretending to know its exact shape.
 function transcriptText(transcript: unknown): string | null {
@@ -97,21 +111,21 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
           <dt>Urgency</dt>
           <dd>{lead.data[0].urgency ?? "—"}</dd>
           <dt>Areas of interest</dt>
-          <dd>{lead.data[0].areas_of_interest ?? "—"}</dd>
+          <dd>{leadField(lead.data[0].areas_of_interest, lead.data[0].field_provenance, "areas_of_interest")}</dd>
           <dt>Budget</dt>
-          <dd>{lead.data[0].budget ?? "—"}</dd>
+          <dd>{leadField(lead.data[0].budget, lead.data[0].field_provenance, "budget")}</dd>
           <dt>Timeline</dt>
-          <dd>{lead.data[0].timeline ?? "—"}</dd>
+          <dd>{leadField(lead.data[0].timeline, lead.data[0].field_provenance, "timeline")}</dd>
           <dt>Preapproval</dt>
-          <dd>{lead.data[0].preapproval_status ?? "—"}</dd>
+          <dd>{leadField(lead.data[0].preapproval_status, lead.data[0].field_provenance, "preapproval_status")}</dd>
           <dt>Property</dt>
-          <dd>{lead.data[0].property_address ?? "—"}</dd>
+          <dd>{leadField(lead.data[0].property_address, lead.data[0].field_provenance, "property_address")}</dd>
           <dt>Listing status</dt>
           <dd>{lead.data[0].listing_status ?? "—"}</dd>
           <dt>Callback reason</dt>
           <dd>{lead.data[0].callback_reason ?? "—"}</dd>
           <dt>Follow-up</dt>
-          <dd>{lead.data[0].follow_up_action ?? "—"}</dd>
+          <dd>{leadField(lead.data[0].follow_up_action, lead.data[0].field_provenance, "follow_up_action")}</dd>
         </dl>
       ) : (
         <p className="muted">No lead record for this call.</p>
