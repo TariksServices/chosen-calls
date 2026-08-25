@@ -624,23 +624,29 @@ export type SmsConsentRecordsRow = {
   business_name: string;
   contact_name: string;
   mobile_number: string;
-  consent_text: string;
+  // null exactly when sms_consent is false — a declined signup agreed to
+  // no text (20260825140000's shape constraint).
+  consent_text: string | null;
   consented_at: string;
   source: string;
   // 'unverified' until the submitter proves control of the number via
   // SMS code; only 'verified' rows are consent evidence (20260824110000).
-  verification_status: "unverified" | "verified";
+  // 'consent_declined' (20260825140000): the box was left unchecked —
+  // contact record only, never consent evidence, never verifiable.
+  verification_status: "unverified" | "verified" | "consent_declined";
   verified_at: string | null;
+  sms_consent: boolean;
 };
 export type SmsConsentRecordsInsert = {
   business_name: string;
   contact_name: string;
   mobile_number: string;
-  consent_text: string;
+  consent_text: string | null;
   consented_at?: string;
   source?: string;
-  verification_status?: "unverified" | "verified";
+  verification_status?: "unverified" | "verified" | "consent_declined";
   verified_at?: string | null;
+  sms_consent?: boolean;
 };
 
 export interface Database {

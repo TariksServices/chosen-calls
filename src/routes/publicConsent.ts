@@ -18,11 +18,17 @@
  *   - Every field is validated and length-capped server-side; the
  *     phone number must normalize to E.164 (normalizePhoneNumber's
  *     strict rules) or the submission is rejected.
- *   - The submitted consent text must match CANONICAL_CONSENT_TEXT
- *     (whitespace-collapsed) exactly. The client sends the text it
- *     actually rendered, so a page whose wording drifted from the
- *     approved disclosure fails loudly here instead of silently
- *     recording consent to unapproved wording.
+ *   - Consent is OPTIONAL (Twilio A2P appeal ruling, 2026-08-25: a
+ *     submit button disabled until the box is checked is a "forced"
+ *     opt-in). sms_consent=false completes signup as a contact record
+ *     only — verification_status 'consent_declined', no consent text, no
+ *     verification code, never consent evidence, never a notification
+ *     recipient (the sender reads only the signed approved config).
+ *   - When consent IS given, the submitted consent text must match
+ *     CANONICAL_CONSENT_TEXT (whitespace-collapsed) exactly. The client
+ *     sends the text it actually rendered, so a page whose wording
+ *     drifted from the approved disclosure fails loudly here instead of
+ *     silently recording consent to unapproved wording.
  *   - A hidden honeypot field ("website") rejects trivial form bots
  *     with a 200 that records nothing — no signal back to the bot.
  *   - Per-IP rate limiting (in-memory sliding window, applied AFTER
@@ -81,7 +87,15 @@ export type ConsentSubmission = {
   businessName: string;
   contactName: string;
   mobileNumber: string;
-  consentText: string;
+  // Whether the (optional) consent box was checked. Twilio's A2P appeal
+  // ruling (2026-08-25): consent must be optional — a submit button
+  // disabled until the box is checked is a "forced" opt-in. A false
+  // submission still completes signup, records contact info only, and is
+  // never consent.
+  smsConsent: boolean;
+  // The rendered disclosure text when consent was given; null when it
+  // wasn't (there is nothing the submitter agreed to).
+  consentText: string | null;
 };
 
 export type ConsentValidationResult =
@@ -115,21 +129,36 @@ export function validateConsentSubmission(body: unknown): ConsentValidationResul
     return { ok: false, error: "mobile_number is not a valid phone number" };
   }
 
+  // Consent is OPTIONAL (A2P appeal ruling, 2026-08-25) — but it must be
+  // an explicit boolean either way, never inferred from absence.
+  const smsConsent = record.sms_consent;
+  if (smsConsent !== true && smsConsent !== false) {
+    return { ok: false, error: "sms_consent must be true or false" };
+  }
+
   const consentTextRaw = typeof record.consent_text === "string" ? record.consent_text : "";
   if (consentTextRaw.length > MAX_CONSENT_TEXT_LENGTH) {
     return { ok: false, error: "consent_text is too long" };
   }
   const consentText = collapseWhitespace(consentTextRaw);
+
+  if (smsConsent === false) {
+    // A declined signup carries no disclosure text — receiving one is a
+    // contradictory submission (a page that showed consent wording but
+    // reported no consent), rejected rather than guessed at.
+    if (consentText !== "") {
+      return { ok: false, error: "consent_text must be empty when sms_consent is false" };
+    }
+    return { ok: true, submission: { businessName, contactName, mobileNumber, smsConsent: false, consentText: null } };
+  }
+
   if (consentText !== CANONICAL_CONSENT_TEXT) {
     // The page's displayed disclosure doesn't match the approved wording
     // — refuse to record consent to text we didn't approve.
     return { ok: false, error: "consent text does not match the current approved disclosure" };
   }
-  if (record.sms_consent !== true) {
-    return { ok: false, error: "sms_consent must be true" };
-  }
 
-  return { ok: true, submission: { businessName, contactName, mobileNumber, consentText } };
+  return { ok: true, submission: { businessName, contactName, mobileNumber, smsConsent: true, consentText } };
 }
 
 // Rate-limit key: the RIGHTMOST X-Forwarded-For entry — the one Render's
@@ -343,6 +372,31 @@ export async function publicConsentRoutes(
     }
 
     const { submission } = result;
+
+    if (!submission.smsConsent) {
+      // Signup WITHOUT consent (A2P appeal ruling, 2026-08-25): record
+      // the contact info, nothing else. status 'consent_declined' is
+      // terminal — the shape constraint (20260825140000) and the verify
+      // endpoint's guard both prevent this row from ever becoming
+      // consent evidence, and the notification sender never reads this
+      // table at all (recipients come only from the signed approved
+      // business config). No verification code is sent.
+      const { error: declinedError } = await deps.supabase.from("sms_consent_records").insert({
+        business_name: submission.businessName,
+        contact_name: submission.contactName,
+        mobile_number: submission.mobileNumber,
+        consent_text: null,
+        sms_consent: false,
+        verification_status: "consent_declined",
+      });
+      if (declinedError) {
+        log.error({ err: declinedError.message }, "sms-consent: declined-signup insert failed");
+        return reply.code(500).send({ error: "internal error" });
+      }
+      log.info("sms-consent: recorded a signup WITHOUT sms consent (consent_declined)");
+      return reply.code(200).send({ recorded: true, consent_given: false, code_sent: false });
+    }
+
     const { data: inserted, error } = await deps.supabase
       .from("sms_consent_records")
       .insert({
@@ -350,6 +404,7 @@ export async function publicConsentRoutes(
         contact_name: submission.contactName,
         mobile_number: submission.mobileNumber,
         consent_text: submission.consentText,
+        sms_consent: true,
         // Explicit, not just the column default: this row proves nothing
         // about the number's holder until SMS verification flips it.
         verification_status: "unverified",
@@ -379,7 +434,7 @@ export async function publicConsentRoutes(
     }
 
     log.info({ codeSent }, "sms-consent: recorded a web opt-in (unverified)");
-    return reply.code(200).send({ recorded: true, consent_id: consentId, code_sent: codeSent });
+    return reply.code(200).send({ recorded: true, consent_given: true, consent_id: consentId, code_sent: codeSent });
   });
 
   app.options("/public/sms-consent/verify", async (_request, reply) => {
@@ -425,6 +480,11 @@ export async function publicConsentRoutes(
       return reply.code(404).send({ error: "unknown consent_id" });
     }
     const row = rows[0];
+    if (row.verification_status === "consent_declined") {
+      // A signup that declined consent has nothing to verify — this row
+      // must never become consent evidence.
+      return reply.code(400).send({ error: "this signup did not opt in to SMS — nothing to verify" });
+    }
     if (row.verification_status === "verified") {
       // Idempotent: re-submitting the code after success is not an error.
       return reply.code(200).send({ verified: true });
