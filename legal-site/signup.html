@@ -32,9 +32,10 @@
 <p class="updated">Chosen Calls &middot; operated by Tarik Cil (sole proprietor)</p>
 
 <p>Chosen Calls answers your business phone line with an AI
-agent and sends you a text message after each answered call, summarizing
-the caller and their request. Use this form to opt in to those SMS
-notifications for your business.</p>
+agent and can send you a text message after each answered call,
+summarizing the caller and their request. Use this form to sign up.
+Agreeing to SMS notifications is optional — you can complete sign-up
+without it and opt in later.</p>
 
 <form id="signup-form">
   <label for="business-name">Business name
@@ -54,8 +55,11 @@ notifications for your business.</p>
     </label>
   </div>
 
+  <!-- Consent is OPTIONAL (Twilio A2P appeal ruling, 2026-08-25): the
+       box is unchecked by default, never required, and the submit
+       button is always enabled — signup completes either way. -->
   <label class="consent" for="sms-consent">
-    <input type="checkbox" id="sms-consent" name="sms_consent" required>
+    <input type="checkbox" id="sms-consent" name="sms_consent">
     <span id="consent-text">I agree to receive text message notifications from Tarik Cil
     about calls answered by my AI receptionist. Message frequency varies
     based on my call volume. Message and data rates may apply. Reply STOP
@@ -63,8 +67,11 @@ notifications for your business.</p>
     <a href="/privacy">Privacy Policy</a> and
     <a href="/terms">Terms of Service</a>.</span>
   </label>
+  <p style="color:#6f6455; font-size:0.92rem; margin-top:0.5rem;">This
+  checkbox is optional. Leaving it unchecked completes your sign-up
+  without SMS notifications — no text messages will be sent to you.</p>
 
-  <button type="submit" id="submit-btn" disabled>Sign up for SMS notifications</button>
+  <button type="submit" id="submit-btn">Sign up</button>
 </form>
 
 <div id="code-step" style="display:none; margin-top:2rem;">
@@ -81,6 +88,13 @@ notifications for your business.</p>
   <strong>Your number is verified and your opt-in has been recorded.</strong><br>
   You have opted in to SMS call notifications for your business. You can
   opt out at any time by replying STOP to any message.
+</div>
+
+<div id="no-texts-note" role="status" style="display:none; margin-top:2rem; padding:1rem; border:1px solid #2e7d32; border-radius:4px; background:#f0f7f0;">
+  <strong>Your sign-up was received.</strong><br>
+  You have not opted in to text messages, so no texts will be sent to
+  you. If you'd like call notifications by SMS later, come back to this
+  page and submit again with the consent box checked.
 </div>
 
 <div id="pending-note" role="status" style="display:none; margin-top:2rem; padding:1rem; border:1px solid #8a6d1f; border-radius:4px; background:#fdf8ec;">
@@ -107,26 +121,26 @@ notifications for your business.</p>
   var CONSENT_ENDPOINT = "https://checkmate-ai-receptionist.onrender.com/public/sms-consent";
   var consentId = null;
 
-  // Consent is unchecked by default and required: the submit button stays
-  // disabled until the box is actively checked.
-  consent.addEventListener("change", function () {
-    submitBtn.disabled = !consent.checked;
-  });
-
+  // Consent is OPTIONAL (A2P appeal ruling, 2026-08-25): the box stays
+  // unchecked by default and the submit button is always enabled. An
+  // unchecked box completes signup without consent — the server records
+  // contact info only and sends no verification code.
   form.addEventListener("submit", function (e) {
     e.preventDefault();
-    if (!form.reportValidity() || !consent.checked) return;
+    if (!form.reportValidity()) return;
+    var consentChecked = consent.checked;
     submitBtn.disabled = true;
     submitBtn.textContent = "Submitting…";
     errorBox.style.display = "none";
 
-    // The consent_text sent is the text actually rendered on this page
-    // (whitespace-collapsed); the server rejects the submission if it
-    // does not match the approved disclosure wording exactly.
-    var renderedConsentText = document
-      .getElementById("consent-text")
-      .textContent.replace(/\s+/g, " ")
-      .trim();
+    // When consent is given, the consent_text sent is the text actually
+    // rendered on this page (whitespace-collapsed); the server rejects
+    // the submission if it does not match the approved disclosure
+    // wording exactly. Without consent, no text is sent — there is
+    // nothing being agreed to.
+    var renderedConsentText = consentChecked
+      ? document.getElementById("consent-text").textContent.replace(/\s+/g, " ").trim()
+      : "";
 
     fetch(CONSENT_ENDPOINT, {
       method: "POST",
@@ -136,7 +150,7 @@ notifications for your business.</p>
         contact_name: document.getElementById("contact-name").value,
         mobile_number: document.getElementById("mobile-number").value,
         consent_text: renderedConsentText,
-        sms_consent: true,
+        sms_consent: consentChecked,
         website: document.getElementById("website").value
       })
     })
@@ -146,7 +160,11 @@ notifications for your business.</p>
       })
       .then(function (data) {
         form.style.display = "none";
-        if (data.code_sent && data.consent_id) {
+        if (data.consent_given === false) {
+          // Signed up without consent: say plainly that no texts will
+          // come and how to opt in later.
+          document.getElementById("no-texts-note").style.display = "block";
+        } else if (data.code_sent && data.consent_id) {
           consentId = data.consent_id;
           codeStep.style.display = "block";
           document.getElementById("verify-code").focus();
@@ -159,7 +177,7 @@ notifications for your business.</p>
       .catch(function () {
         errorBox.style.display = "block";
         submitBtn.disabled = false;
-        submitBtn.textContent = "Sign up for SMS notifications";
+        submitBtn.textContent = "Sign up";
       });
   });
 

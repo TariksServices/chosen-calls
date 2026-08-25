@@ -53,11 +53,41 @@ describe("validateConsentSubmission", () => {
     }
   });
 
-  it("rejects a missing or unchecked consent flag", () => {
-    expect(validateConsentSubmission({ ...validBody, sms_consent: false }).ok).toBe(false);
+  it("accepts a declined-consent signup (box unchecked) as a contact record with no consent text", () => {
+    const result = validateConsentSubmission({ ...validBody, sms_consent: false, consent_text: "" });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.submission.smsConsent).toBe(false);
+      expect(result.submission.consentText).toBeNull();
+    }
+  });
+
+  it("a declined signup also validates when consent_text is omitted entirely", () => {
+    const withoutText: Record<string, unknown> = { ...validBody, sms_consent: false };
+    delete withoutText.consent_text;
+    const result = validateConsentSubmission(withoutText);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.submission.smsConsent).toBe(false);
+  });
+
+  it("rejects a contradictory submission: no consent but consent text present", () => {
+    const result = validateConsentSubmission({ ...validBody, sms_consent: false });
+    expect(result.ok).toBe(false);
+    if (!result.ok && "error" in result) {
+      expect(result.error).toContain("must be empty when sms_consent is false");
+    }
+  });
+
+  it("rejects a missing or non-boolean consent flag — consent state is never inferred", () => {
     const withoutFlag: Record<string, unknown> = { ...validBody };
     delete withoutFlag.sms_consent;
     expect(validateConsentSubmission(withoutFlag).ok).toBe(false);
+    expect(validateConsentSubmission({ ...validBody, sms_consent: "true" }).ok).toBe(false);
+    expect(validateConsentSubmission({ ...validBody, sms_consent: 1 }).ok).toBe(false);
+  });
+
+  it("a checked box still requires the exact approved disclosure text", () => {
+    expect(validateConsentSubmission({ ...validBody, sms_consent: true, consent_text: "" }).ok).toBe(false);
   });
 
   it("rejects an unnormalizable phone number", () => {
