@@ -136,25 +136,36 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
     let finalStatusCode = statusCode;
     if (configState.status === "ok" && supabaseState.status === "ok") {
       try {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { config, readinessGateRequired } = require("../config/config");
+        // Per-business signed approved configs (multi-tenant gate,
+        // 20260825100000): /health reports a signature census. An
+        // invalid/unsigned business is reported — and is fail-closed at
+        // its own use sites — but does NOT 503 the whole service: that
+        // global blast radius is exactly what this design removed.
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { supabase } = require("../lib/supabase");
-        // Same short-TTL cache the request-level drift gate uses — the
-        // probe and the gate must report from the same state.
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { getCachedConfigDbConsistency, approvedBusinessConfigFromConfig } = require("../lib/configDbConsistency");
-        const result = await getCachedConfigDbConsistency(supabase, approvedBusinessConfigFromConfig(config));
-        body.approved_config = result.status === "ok" ? "consistent" : result.status;
-        if (result.status !== "ok") {
-          if (detailedErrorsAllowed) {
-            body.approved_config_detail =
-              result.status === "mismatch" ? result.mismatches : result.message;
-          }
-          if (readinessGateRequired) {
-            body.status = "error";
-            finalStatusCode = 503;
-          }
+        const {
+          getApprovedConfigHmacKey,
+          verifyBusinessSignature,
+          SIGNED_BUSINESS_SELECT,
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+        } = require("../lib/approvedConfigSignature");
+        const hmacKey = getApprovedConfigHmacKey();
+        const { data: rows, error } = await supabase.from("businesses").select(SIGNED_BUSINESS_SELECT);
+        if (error) throw new Error(error.message);
+        const statuses = (rows ?? []).map((row: { business_id: string }) => {
+          const verdict = verifyBusinessSignature(row as never, hmacKey);
+          return { business_id: row.business_id, signature: verdict.ok ? "valid" : verdict.reason };
+        });
+        const allValid = statuses.length > 0 && statuses.every((s: { signature: string }) => s.signature === "valid");
+        body.approved_config = allValid ? "consistent" : "mismatch";
+        // Counts always; per-business ids only where detailed errors are
+        // allowed — /health is public, and tenant identifiers are not.
+        body.approved_config_summary = {
+          valid: statuses.filter((s: { signature: string }) => s.signature === "valid").length,
+          not_valid: statuses.filter((s: { signature: string }) => s.signature !== "valid").length,
+        };
+        if (detailedErrorsAllowed) {
+          body.approved_config_businesses = statuses;
         }
       } catch (err) {
         body.approved_config = "error";

@@ -33,12 +33,17 @@ import "dotenv/config";
 // (Deliberately NOT applied to scripts/drain-recording-deletions.ts:
 // privacy deletion must keep functioning even when prompt/FAQ approval
 // is stale.)
-import { config, readinessGateRequired } from "../src/config/config";
+import { readinessGateRequired } from "../src/config/config";
 import { randomUUID } from "node:crypto";
 import { supabase } from "../src/lib/supabase";
 import { resolveConfiguredProviders } from "../src/lib/notificationProviders";
 import { drainPendingNotifications } from "../src/lib/notificationSender";
-import { checkConfigDbConsistency, approvedBusinessConfigFromConfig } from "../src/lib/configDbConsistency";
+import {
+  SIGNED_BUSINESS_SELECT,
+  getApprovedConfigHmacKey,
+  verifyBusinessSignature,
+  type SignedBusinessRow,
+} from "../src/lib/approvedConfigSignature";
 
 const log = {
   info: (obj: Record<string, unknown>, msg: string) => console.log(msg, JSON.stringify(obj)),
@@ -47,32 +52,47 @@ const log = {
 };
 
 async function main(): Promise<void> {
-  // The env↔DB drift gate the web service applies per-request (audit #1,
-  // tenth pass): the env fingerprint import above proves the ENVIRONMENT
-  // was approved, but this worker sends caller PII to whatever recipient
-  // the DATABASE rows carry — and the recipient-correction trigger
-  // retargets queued rows to the businesses row's recipient. A drifted
-  // row must therefore refuse the drain exactly like the web tier
-  // refuses requests, not just degrade a health page this worker never
-  // reads. Same posture split: refuse in staging/production, warn in
-  // development. An unverifiable state (check errored) also refuses —
-  // sending PII under an uncheckable approval state is the same hazard.
-  const consistency = await checkConfigDbConsistency(supabase, approvedBusinessConfigFromConfig(config));
-  if (consistency.status !== "ok") {
-    const detail = consistency.status === "mismatch" ? consistency.mismatches.join("; ") : consistency.message;
+  // Multi-tenant gate (20260825100000): validate the signature KEY up
+  // front — without a valid key nothing can verify, so a gated
+  // environment refuses the pass. Per-business enforcement happens per
+  // ROW below (approvedRecipientsForBusiness): an unsigned or tampered
+  // business's notifications are released untouched while every other
+  // tenant's rows still send. Replaces the single-tenant env<->row gate.
+  let hmacKey: string;
+  try {
+    hmacKey = getApprovedConfigHmacKey();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
     if (readinessGateRequired) {
-      log.error(
-        { detail },
-        "approved configuration does not match the live businesses row — refusing this drain pass (same drift gate as the web service); cron retries next tick"
-      );
+      log.error({ err: message }, "approved-config HMAC key invalid — refusing this drain pass; cron retries next tick");
       process.exitCode = 1;
       return;
     }
-    log.warn(
-      { detail },
-      "approved configuration differs from the live businesses row (allowed in development, would refuse in staging/production)"
-    );
+    log.warn({ err: message }, "approved-config HMAC key invalid (allowed in development, would refuse in staging/production)");
+    hmacKey = "development-only-approved-config-key";
   }
+
+  // Per-pass cache: each business's signature is verified at most once
+  // per drain, from a fresh row read (use-time state, not boot state).
+  const recipientsCache = new Map<string, { sms: string | null; email: string | null } | null>();
+  const approvedRecipientsForBusiness = async (
+    businessId: string
+  ): Promise<{ sms: string | null; email: string | null } | null> => {
+    if (recipientsCache.has(businessId)) return recipientsCache.get(businessId) ?? null;
+    const { data, error } = await supabase
+      .from("businesses")
+      .select(SIGNED_BUSINESS_SELECT)
+      .eq("business_id", businessId);
+    let value: { sms: string | null; email: string | null } | null = null;
+    if (!error && data && data.length === 1) {
+      const row = data[0] as unknown as SignedBusinessRow & { approved_config_signature: string | null };
+      if (verifyBusinessSignature(row, hmacKey).ok) {
+        value = { sms: row.notification_recipient_phone, email: row.notification_recipient_email };
+      }
+    }
+    recipientsCache.set(businessId, value);
+    return value;
+  };
 
   const providers = resolveConfiguredProviders();
   const result = await drainPendingNotifications({
@@ -80,14 +100,12 @@ async function main(): Promise<void> {
     providers,
     claimant: randomUUID(),
     log,
-    // Use-time destination enforcement (audit #1, eleventh pass): the
-    // sender re-compares every row's RENEWED recipient against these
-    // approved values immediately before the provider call — the startup
-    // check above is the coarse layer, this is the fine one.
-    approvedRecipients: {
-      sms: config.notifications.recipientPhone,
-      email: config.notifications.recipientEmail,
-    },
+    // Use-time destination enforcement: the sender re-compares every
+    // row's RENEWED recipient against the SIGNED business row's values
+    // immediately before the provider call; a business whose signature
+    // does not verify gets its rows released untouched (fail-closed for
+    // that tenant only).
+    approvedRecipientsForBusiness,
   });
   log.info({ ...result }, "notification drain pass complete");
 }

@@ -54,7 +54,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./supabase";
 import type { ResolvedBusinessForPostCall } from "./postCallProcessing";
 import { processPostCallTranscription } from "./postCallProcessing";
-import type { ApprovedBusinessConfig } from "./configDbConsistency";
+import type { SignatureVerdict, SignedBusinessRow } from "./approvedConfigSignature";
 
 const ELEVENLABS_API_BASE = "https://api.elevenlabs.io";
 
@@ -90,7 +90,11 @@ export type ReconcileParams = {
   // for the pass (watermark untouched) with a field-names-only log.
   // Optional so tests and the future per-business configuration can omit
   // it; the production worker always passes it.
-  approvedConfig?: ApprovedBusinessConfig;
+  // Per-business approval verifier (multi-tenant gate, 20260825100000):
+  // given the business row, returns whether its signed approved config
+  // verifies. undefined skips the check (unit tests exercising other
+  // mechanics); production workers always pass the real verifier.
+  verifyBusinessApproval?: (row: SignedBusinessRow & { approved_config_signature: string | null }) => SignatureVerdict;
 };
 
 export type ReconcileResult = {
@@ -194,7 +198,7 @@ export type BusinessForReconciliation = ResolvedBusinessForPostCall & {
 };
 
 export async function reconcileMissedConversations(params: ReconcileParams): Promise<ReconcileResult> {
-  const { supabase, apiKey, claimant, log, lookbackHours = 24, fetchImpl = fetch, approvedConfig } = params;
+  const { supabase, apiKey, claimant, log, lookbackHours = 24, fetchImpl = fetch, verifyBusinessApproval } = params;
   const result: ReconcileResult = {
     businessesChecked: 0,
     conversationsListed: 0,
@@ -208,7 +212,7 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
   const { data: businesses, error: businessesError } = await supabase
     .from("businesses")
     .select(
-      "business_id, agent_id, approved_agent_version_id, approved_agent_environment, phone_number, store_transcripts, store_recordings, store_summaries, notification_channels, notification_recipient_phone, notification_recipient_email"
+      "business_id, agent_id, approved_agent_version_id, approved_agent_environment, phone_number, greeting, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed, notification_channels, notification_recipient_phone, notification_recipient_email, approved_config_signature"
     )
     .not("agent_id", "is", null);
   if (businessesError) {
@@ -282,29 +286,17 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
       continue;
     }
 
-    // Use-time drift comparison (audit #1, eleventh pass): the fields
-    // this pass is about to consume must match the approved snapshot NOW,
-    // not just when the worker booted. Field names only in the log —
-    // contact values never print (same redaction policy as
-    // configDbConsistency).
-    if (approvedConfig !== undefined) {
-      const drifted: string[] = [];
-      if ((business.store_transcripts ?? null) !== approvedConfig.storeTranscripts) drifted.push("store_transcripts");
-      if ((business.store_recordings ?? null) !== approvedConfig.storeRecordings) drifted.push("store_recordings");
-      if ((business.store_summaries ?? null) !== approvedConfig.storeSummaries) drifted.push("store_summaries");
-      const dbChannels = [...(business.notification_channels ?? [])].sort().join(",");
-      const approvedChannels = [...approvedConfig.notificationChannels].sort().join(",");
-      if (dbChannels !== approvedChannels) drifted.push("notification_channels");
-      if ((business.notification_recipient_phone ?? "") !== approvedConfig.notificationRecipientPhone) {
-        drifted.push("notification_recipient_phone");
-      }
-      if ((business.notification_recipient_email ?? "") !== approvedConfig.notificationRecipientEmail) {
-        drifted.push("notification_recipient_email");
-      }
-      if (drifted.length > 0) {
+    // Use-time approval check (multi-tenant gate, 20260825100000): the
+    // business's signed approved config must verify NOW, on the row this
+    // pass is about to consume — an unsigned or tampered business
+    // fail-closes ALONE (watermark untouched, other tenants continue).
+    // Replaces the single-tenant env<->row drift comparison.
+    if (verifyBusinessApproval !== undefined) {
+      const verdict = verifyBusinessApproval(business as never);
+      if (!verdict.ok) {
         log.error(
-          { businessId: business.business_id, driftedFields: drifted },
-          "reconciliation: business row drifted from the approved configuration — skipping this business for the pass (watermark untouched)"
+          { businessId: business.business_id, reason: verdict.reason },
+          "reconciliation: business approved-config signature did not verify — skipping this business for the pass (watermark untouched)"
         );
         continue;
       }

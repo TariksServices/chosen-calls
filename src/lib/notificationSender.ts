@@ -76,7 +76,13 @@ export type DrainPendingNotificationsParams = {
   // the startup-level drift gate in the worker remains as the coarse
   // outer layer. Optional so tests and future per-business callers can
   // omit it; the production worker always passes it.
-  approvedRecipients?: { sms: string | null; email: string | null };
+  // Per-business approved recipients (multi-tenant gate, 20260825100000):
+  // resolves the business's SIGNED recipients at use time, or null when
+  // the business's approved-config signature does not verify — in which
+  // case the row is released untouched (that tenant is fail-closed; the
+  // pass continues for others). undefined skips the check (unit tests
+  // exercising other mechanics); production workers always pass it.
+  approvedRecipientsForBusiness?: (businessId: string) => Promise<{ sms: string | null; email: string | null } | null>;
 };
 
 // Bounds a provider call AND actually cancels it: on timeout the
@@ -309,7 +315,7 @@ export async function drainPendingNotifications(params: DrainPendingNotification
     log,
     batchSize = 10,
     providerCallTimeoutMs = PROVIDER_CALL_TIMEOUT_MS,
-    approvedRecipients,
+    approvedRecipientsForBusiness,
   } = params;
   const result: DrainResult = { claimed: 0, sent: 0, failed: 0, leftPending: 0, skippedLostClaim: 0 };
 
@@ -452,8 +458,9 @@ export async function drainPendingNotifications(params: DrainPendingNotification
     // channel means the businesses row drifted mid-run: the row is
     // released untouched (a later run under fixed/approved state sends
     // it), and the log names the channel, never the values.
-    if (approvedRecipients !== undefined) {
-      const approvedForChannel = row.type === "sms" ? approvedRecipients.sms : approvedRecipients.email;
+    if (approvedRecipientsForBusiness !== undefined) {
+      const approved = await approvedRecipientsForBusiness(row.business_id);
+      const approvedForChannel = approved === null ? null : row.type === "sms" ? approved.sms : approved.email;
       if (approvedForChannel === null || frozenRecipient !== approvedForChannel) {
         const outcome = await releaseUntouched(supabase, row, claimant);
         if (!outcome.ok)
@@ -464,7 +471,7 @@ export async function drainPendingNotifications(params: DrainPendingNotification
         else result.leftPending += 1;
         log.error(
           { notificationId: row.notification_id, type: row.type },
-          "renewed recipient is not the env-approved destination for this channel — businesses row drifted mid-run; provider NOT invoked, row released for a later run under approved state"
+          "renewed recipient is not the SIGNED approved destination for this channel (or the business approval signature did not verify) — provider NOT invoked, row released for a later run under approved state"
         );
         continue;
       }

@@ -414,6 +414,10 @@ function buildCallInitiationFailureAllowlist(parsed: ParsedWebhookPayload): obje
 // registers the plugin with no opts and takes the require() path.
 export type WebhookRouteDeps = {
   verifyElevenLabsSignature: typeof VerifyElevenLabsSignatureFn;
+  // Per-business approved-config verifier (multi-tenant gate,
+  // 20260825100000). Optional in deps for tests; when absent the real
+  // signature verification runs.
+  verifyBusinessApproval?: (business: Record<string, unknown>) => { ok: true } | { ok: false; reason: string };
   elevenLabsWebhookSecret: string;
   supabase: typeof SupabaseClientInstance;
   processPostCallTranscription: typeof ProcessPostCallTranscriptionFn;
@@ -512,7 +516,7 @@ export async function webhookRoutes(
     const { data: business, error: businessLookupError } = await supabase
       .from("businesses")
       .select(
-        "business_id, phone_number, approved_agent_version_id, approved_agent_environment, store_transcripts, store_recordings, store_summaries, notification_channels, notification_recipient_phone, notification_recipient_email"
+        "business_id, phone_number, approved_agent_version_id, approved_agent_environment, greeting, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed, notification_channels, notification_recipient_phone, notification_recipient_email, approved_config_signature"
       )
       .eq("agent_id", parsed.agentId)
       .maybeSingle();
@@ -529,6 +533,28 @@ export async function webhookRoutes(
         "rejected webhook: no business recognizes this agent_id"
       );
       return reply.code(404).send({ error: "unrecognized agent" });
+    }
+
+    // Multi-tenant gate (20260825100000): the business's signed approved
+    // config must verify before ANY event for it is processed. An
+    // unsigned/tampered business fail-closes ALONE with 503 so the
+    // provider retries after re-approval — no other tenant is affected.
+    {
+      let verdict: { ok: true } | { ok: false; reason: string };
+      if (opts.deps?.verifyBusinessApproval !== undefined) {
+        verdict = opts.deps.verifyBusinessApproval(business as Record<string, unknown>);
+      } else {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { verifyBusinessSignature, getApprovedConfigHmacKey } = require("../lib/approvedConfigSignature");
+        verdict = verifyBusinessSignature(business, getApprovedConfigHmacKey());
+      }
+      if (!verdict.ok) {
+        log.error(
+          { businessId: business.business_id, reason: verdict.reason },
+          "rejected webhook: business approved-config signature did not verify — approval suspended until approve:business is re-run"
+        );
+        return reply.code(503).send({ error: "business approval suspended — retry later" });
+      }
     }
 
     if (parsed.type === "post_call_audio") {

@@ -298,6 +298,11 @@ export type BusinessesRow = {
   // not by this type). null until an approval has ever been recorded.
   recording_legal_review_approved_fingerprint: string | null;
   data_retention_days: number;
+  // Multi-tenant approved-config signature (20260825100000): HMAC over
+  // the security-critical fields, env-keyed. NULL = business not
+  // approved; every use site fail-closes for it alone.
+  approved_config_signature: string | null;
+  approved_config_signed_at: string | null;
   created_at: string;
 };
 // name, greeting, notification_recipient_phone, and notification_recipient_email
@@ -325,6 +330,8 @@ export type BusinessesInsert = Omit<
   | "store_summaries"
   | "recording_legal_review_confirmed"
   | "recording_legal_review_approved_fingerprint"
+  | "approved_config_signature"
+  | "approved_config_signed_at"
   | "data_retention_days"
   | "created_at"
 > &
@@ -351,6 +358,8 @@ export type BusinessesInsert = Omit<
       | "store_summaries"
       | "recording_legal_review_confirmed"
       | "recording_legal_review_approved_fingerprint"
+      | "approved_config_signature"
+      | "approved_config_signed_at"
       | "data_retention_days"
       | "created_at"
     >

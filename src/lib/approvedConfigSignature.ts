@@ -1,0 +1,148 @@
+/**
+ * Per-business signed approved configs — the multi-tenant replacement
+ * for the env<->DB comparison in configDbConsistency.ts (which required
+ * EXACTLY ONE businesses row and globally failed every enforcement
+ * point the moment a second row existed).
+ *
+ * Model: each businesses row carries approved_config_signature =
+ * HMAC-SHA256 over its security-critical fields, keyed by the env-only
+ * APPROVED_CONFIG_HMAC_KEY. The two-domain integrity property of the
+ * old gate is preserved per business: forging a signature needs the env
+ * key; retargeting a recipient needs a DB write that instantly
+ * invalidates the existing signature (both in verification here and via
+ * the businesses_covered_change_clears_signature trigger,
+ * 20260825100000). Verification happens at use time — webhook
+ * processing, notification send, reconciliation — and an invalid or
+ * unsigned business fail-closes ALONE. There is no global 503 anymore;
+ * the only whole-service failure left is a missing/invalid HMAC key in
+ * a gated environment, refused at startup.
+ *
+ * The operator arms a business with `npm run approve:business -- <id>`,
+ * which is the sign-off step of client onboarding.
+ */
+
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+// The covered fields, in canonical order. Adding a security-critical
+// column to businesses REQUIRES adding it here (and re-approving every
+// business) — the drill script and unit tests pin this list.
+export const APPROVED_CONFIG_SIGNED_FIELDS = [
+  "greeting",
+  "notification_recipient_phone",
+  "notification_recipient_email",
+  "notification_channels",
+  "store_transcripts",
+  "store_recordings",
+  "store_summaries",
+  "data_retention_days",
+  "identifies_as_automated_assistant",
+  "required_automated_disclosure_phrase",
+  "calls_recorded",
+  "recording_legal_review_confirmed",
+] as const;
+
+export type SignableBusinessRow = {
+  business_id: string;
+  greeting: string | null;
+  notification_recipient_phone: string | null;
+  notification_recipient_email: string | null;
+  notification_channels: string[] | null;
+  store_transcripts: boolean | null;
+  store_recordings: boolean | null;
+  store_summaries: boolean | null;
+  data_retention_days: number | null;
+  identifies_as_automated_assistant: boolean | null;
+  required_automated_disclosure_phrase: string | null;
+  calls_recorded: boolean | null;
+  recording_legal_review_confirmed: boolean | null;
+};
+
+export type SignedBusinessRow = SignableBusinessRow & {
+  approved_config_signature: string | null;
+};
+
+// Exactly the columns verification needs — use in every .select() that
+// feeds verifyBusinessSignature so call sites can't drift.
+export const SIGNED_BUSINESS_SELECT =
+  "business_id, greeting, notification_recipient_phone, notification_recipient_email, notification_channels, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed, approved_config_signature";
+
+// JSON-encoded, deliberately: naive string concatenation would let a
+// crafted field VALUE containing "|field=" shift bytes across field
+// boundaries so two different rows canonicalize identically (classic
+// HMAC canonicalization ambiguity). JSON.stringify quotes and escapes
+// every value, making each field's contribution unambiguous.
+function canonicalValue(value: unknown): string {
+  if (value === undefined) return "null";
+  return JSON.stringify(value);
+}
+
+// business_id is bound into the digest so a signature can never be
+// copied from one business's row onto another's.
+export function computeApprovedConfigSignature(row: SignableBusinessRow, hmacKey: string): string {
+  const parts = [`business_id=${row.business_id}`];
+  for (const field of APPROVED_CONFIG_SIGNED_FIELDS) {
+    parts.push(`${field}=${canonicalValue(row[field])}`);
+  }
+  return createHmac("sha256", hmacKey).update(parts.join("|"), "utf8").digest("hex");
+}
+
+export type SignatureVerdict = { ok: true } | { ok: false; reason: "unsigned" | "invalid" };
+
+export function verifyBusinessSignature(row: SignedBusinessRow, hmacKey: string): SignatureVerdict {
+  const stored = row.approved_config_signature;
+  if (typeof stored !== "string" || stored.length === 0) {
+    return { ok: false, reason: "unsigned" };
+  }
+  const expected = computeApprovedConfigSignature(row, hmacKey);
+  const a = Buffer.from(stored, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    return { ok: false, reason: "invalid" };
+  }
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Key handling — same rigor as READINESS_FINGERPRINT_HMAC_KEY: gated
+// environments require real key material; development/test use a fixed
+// non-secret fallback for reproducibility.
+// ---------------------------------------------------------------------------
+
+const HEX64 = /^[0-9a-fA-F]{64}$/;
+
+function isValidBase64WithMinBytes(value: string, minBytes: number): boolean {
+  if (value.length === 0 || value.length % 4 !== 0) return false;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(value)) return false;
+  const decoded = Buffer.from(value, "base64");
+  if (decoded.toString("base64") !== value) return false;
+  return decoded.length >= minBytes;
+}
+
+function looksObviouslyWeak(raw: string): boolean {
+  const value = raw.toLowerCase();
+  for (let period = 1; period <= Math.floor(value.length / 2); period++) {
+    if (value.length % period !== 0) continue;
+    if (value.slice(0, period).repeat(value.length / period) === value) return true;
+  }
+  return false;
+}
+
+export function getApprovedConfigHmacKey(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = (env.APPROVED_CONFIG_HMAC_KEY ?? "").trim();
+  const appMode = (env.APP_MODE ?? "").trim();
+  const gated = appMode === "staging" || appMode === "production";
+  if (raw === "") {
+    if (!gated) {
+      return "development-only-approved-config-key";
+    }
+    throw new Error(
+      "APPROVED_CONFIG_HMAC_KEY is required in staging/production — generate with `openssl rand -hex 32`. Without it no business signature can be verified, so nothing may process."
+    );
+  }
+  if (!(HEX64.test(raw) || isValidBase64WithMinBytes(raw, 32)) || looksObviouslyWeak(raw)) {
+    throw new Error(
+      "Invalid APPROVED_CONFIG_HMAC_KEY: must be 64 hex characters or base64 decoding to at least 32 bytes, and not an obvious placeholder. Generate with `openssl rand -hex 32`."
+    );
+  }
+  return raw;
+}

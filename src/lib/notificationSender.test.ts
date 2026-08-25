@@ -386,7 +386,7 @@ describe("drainPendingNotifications", () => {
       providers: { sms, email: null },
       claimant: CLAIMANT,
       log,
-      approvedRecipients: { sms: row.recipient, email: null }, // approved = the original
+      approvedRecipientsForBusiness: async () => ({ sms: row.recipient, email: null }), // approved = the original
     });
     expect(sms.send).not.toHaveBeenCalled();
     expect(result.sent).toBe(0);
@@ -395,7 +395,7 @@ describe("drainPendingNotifications", () => {
     expect(updates.length).toBeGreaterThan(0);
     expect(log.error).toHaveBeenCalledWith(
       expect.objectContaining({ type: "sms" }),
-      expect.stringContaining("not the env-approved destination")
+      expect.stringContaining("not the SIGNED approved destination")
     );
   });
 
