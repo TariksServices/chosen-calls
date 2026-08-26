@@ -1033,3 +1033,31 @@ describe("processCallInitiationFailure", () => {
     expect(rpc).not.toHaveBeenCalled();
   });
 });
+
+describe("extracted name survives an invalid contact number (2026-08-26)", () => {
+  it("the notification names the caller even when the phone failed validation and no caller row exists", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-nm", already_existed: false }], error: null });
+    const supabase = makeMockSupabase(rpc);
+    const result = await processPostCallTranscription({
+      supabase,
+      business: makeBusiness(),
+      conversationId: "conv-nm",
+      rawBody: makePayload({
+        caller_category: "buyer",
+        buyer_name: "Tarik",
+        buyer_phone_number: "410-19-984", // 7 digits — unusable, correctly dropped
+        buyer_area: "Fairfax",
+      }),
+      log: noopLog,
+    });
+    expect(result.ok).toBe(true);
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    // No valid contact — no caller row (unchanged behavior).
+    expect(args.p_caller).toBeNull();
+    // But the SMS still says WHO called.
+    const notifications = args.p_notifications as { message_body: string }[];
+    expect(notifications.length).toBeGreaterThan(0);
+    expect(notifications[0].message_body).toContain("Tarik");
+    expect(notifications[0].message_body).toContain("no contact collected");
+  });
+});
