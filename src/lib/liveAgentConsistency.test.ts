@@ -74,6 +74,15 @@ describe("evaluateLiveAgent", () => {
     expect(problems.join("\n")).toContain("differs from the repo spoken region");
   });
 
+  it("flags a missing first_message when a greeting is approved, even with no disclosure phrase configured (review fix, 2026-08-26)", () => {
+    const problems = evaluateLiveAgent({
+      ...baseInputs,
+      requiredDisclosurePhrase: null,
+      agent: liveAgent({ first_message: null }),
+    });
+    expect(problems.join("\n")).toContain("approved greeting cannot be verified");
+  });
+
   it("flags a first_message missing the disclosure phrase", () => {
     const problems = evaluateLiveAgent({
       ...baseInputs,

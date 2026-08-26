@@ -47,6 +47,27 @@ $699/mo · 1,100 min · 3 recipients; Brokerage $1,299/mo · 3,500 min ·
 - Current plan, and a plain-language explanation of what happens at the
   limit
 
+## Required go-live step: flip Render's APP_MODE to `production`
+
+Discovered during the 2026-08-26 review: the deployed backend runs with
+`APP_MODE=development` in the Render env group, so every "gated
+environment" protection is in its soft mode on the live line — a proven
+live-agent mismatch (drifted prompt, recording flipped on, wrong
+greeting) does NOT block request processing and does not degrade
+/health's status; the 6-hour blind-streak bound does not block; the
+HMAC-key requirement falls back to the known dev key if the env var is
+ever removed; workers warn instead of refusing. Acceptable as a
+deliberate pre-launch stance (soft gates made the 2026-08-25 prompt-drift
+window testable instead of hard-blocked), but it MUST flip before any
+real client goes live.
+
+The flip is its own deploy-and-verify cycle, not a casual env edit:
+setting `APP_MODE=production` arms stricter required-env enforcement and
+turns every gate's warn path into a refuse path, so it needs: the env
+change, a redeploy, /health verified green under the armed gates, a
+test call end-to-end, and a deliberate check that all three cron
+workers still start clean.
+
 ## Also parked (pre-existing, kept here so one list rules them all)
 
 - Phase 2 of the multi-tenant gate: per-business live-agent checks
