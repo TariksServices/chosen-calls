@@ -23,6 +23,10 @@
   .hero h1 { font-size: 2.1rem; line-height: 1.25; margin: 0 0 1rem; color: #5e3719; }
   .hero p.lede { font-size: 1.15rem; color: #2e2820; max-width: 38rem; }
   .hero p.small { color: #6f6455; font-size: 0.95rem; }
+  section.demo { padding: 0 0 2.5rem; }
+  section.demo h2 { font-size: 1.4rem; color: #5e3719; margin-top: 0; }
+  section.demo video { width: 100%; display: block; border: 1px solid #e6dccb; border-radius: 8px; background: #000; }
+  section.demo p.sample-note { color: #6f6455; font-size: 0.92rem; margin: 0.5rem 0 0; text-align: center; }
   section.how { background: #f3ecdc; border-top: 1px solid #e6dccb; border-bottom: 1px solid #e6dccb; padding: 2.5rem 0; }
   section.how h2 { font-size: 1.4rem; margin-top: 0; color: #5e3719; }
   .steps { display: grid; gap: 1.5rem; grid-template-columns: 1fr; margin-top: 1.5rem; }
@@ -66,6 +70,18 @@
     <p class="small">Every call starts with a clear disclosure that the
     caller is speaking with an automated assistant.</p>
   </div>
+
+  <section class="demo">
+    <div class="wrap">
+      <h2>See it in action</h2>
+      <!-- VIDEO_SRC_PLACEHOLDER: set the real hosted URL before this
+           section ships — do NOT deploy the page with the placeholder.
+           preload="metadata" keeps page load fast: only the header and
+           poster frame download until the visitor presses play. -->
+      <video controls preload="metadata" src="VIDEO_SRC_PLACEHOLDER"></video>
+      <p class="sample-note">Demo shown with a sample business.</p>
+    </div>
+  </section>
 
   <section class="how">
     <div class="wrap">
