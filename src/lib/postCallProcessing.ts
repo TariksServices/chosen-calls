@@ -449,18 +449,27 @@ export async function processPostCallTranscription(
   // (business_id, phone) and email-only profiles on (business_id, email),
   // and links the resulting caller_id onto the calls row it inserts in
   // the same transaction.
+  // Hoisted from callerInsert (2026-08-26): the extracted name must
+  // survive even when NO valid contact method exists — a caller who
+  // gave a name plus a 7-digit (unusable) phone number previously
+  // produced an SMS saying "name not given", because the message
+  // sourced the name only from the caller row, which requires a valid
+  // contact to exist at all. The name is not a contact method; showing
+  // it costs nothing and telling the business WHO called with a bad
+  // number is strictly more actionable than an anonymous alert.
+  const extractedCallerName =
+    category === "buyer"
+      ? buyer.name
+      : category === "seller"
+        ? seller.name
+        : category === "existing_client" || category === "vendor"
+          ? shared.name
+          : (shared.name ?? crossCategoryName.value);
   const callerInsert: CallerFieldsForRpc | null =
     usablePhoneNumber !== null || usableEmail !== null
       ? {
           phone: usablePhoneNumber,
-          name:
-            category === "buyer"
-              ? buyer.name
-              : category === "seller"
-                ? seller.name
-                : category === "existing_client" || category === "vendor"
-                  ? shared.name
-                  : (shared.name ?? crossCategoryName.value),
+          name: extractedCallerName,
           email: usableEmail,
           preferred_contact_time: null,
           existing_or_new: category === "existing_client" ? "existing" : null,
@@ -583,7 +592,10 @@ export async function processPostCallTranscription(
             : null,
         misclassifiedExtractedEmail: misclassified && !callbackPermissionWithdrawn ? shared.email : null,
         callbackPermissionWithdrawn,
-        callerName: callerInsert?.name ?? null,
+        // The extracted name directly, NOT via callerInsert — see the
+        // hoist comment above; an invalid phone number must not make a
+        // named caller anonymous in the notification.
+        callerName: extractedCallerName,
         callerPhone: usablePhoneNumber,
         callerEmail: usableEmail,
         buyerArea: category === "buyer" ? buyer.area : null,
