@@ -74,11 +74,11 @@
   <section class="demo">
     <div class="wrap">
       <h2>See it in action</h2>
-      <!-- VIDEO_SRC_PLACEHOLDER: set the real hosted URL before this
-           section ships — do NOT deploy the page with the placeholder.
-           preload="metadata" keeps page load fast: only the header and
-           poster frame download until the visitor presses play. -->
-      <video controls preload="metadata" src="VIDEO_SRC_PLACEHOLDER"></video>
+      <!-- Hosted in the Supabase Storage public bucket "marketing"
+           (uploaded once, CDN-backed) so site deploys stay tiny.
+           preload="metadata" keeps page load fast: nothing but headers
+           downloads until the visitor presses play. -->
+      <video controls preload="metadata" src="https://unxlqssqoubhtvkdrsll.supabase.co/storage/v1/object/public/marketing/DemoForAIReceptionist.mp4"></video>
       <p class="sample-note">Demo shown with a sample business.</p>
     </div>
   </section>
