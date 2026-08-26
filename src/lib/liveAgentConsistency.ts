@@ -181,12 +181,23 @@ export function evaluateLiveAgent(inputs: LiveAgentEvaluationInputs): string[] {
   // in both greetings. What callers hear first is approved wording, and
   // drift in it must fail loudly. Whitespace-collapsed comparison — the
   // ElevenLabs editor normalizes spacing without changing what is said.
-  if (typeof inputs.approvedGreeting === "string" && inputs.approvedGreeting.trim() !== "" && liveFirstMessage !== null) {
-    const collapse = (s: string): string => s.replace(/\s+/g, " ").trim();
-    if (collapse(liveFirstMessage) !== collapse(inputs.approvedGreeting)) {
+  if (typeof inputs.approvedGreeting === "string" && inputs.approvedGreeting.trim() !== "") {
+    if (liveFirstMessage === null) {
+      // Review fix (2026-08-26): a missing first_message was only flagged
+      // by the disclosure-phrase branch above — a business with an
+      // approved greeting but no configured phrase would sail through
+      // with no greeting at all. An approved greeting that cannot be
+      // verified is a mismatch, not a skip.
       problems.push(
-        `live first_message does not match the approved greeting text —\n  approved: ${collapse(inputs.approvedGreeting)}\n  live:     ${collapse(liveFirstMessage)}`
+        "live agent response carried no first_message string — the approved greeting cannot be verified"
       );
+    } else {
+      const collapse = (s: string): string => s.replace(/\s+/g, " ").trim();
+      if (collapse(liveFirstMessage) !== collapse(inputs.approvedGreeting)) {
+        problems.push(
+          `live first_message does not match the approved greeting text —\n  approved: ${collapse(inputs.approvedGreeting)}\n  live:     ${collapse(liveFirstMessage)}`
+        );
+      }
     }
   }
 
