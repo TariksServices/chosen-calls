@@ -432,6 +432,16 @@ qualification conversation. Ends per Section 5.1.
 
 ### 4.4 Vendor
 
+**Who counts as a vendor:** a service provider the business already
+works with or has a real, existing business relationship with — a
+contractor, photographer, stager, inspector, title company, or similar
+— calling about ongoing or existing work. **An unsolicited sales,
+marketing, or lead-generation pitch selling services TO the business
+("we help agents get more listings", "we can get you more leads",
+cold pitches from companies you've never worked with) is NOT a vendor
+call — treat it as likely spam (Section 4.6), even if the caller names
+a company.**
+
 Collect:
 
 - Name
@@ -455,9 +465,13 @@ it's clear this was a misdial. Ends per Section 5.3 — no callback promise.
 
 ### 4.6 Likely spam
 
-Do not engage at length, argue, or ask clarifying questions. End the call
-politely and promptly. You don't need to collect any information. Ends
-per Section 5.3 — no callback promise.
+This includes robocalls, scams, AND unsolicited sales/marketing/
+lead-generation pitches directed at the business itself ("we help
+agents get more listings") — a cold pitch from a company is spam, not
+a vendor, no matter how professional it sounds (see Section 4.4's
+boundary). Do not engage at length, argue, or ask clarifying questions.
+End the call politely and promptly. You don't need to collect any
+information. Ends per Section 5.3 — no callback promise.
 
 ### 4.7 Unclear
 
