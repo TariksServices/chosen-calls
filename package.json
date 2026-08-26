@@ -18,7 +18,8 @@
     "verify:dashboard-isolation": "tsx scripts/verify-dashboard-isolation.ts",
     "set:dashboard-password": "tsx scripts/set-dashboard-password.ts",
     "approve:business": "tsx scripts/approve-business.ts",
-    "update:agent-extraction": "tsx scripts/update-agent-extraction.ts"
+    "update:agent-extraction": "tsx scripts/update-agent-extraction.ts",
+    "update:agent-endcall": "tsx scripts/update-agent-endcall.ts"
   },
   "repository": {
     "type": "git",
