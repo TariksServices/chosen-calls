@@ -19,7 +19,8 @@
     "set:dashboard-password": "tsx scripts/set-dashboard-password.ts",
     "approve:business": "tsx scripts/approve-business.ts",
     "update:agent-extraction": "tsx scripts/update-agent-extraction.ts",
-    "update:agent-endcall": "tsx scripts/update-agent-endcall.ts"
+    "update:agent-endcall": "tsx scripts/update-agent-endcall.ts",
+    "update:agent-spamvendor": "tsx scripts/update-agent-spamvendor.ts"
   },
   "repository": {
     "type": "git",
