@@ -22,7 +22,8 @@
     "update:agent-endcall": "tsx scripts/update-agent-endcall.ts",
     "update:agent-spamvendor": "tsx scripts/update-agent-spamvendor.ts",
     "update:agent-rollback-pretool": "tsx scripts/update-agent-rollback-pretool.ts",
-    "update:agent-prompt": "tsx scripts/update-agent-prompt.ts"
+    "update:agent-prompt": "tsx scripts/update-agent-prompt.ts",
+    "update:agent-limits": "tsx scripts/update-agent-limits.ts"
   },
   "repository": {
     "type": "git",
