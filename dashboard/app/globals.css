@@ -49,5 +49,12 @@ td.dot-cell { width: 1rem; padding-right: 0; }
 .new-dot { display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 999px; background: #b3541e; }
 tr.unseen td { font-weight: bold; }
 tr.unseen td .pill { font-weight: normal; }
+tr.seen td { color: #8a8272; }
+tr.seen td a { color: #a0764f; }
+.pill-buyer, .pill-seller { background: #7a4a24; border-color: #7a4a24; color: #fff; }
+.pill-spam, .pill-wrong_number { background: #eceae6; border-color: #dcd8d0; color: #8a857c; }
+.badge-high { display: inline-block; margin-left: 0.45rem; padding: 0.05rem 0.4rem; border-radius: 3px; font-size: 0.7rem; font-weight: bold; background: #b3261e; color: #fff; letter-spacing: 0.05em; vertical-align: middle; }
+.dur { color: #9a917f; font-size: 0.85rem; font-weight: normal; }
+thead th { position: sticky; top: 0; background: #faf6ee; z-index: 1; }
 .logout-form { display: inline; }
 .logout-form button { margin: 0; padding: 0.25rem 0.9rem; font-size: 0.85rem; background: #6f6455; }

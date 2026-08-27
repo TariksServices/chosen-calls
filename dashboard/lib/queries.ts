@@ -49,6 +49,12 @@ export type CallListItem = {
   caller_phone: string | null;
   caller_category: string;
   call_outcome: string;
+  duration_seconds: number | null;
+  // Nested lead urgency (RLS applies to the embedded leads read the
+  // same as to a direct one). At most one lead exists per call (unique
+  // on call_id), but PostgREST types embeds as arrays. Optional because
+  // getCallDetail reuses this shape without fetching the embed.
+  leads?: { urgency: string | null }[] | null;
 };
 
 export type CallDetail = CallListItem & {
@@ -127,7 +133,7 @@ export async function listCalls(
   const offset = Math.max(opts.offset ?? 0, 0);
   const { data, error } = await client
     .from("calls")
-    .select("call_id, start_time, caller_phone, caller_category, call_outcome")
+    .select("call_id, start_time, caller_phone, caller_category, call_outcome, duration_seconds, leads(urgency)")
     .order("start_time", { ascending: false })
     .range(offset, offset + limit - 1);
   return wrap(data as CallListItem[] | null, error);

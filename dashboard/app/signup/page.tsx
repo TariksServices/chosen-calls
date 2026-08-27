@@ -44,7 +44,7 @@ export default function SignupPage() {
 
   return (
     <main>
-      <h1>Create an account</h1>
+      <h1>Sign up</h1>
       <p className="muted">Chosen Calls — client dashboard</p>
       <form onSubmit={onSubmit}>
         <label>
@@ -63,7 +63,7 @@ export default function SignupPage() {
           />
         </label>
         <button type="submit" disabled={busy}>
-          {busy ? "Creating…" : "Create account"}
+          {busy ? "Signing up…" : "Sign up"}
         </button>
       </form>
       {error !== null && <p className="error">{error}</p>}

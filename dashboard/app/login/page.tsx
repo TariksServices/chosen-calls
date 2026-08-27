@@ -54,7 +54,7 @@ export default function LoginPage() {
       {error !== null && <p className="error">{error}</p>}
       <p className="muted">
         <Link href="/reset-password">Forgot your password?</Link> · New here?{" "}
-        <Link href="/signup">Create an account</Link>
+        <Link href="/signup">Sign up</Link>
       </p>
     </main>
   );
