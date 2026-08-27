@@ -68,6 +68,18 @@ change, a redeploy, /health verified green under the armed gates, a
 test call end-to-end, and a deliberate check that all three cron
 workers still start clean.
 
+## Queued for the next agent patch cycle
+
+- Silence auto-end backstop: set conversation_config.turn.
+  silence_end_call_timeout from -1 (disabled) to 15 seconds. Decided
+  2026-08-26 after end_call invocation proved intermittent (one of two
+  identical cold-pitch calls fired it, the other sat silent then asked
+  "are you still there?"): the backstop converts an UNBOUNDED open-line
+  failure into a bounded ~15s pause, whatever the model does. Tradeoff
+  accepted: a legit caller silent for 15s straight also ends (the
+  "are you still there?" re-prompt fires first). Rides whichever
+  temp-key PATCH happens next; re-arm the gate after.
+
 ## Also parked (pre-existing, kept here so one list rules them all)
 
 - Phase 2 of the multi-tenant gate: per-business live-agent checks

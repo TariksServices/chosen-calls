@@ -459,6 +459,23 @@ export function expressedUrgencyIndicatesUrgent(expressedUrgency: string | null)
   return EXPLICIT_URGENCY_LANGUAGE.test(expressedUrgency) || EXPLICIT_DEADLINE_LANGUAGE.test(expressedUrgency);
 }
 
+// Buyer/seller variant (2026-08-26): same explicit-urgency detector, but
+// WITHOUT the bare "closing"/"deadline"/"expires" deadline tokens — in
+// buyer/seller free text those words are ordinary real-estate vocabulary
+// ("asking about closing costs", "when is the offer deadline?") and would
+// mint false HIGH-urgency alerts. The day-anchored deadline forms
+// ("before Friday", "by the end of", "today"/"tomorrow"/"this week") and
+// every explicit urgency word still count.
+const BUYER_SELLER_DEADLINE_LANGUAGE =
+  /\b(today|tonight|tomorrow|this (?:morning|afternoon|evening|week(?:end)?)|(?:by|before|until) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|the end of))\b/i;
+
+export function buyerSellerWordsIndicateUrgent(ownWords: string | null): boolean {
+  if (ownWords === null) {
+    return false;
+  }
+  return EXPLICIT_URGENCY_LANGUAGE.test(ownWords) || BUYER_SELLER_DEADLINE_LANGUAGE.test(ownWords);
+}
+
 export type CallbackReasonEvidence = {
   isQualifiedBuyer: boolean;
   isQualifiedSeller: boolean;
@@ -982,7 +999,11 @@ export function resolveLeadUrgency(
   category: CallerCategory,
   callbackReason: CallbackReason,
   qualified: boolean,
-  existingClientExpressedUrgency: string | null
+  existingClientExpressedUrgency: string | null,
+  // The buyer/seller's OWN captured words (reason/timeline free text),
+  // for the explicit-urgency check below (2026-08-26). Optional so
+  // existing call sites without the concept keep compiling.
+  buyerSellerOwnWords: string | null = null
 ): LeadUrgency {
   if (callbackReason === "callback_from_bo" || callbackReason === "bo_requested_transfer") {
     return "high";
@@ -994,6 +1015,13 @@ export function resolveLeadUrgency(
   // holds: a genuinely urgent existing client whose call the model failed
   // to label urgent should still surface as high.
   if (category === "existing_client" && expressedUrgencyIndicatesUrgent(existingClientExpressedUrgency)) {
+    return "high";
+  }
+  // Buyer/seller explicit urgency (2026-08-26): "I need to move before
+  // Friday" is high regardless of category — same own-words evidence
+  // standard as existing clients, with the narrower real-estate-safe
+  // deadline detector (see buyerSellerWordsIndicateUrgent).
+  if ((category === "buyer" || category === "seller") && buyerSellerWordsIndicateUrgent(buyerSellerOwnWords)) {
     return "high";
   }
   if ((category === "buyer" || category === "seller") && qualified) {
