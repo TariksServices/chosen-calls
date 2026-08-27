@@ -478,7 +478,22 @@ export async function processPostCallTranscription(
 
   const qualified =
     category === "buyer" ? isQualifiedBuyerResult : category === "seller" ? isQualifiedSellerResult : false;
-  const leadUrgency = resolveLeadUrgency(category, callbackReason, qualified, existingClient.expressedUrgency);
+  // The buyer/seller's own free-text words, for the explicit-urgency
+  // check: a buyer's reason + timeline, a seller's reason/timeline. Only
+  // the caller's OWN captured answers — never the model's summary.
+  const buyerSellerOwnWords =
+    category === "buyer"
+      ? [buyer.reasonForCalling, buyer.timeline].filter((v): v is string => v !== null).join(" ") || null
+      : category === "seller"
+        ? seller.reasonOrTimeline
+        : null;
+  const leadUrgency = resolveLeadUrgency(
+    category,
+    callbackReason,
+    qualified,
+    existingClient.expressedUrgency,
+    buyerSellerOwnWords
+  );
 
   let leadInsert: LeadFieldsForRpc | null = null;
   if (category !== "wrong_number" && category !== "spam") {

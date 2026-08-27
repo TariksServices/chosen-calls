@@ -229,7 +229,12 @@ describe("processPostCallTranscription", () => {
     // postCallExtraction.test.ts's "qualified_buyer / qualified_seller"
     // describe block for full coverage of the reconciliation logic itself
     // with a controlled (not real-env-dependent) qualification result.
-    expect(lead.callback_reason).toBe("unclear");
+    // Operator sign-off given 2026-08-26 (BUYER_QUALIFICATION_RULE_
+    // APPROVED=true in the real .env): the calculated qualification now
+    // CONFIRMS the model's qualified_buyer label instead of downgrading
+    // it. The controlled (env-independent) coverage of both directions
+    // stays in postCallExtraction.test.ts's reconciliation block.
+    expect(lead.callback_reason).toBe("qualified_buyer");
     // area and budget are now independently sourced from §9.1's separate
     // buyer_area/buyer_budget fields, not a duplicated combined value.
     expect(lead.areas_of_interest).toBe("Fairfax");
@@ -263,7 +268,7 @@ describe("processPostCallTranscription", () => {
     expect(body).toContain("Reason: wants to buy");
     expect(body).toContain("Next: ");
     expect(body).toContain("call back at +15551234567");
-    expect(notifications[0].message_subject).toContain("New call: Buyer");
+    expect(notifications[0].message_subject).toContain("New call: Qualified Buyer");
   });
 
   it("never builds a caller or a lead for wrong_number/spam, even with contact-shaped data present", async () => {

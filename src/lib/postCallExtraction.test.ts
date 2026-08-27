@@ -1159,3 +1159,27 @@ describe("list-shaped analysis payloads (ElevenLabs schema change, 2026-08-25)",
     expect(extractLeadFieldProvenance(results, "buyer")).toMatchObject({ budget: "declined" });
   });
 });
+
+describe("buyer/seller explicit urgency — high regardless of category (2026-08-26)", () => {
+  it("a buyer saying 'I need to move before Friday' reads high", () => {
+    expect(resolveLeadUrgency("buyer", "unclear", false, null, "I need to move before Friday")).toBe("high");
+  });
+
+  it("urgency words work for sellers too", () => {
+    expect(resolveLeadUrgency("seller", "unclear", false, null, "relocating asap for a new job")).toBe("high");
+  });
+
+  it("ordinary real-estate vocabulary is NOT urgency — closing costs, offer deadlines", () => {
+    expect(resolveLeadUrgency("buyer", "unclear", true, null, "asking about closing costs")).toBe("medium");
+    expect(resolveLeadUrgency("seller", "unclear", false, null, "wondering when the offer deadline usually is")).toBe("low");
+  });
+
+  it("qualified without urgency stays medium; unqualified without urgency stays low", () => {
+    expect(resolveLeadUrgency("buyer", "unclear", true, null, "looking in Fairfax")).toBe("medium");
+    expect(resolveLeadUrgency("buyer", "unclear", false, null, "looking in Fairfax")).toBe("low");
+  });
+
+  it("existing-client urgency detection is unchanged, including bare 'closing'", () => {
+    expect(resolveLeadUrgency("existing_client", "unclear", false, "our closing is at risk")).toBe("high");
+  });
+});

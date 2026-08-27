@@ -161,7 +161,12 @@ describe("caller-type scenarios", () => {
     // BUYER_QUALIFICATION_RULE_APPROVED is false in the real .env (Bo
     // hasn't signed off), so the calculated result overrides the model's
     // qualified_buyer label — fail-closed, per resolveCallbackReason.
-    expect(lead.callback_reason).toBe("unclear");
+    // Operator sign-off given 2026-08-26 (BUYER_QUALIFICATION_RULE_
+    // APPROVED=true in the real .env): the calculated qualification now
+    // CONFIRMS the model's qualified_buyer label instead of downgrading
+    // it. The controlled (env-independent) coverage of both directions
+    // stays in postCallExtraction.test.ts's reconciliation block.
+    expect(lead.callback_reason).toBe("qualified_buyer");
 
     const notifications = args.p_notifications as { type: string; recipient: string; message_body: string }[];
     expect(notifications.map((n) => n.type).sort()).toEqual(["email", "sms"]);
