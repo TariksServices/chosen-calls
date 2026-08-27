@@ -201,7 +201,8 @@ describe("drainPendingNotifications", () => {
     // message, verbatim.
     expect(sms.calls[0].body).toContain("Qualified Buyer (Medium urgency)");
     expect(sms.calls[0].body).toContain("Caller: Tyrone, +15551234567");
-    expect(sms.calls[0].body).toContain("preapproval: preapproved; area: Fairfax; budget: ~$1M; timeline: next 3 months");
+    expect(sms.calls[0].body).toContain("Preapproval: preapproved");
+    expect(sms.calls[0].body).toContain("Budget: ~$1M");
     expect(sms.calls[0].body).toContain("Next: Qualified buyer — call back at +15551234567 to follow up.");
 
     // Both rows marked sent, fencing-token-scoped.

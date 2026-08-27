@@ -46,8 +46,11 @@ describe("composeCallNotificationMessage", () => {
       [
         "Qualified Buyer (Medium urgency)",
         "Caller: Tyrone, +15551234567",
-        "Buyer details — preapproval: preapproved; area: Fairfax; budget: ~$1M; timeline: next 3 months",
-        "Reason for calling: wants to buy a single-family home",
+        "Area: Fairfax",
+        "Budget: ~$1M",
+        "Timeline: next 3 months",
+        "Preapproval: preapproved",
+        "Reason: wants to buy a single-family home",
         "Next: Qualified buyer — call back at +15551234567 to follow up.",
         "Reply STOP to opt out.",
       ].join("\n")
@@ -64,7 +67,9 @@ describe("composeCallNotificationMessage", () => {
       sellerListingStatus: "not already listed",
       sellerReasonOrTimeline: "relocating this fall",
     });
-    expect(message.body).toContain("Seller details — property: 123 Main St; listing status: not already listed; reason/timeline: relocating this fall");
+    expect(message.body).toContain("Property: 123 Main St");
+    expect(message.body).toContain("Listing status: not already listed");
+    expect(message.body).toContain("Reason/timeline: relocating this fall");
   });
 
   it("elevates the next action for a high-urgency existing client", () => {

@@ -137,20 +137,18 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
     }`
   );
 
+  // One field per line (2026-08-26, user request): scannable on a phone
+  // lock screen, no semicolon runs. Absent fields simply have no line.
   if (inputs.category === "buyer") {
-    const details: string[] = [];
-    if (inputs.buyerPreapproval !== null) details.push(`preapproval: ${inputs.buyerPreapproval}`);
-    if (inputs.buyerArea !== null) details.push(`area: ${inputs.buyerArea}`);
-    if (inputs.buyerBudget !== null) details.push(`budget: ${inputs.buyerBudget}`);
-    if (inputs.buyerTimeline !== null) details.push(`timeline: ${inputs.buyerTimeline}`);
-    if (details.length > 0) lines.push(`Buyer details — ${details.join("; ")}`);
+    if (inputs.buyerArea !== null) lines.push(`Area: ${inputs.buyerArea}`);
+    if (inputs.buyerBudget !== null) lines.push(`Budget: ${inputs.buyerBudget}`);
+    if (inputs.buyerTimeline !== null) lines.push(`Timeline: ${inputs.buyerTimeline}`);
+    if (inputs.buyerPreapproval !== null) lines.push(`Preapproval: ${inputs.buyerPreapproval}`);
   }
   if (inputs.category === "seller") {
-    const details: string[] = [];
-    if (inputs.sellerPropertyAddress !== null) details.push(`property: ${inputs.sellerPropertyAddress}`);
-    if (inputs.sellerListingStatus !== null) details.push(`listing status: ${inputs.sellerListingStatus}`);
-    if (inputs.sellerReasonOrTimeline !== null) details.push(`reason/timeline: ${inputs.sellerReasonOrTimeline}`);
-    if (details.length > 0) lines.push(`Seller details — ${details.join("; ")}`);
+    if (inputs.sellerPropertyAddress !== null) lines.push(`Property: ${inputs.sellerPropertyAddress}`);
+    if (inputs.sellerListingStatus !== null) lines.push(`Listing status: ${inputs.sellerListingStatus}`);
+    if (inputs.sellerReasonOrTimeline !== null) lines.push(`Reason/timeline: ${inputs.sellerReasonOrTimeline}`);
   }
 
   if (inputs.reasonForCalling !== null) {
@@ -160,7 +158,7 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
     // limit; this keeps the stored/email copy sane too).
     const reason =
       inputs.reasonForCalling.length > 400 ? `${inputs.reasonForCalling.slice(0, 400)}…` : inputs.reasonForCalling;
-    lines.push(`Reason for calling: ${reason}`);
+    lines.push(`Reason: ${reason}`);
   }
   if (inputs.callbackPermissionWithdrawn === true) {
     lines.push("⚠️ Caller WITHDREW callback permission — do not call this person.");
