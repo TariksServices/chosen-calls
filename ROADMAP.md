@@ -68,6 +68,15 @@ change, a redeploy, /health verified green under the armed gates, a
 test call end-to-end, and a deliberate check that all three cron
 workers still start clean.
 
+Two security-review items (2026-08-27) ride this same batch:
+- HSTS header on the Render backend (both Vercel properties already
+  send it automatically; the backend sends none — one Fastify onSend
+  hook or reply decoration).
+- Login attack-protection hardening: enable Supabase Auth's CAPTCHA /
+  leaked-password options rather than hand-rolling account lockout
+  (Supabase rate-limits auth endpoints by IP but has no per-account
+  lockout).
+
 ## Queued for the next agent patch cycle
 
 - Silence auto-end backstop: set conversation_config.turn.

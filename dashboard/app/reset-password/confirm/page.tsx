@@ -56,6 +56,16 @@ function ResetPasswordConfirmForm() {
       setBusy(false);
       return;
     }
+    // Security review fix (2026-08-27): a password reset must actually
+    // remediate a stolen session — revoke every session EXCEPT this one,
+    // so an attacker holding old tokens is signed out now, not at token
+    // expiry. Best-effort: a failure here must not strand the user who
+    // just successfully reset their password.
+    try {
+      await supabase.auth.signOut({ scope: "others" });
+    } catch {
+      // Ignored — the reset itself succeeded.
+    }
     router.push("/calls");
     router.refresh();
   }

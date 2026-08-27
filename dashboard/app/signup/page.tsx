@@ -18,7 +18,12 @@ export default function SignupPage() {
     const supabase = createSupabaseBrowserClient();
     const { error: signUpError } = await supabase.auth.signUp({ email, password });
     if (signUpError) {
-      setError(signUpError.message);
+      // Generic on purpose (security review fix, 2026-08-27): the raw
+      // Supabase message ("User already registered") is an account-
+      // enumeration oracle — same posture as the login and reset pages.
+      setError(
+        "Sign-up didn't go through. Check the email address and password (at least 8 characters) and try again — or sign in if you already have an account."
+      );
       setBusy(false);
       return;
     }
