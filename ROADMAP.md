@@ -88,6 +88,18 @@ Two security-review items (2026-08-27) ride this same batch:
   accepted: a legit caller silent for 15s straight also ends (the
   "are you still there?" re-prompt fires first). Rides whichever
   temp-key PATCH happens next; re-arm the gate after.
+- Abuse/spend bounds (security review #10, API-verified 2026-08-27 —
+  current live values in platform_settings.call_limits and
+  conversation_config.conversation):
+    - bursting_enabled: true -> FALSE (burst runs overflow calls at 2x
+      the per-minute rate — the exact multiplier an abuser triggers)
+    - daily_limit: 100000 -> 50 (per-agent daily CALL cap — the
+      platform-side abuse bound that makes a backend cap unnecessary;
+      50/day is far above any demo day, far below a redial attack)
+    - max_duration_seconds: 600 -> 300 (real calls run 60-110s)
+  All three are agent-level (any UI edit publishes a new version and
+  trips the approval gate) — do NOT click them in the dashboard; they
+  ride this same PATCH + one gate re-arm.
 
 ## Also parked (pre-existing, kept here so one list rules them all)
 
