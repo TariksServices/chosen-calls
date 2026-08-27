@@ -257,10 +257,10 @@ describe("processPostCallTranscription", () => {
     const body = notifications[0].message_body;
     expect(body).toContain("Buyer");
     expect(body).toContain("Caller: Tyrone, +15551234567");
-    expect(body).toContain("preapproval: preapproved");
-    expect(body).toContain("area: Fairfax");
-    expect(body).toContain("budget: ~$1M");
-    expect(body).toContain("Reason for calling: wants to buy");
+    expect(body).toContain("Preapproval: preapproved");
+    expect(body).toContain("Area: Fairfax");
+    expect(body).toContain("Budget: ~$1M");
+    expect(body).toContain("Reason: wants to buy");
     expect(body).toContain("Next: ");
     expect(body).toContain("call back at +15551234567");
     expect(notifications[0].message_subject).toContain("New call: Buyer");
