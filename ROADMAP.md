@@ -77,29 +77,18 @@ Two security-review items (2026-08-27) ride this same batch:
   (Supabase rate-limits auth endpoints by IP but has no per-account
   lockout).
 
-## Queued for the next agent patch cycle
+## Agent limits (DONE 2026-08-27 — kept as the record of what's armed)
 
-- Silence auto-end backstop: set conversation_config.turn.
-  silence_end_call_timeout from -1 (disabled) to 15 seconds. Decided
-  2026-08-26 after end_call invocation proved intermittent (one of two
-  identical cold-pitch calls fired it, the other sat silent then asked
-  "are you still there?"): the backstop converts an UNBOUNDED open-line
-  failure into a bounded ~15s pause, whatever the model does. Tradeoff
-  accepted: a legit caller silent for 15s straight also ends (the
-  "are you still there?" re-prompt fires first). Rides whichever
-  temp-key PATCH happens next; re-arm the gate after.
-- Abuse/spend bounds (security review #10, API-verified 2026-08-27 —
-  current live values in platform_settings.call_limits and
-  conversation_config.conversation):
-    - bursting_enabled: true -> FALSE (burst runs overflow calls at 2x
-      the per-minute rate — the exact multiplier an abuser triggers)
-    - daily_limit: 100000 -> 50 (per-agent daily CALL cap — the
-      platform-side abuse bound that makes a backend cap unnecessary;
-      50/day is far above any demo day, far below a redial attack)
-    - max_duration_seconds: 600 -> 300 (real calls run 60-110s)
-  All three are agent-level (any UI edit publishes a new version and
-  trips the approval gate) — do NOT click them in the dashboard; they
-  ride this same PATCH + one gate re-arm.
+Applied via update:agent-limits, gate re-armed on
+agtvrsn_6801m12ffm48fe6vnr0225g23vma, API-confirmed live:
+- bursting_enabled: false (no 2x-rate overflow calls)
+- daily_limit: 50 calls/day per agent (platform-side abuse bound)
+- max_duration_seconds: 300
+- silence_end_call_timeout: 15s (hangup backstop — an unfired end_call
+  after a goodbye now ends in a bounded ~15s pause, not an open line)
+These are agent-level: any dashboard edit to them publishes a new
+version and trips the approval gate — change only via a patch script +
+re-arm.
 
 ## Also parked (pre-existing, kept here so one list rules them all)
 
