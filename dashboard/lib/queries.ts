@@ -17,8 +17,12 @@
  *     the test exercises exactly what ships. Add a query here and the
  *     matrix picks it up via DASHBOARD_QUERIES below; a query that
  *     bypasses this module fails the grep check.
- *   - Read-only: nothing in this module writes. The database enforces
- *     that too (authenticated has SELECT grants only).
+ *   - Almost read-only: the ONE write is markCallSeen (2026-08-27) —
+ *     an append-only, per-user UI-state insert into call_seen_marks,
+ *     the only table where authenticated holds any write grant at all
+ *     (INSERT only; user_id forced to auth.uid() by RLS WITH CHECK; the
+ *     composite FK makes a forged foreign call_id fail even with a
+ *     lying business_id). Every OTHER table remains SELECT-only.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -48,6 +52,9 @@ export type CallListItem = {
 };
 
 export type CallDetail = CallListItem & {
+  // Included so the detail page can record a seen mark against the
+  // call's OWN business (a user may belong to several businesses).
+  business_id: string;
   end_time: string | null;
   duration_seconds: number | null;
   called_phone: string;
@@ -133,7 +140,7 @@ export async function getCallDetail(client: DashboardClient, callId: string): Pr
   const { data, error } = await client
     .from("calls")
     .select(
-      "call_id, start_time, end_time, duration_seconds, caller_phone, called_phone, caller_category, confidence, call_outcome, review_status, transcript, summary, caller_id"
+      "call_id, business_id, start_time, end_time, duration_seconds, caller_phone, called_phone, caller_category, confidence, call_outcome, review_status, transcript, summary, caller_id"
     )
     .eq("call_id", callId);
   return wrap(data as CallDetail[] | null, error);
@@ -176,6 +183,34 @@ export async function getNotificationsForCall(
   return wrap(data as NotificationInfo[] | null, error);
 }
 
+// The current user's seen marks among the given call ids (RLS already
+// scopes to auth.uid() + own businesses; the .in() just keeps the
+// response bounded to the page being rendered).
+export async function listSeenCallIds(client: DashboardClient, callIds: string[]): Promise<QueryResult<string[]>> {
+  if (callIds.length === 0) return { data: [], error: null };
+  const { data, error } = await client.from("call_seen_marks").select("call_id").in("call_id", callIds);
+  return wrap(
+    data === null ? null : (data as { call_id: string }[]).map((row) => row.call_id),
+    error
+  );
+}
+
+// The module's one write — records "this user opened this call".
+// Idempotent: a repeat visit hits the primary key and DO NOTHING
+// (authenticated deliberately holds no UPDATE grant). user_id comes
+// from auth.uid() server-side, never from the client.
+export async function markCallSeen(
+  client: DashboardClient,
+  callId: string,
+  businessId: string
+): Promise<QueryResult<null>> {
+  const { error } = await client
+    .from("call_seen_marks")
+    .upsert({ call_id: callId, business_id: businessId }, { onConflict: "call_id,user_id", ignoreDuplicates: true });
+  if (error) return { data: null, error: error.message };
+  return { data: null, error: null };
+}
+
 // The complete query surface, enumerated so the isolation test can
 // assert coverage: a function added above but not listed here fails the
 // test's completeness check (and vice versa).
@@ -186,4 +221,6 @@ export const DASHBOARD_QUERIES = {
   getCallerForCall,
   getLeadForCall,
   getNotificationsForCall,
+  listSeenCallIds,
+  markCallSeen,
 } as const;

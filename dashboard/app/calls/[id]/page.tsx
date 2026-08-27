@@ -6,6 +6,7 @@ import {
   getLeadForCall,
   getMyBusiness,
   getNotificationsForCall,
+  markCallSeen,
 } from "../../../lib/queries";
 
 export const dynamic = "force-dynamic";
@@ -63,11 +64,15 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
   }
   const call = detail.data[0];
 
+  // Opening the detail page IS the "seen" event (2026-08-27). Fire-and-
+  // forget alongside the other queries: a failed mark must never break
+  // the page (the list simply keeps showing the call as new).
   const [caller, lead, notifications, business] = await Promise.all([
     getCallerForCall(supabase, id),
     getLeadForCall(supabase, id),
     getNotificationsForCall(supabase, id),
     getMyBusiness(supabase),
+    markCallSeen(supabase, call.call_id, call.business_id),
   ]);
   const timeZone = business.error === null ? (business.data[0]?.time_zone ?? "America/New_York") : "America/New_York";
 

@@ -37,6 +37,8 @@ import {
   getMyBusiness,
   getNotificationsForCall,
   listCalls,
+  listSeenCallIds,
+  markCallSeen,
   type DashboardClient,
 } from "../dashboard/lib/queries";
 
@@ -207,6 +209,8 @@ async function main(): Promise<void> {
     "getCallerForCall",
     "getLeadForCall",
     "getNotificationsForCall",
+    "listSeenCallIds",
+    "markCallSeen",
   ].sort();
   const actualSurface = Object.keys(DASHBOARD_QUERIES).sort();
   record(
@@ -349,6 +353,55 @@ async function main(): Promise<void> {
         foreignNotif.error === null && foreignNotif.data.length === 0,
         foreignNotif.error ?? `rows=${foreignNotif.data?.length}`
       );
+
+      // ---------------------------------------------------------------
+      // Seen marks (2026-08-27) — the dashboard's ONE write path.
+      // ---------------------------------------------------------------
+      const ownMark = await markCallSeen(id.client, id.own.callId, id.own.businessId);
+      record(`matrix/${id.name}`, "markCallSeen(own call) succeeds", ownMark.error === null, ownMark.error ?? undefined);
+      const ownMarkRepeat = await markCallSeen(id.client, id.own.callId, id.own.businessId);
+      record(
+        `matrix/${id.name}`,
+        "markCallSeen(own call) is idempotent on repeat",
+        ownMarkRepeat.error === null,
+        ownMarkRepeat.error ?? undefined
+      );
+      const ownSeen = await listSeenCallIds(id.client, [id.own.callId, id.own.contentCallId]);
+      record(
+        `matrix/${id.name}`,
+        "listSeenCallIds returns exactly the marked call",
+        ownSeen.error === null && JSON.stringify(ownSeen.data) === JSON.stringify([id.own.callId]),
+        ownSeen.error ?? `ids=${JSON.stringify(ownSeen.data)}`
+      );
+
+      // Forgery 1: foreign call_id with the user's OWN business_id — the
+      // composite FK (call_id, business_id) -> calls must reject it even
+      // though the business_id passes the RLS membership check.
+      const forgedFkMark = await markCallSeen(id.client, id.other.callId, id.own.businessId);
+      record(
+        `matrix/${id.name}`,
+        "markCallSeen(FORGED foreign call_id, own business_id) is rejected",
+        forgedFkMark.error !== null,
+        forgedFkMark.error ?? "WRITE SUCCEEDED"
+      );
+      // Forgery 2: foreign call_id with its true (foreign) business_id —
+      // the RLS WITH CHECK membership test must reject it.
+      const forgedRlsMark = await markCallSeen(id.client, id.other.callId, id.other.businessId);
+      record(
+        `matrix/${id.name}`,
+        "markCallSeen(foreign call_id, foreign business_id) is rejected by RLS",
+        forgedRlsMark.error !== null,
+        forgedRlsMark.error ?? "WRITE SUCCEEDED"
+      );
+      // Cross-tenant read: the other tenant's call ids yield no marks
+      // (and, via RLS, could never yield another USER's marks either).
+      const foreignSeen = await listSeenCallIds(id.client, [id.other.callId, id.other.contentCallId]);
+      record(
+        `matrix/${id.name}`,
+        "listSeenCallIds(foreign call ids) returns zero rows",
+        foreignSeen.error === null && foreignSeen.data.length === 0,
+        foreignSeen.error ?? `rows=${foreignSeen.data?.length}`
+      );
     }
 
     // -----------------------------------------------------------------
@@ -361,6 +414,16 @@ async function main(): Promise<void> {
       ["getCallerForCall", () => getCallerForCall(anon, tenantA.contentCallId)],
       ["getLeadForCall", () => getLeadForCall(anon, tenantA.callId)],
       ["getNotificationsForCall", () => getNotificationsForCall(anon, tenantA.callId)],
+      ["listSeenCallIds", async () => listSeenCallIds(anon, [tenantA.callId])],
+      [
+        "markCallSeen",
+        async () => {
+          // A write, so "zero rows" isn't the bar — refusal is. Map to
+          // the probe shape: an error counts as the expected refusal.
+          const res = await markCallSeen(anon, tenantA.callId, tenantA.businessId);
+          return res.error !== null ? { data: null, error: res.error } : { data: [{ WROTE: true }], error: null };
+        },
+      ],
     ];
     for (const [name, run] of anonProbes) {
       const result = await run();
@@ -397,6 +460,11 @@ async function main(): Promise<void> {
       ["update businesses", async () => (rawA as never as DashboardClient).from("businesses").update({ name: "hijacked" }).eq("business_id", tenantA.businessId)],
       ["update leads", async () => (rawA as never as DashboardClient).from("leads").update({ urgency: "high" }).eq("lead_id", tenantA.leadId)],
       ["update notifications", async () => (rawA as never as DashboardClient).from("notifications").update({ recipient: "+15550009999" }).eq("notification_id", tenantA.notificationId)],
+      // The one table with an authenticated INSERT grant (2026-08-27) —
+      // its OTHER verbs and its identity-forgery path must still refuse.
+      ["insert call_seen_marks spoofing another user_id", async () => (rawA as never as DashboardClient).from("call_seen_marks").insert({ call_id: tenantA.callId, business_id: tenantA.businessId, user_id: tenantB.userId })],
+      ["update call_seen_marks", async () => (rawA as never as DashboardClient).from("call_seen_marks").update({ seen_at: new Date().toISOString() }).eq("call_id", tenantA.callId)],
+      ["delete call_seen_marks", async () => (rawA as never as DashboardClient).from("call_seen_marks").delete().eq("call_id", tenantA.callId)],
     ];
     for (const [name, attempt] of writeAttempts) {
       const { error } = await attempt();

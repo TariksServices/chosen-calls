@@ -1,17 +1,34 @@
 import Link from "next/link";
 import { createSupabaseServerClient } from "../../lib/supabase/server";
-import { getMyBusiness, listCalls } from "../../lib/queries";
+import { getMyBusiness, listCalls, listSeenCallIds, type CallListItem } from "../../lib/queries";
 
 export const dynamic = "force-dynamic";
 
 const PAGE_SIZE = 50;
 
-function formatWhen(iso: string, timeZone: string): string {
-  return new Date(iso).toLocaleString("en-US", {
-    dateStyle: "medium",
-    timeStyle: "short",
+function formatTime(iso: string, timeZone: string): string {
+  return new Date(iso).toLocaleTimeString("en-US", { timeStyle: "short", timeZone });
+}
+
+// The calendar day a call belongs to, in the business's own timezone —
+// grouping by UTC day would split evenings across the wrong dates.
+function dayKey(iso: string, timeZone: string): string {
+  return new Date(iso).toLocaleDateString("en-CA", { timeZone }); // YYYY-MM-DD, sortable
+}
+
+function dayLabel(iso: string, timeZone: string): string {
+  const key = dayKey(iso, timeZone);
+  const todayKey = dayKey(new Date().toISOString(), timeZone);
+  const yesterdayKey = dayKey(new Date(Date.now() - 86_400_000).toISOString(), timeZone);
+  const formatted = new Date(iso).toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
     timeZone,
   });
+  if (key === todayKey) return `Today — ${formatted}`;
+  if (key === yesterdayKey) return `Yesterday — ${formatted}`;
+  return formatted;
 }
 
 export default async function CallsPage({
@@ -54,6 +71,21 @@ export default async function CallsPage({
 
   const biz = business.data[0];
   const timeZone = biz.time_zone ?? "America/New_York";
+
+  // Seen state for exactly the rows on this page. A failed read degrades
+  // to "everything seen" (no false NEW badges) rather than an error page.
+  const seen = await listSeenCallIds(supabase, calls.data.map((c) => c.call_id));
+  const seenIds = new Set(seen.error === null ? seen.data : calls.data.map((c) => c.call_id));
+
+  // Group into day buckets, newest day first (list is already newest-first).
+  const groups: { label: string; calls: CallListItem[] }[] = [];
+  for (const call of calls.data) {
+    const label = dayLabel(call.start_time, timeZone);
+    const last = groups[groups.length - 1];
+    if (last !== undefined && last.label === label) last.calls.push(call);
+    else groups.push({ label, calls: [call] });
+  }
+
   return (
     <main>
       <header className="site">
@@ -76,25 +108,42 @@ export default async function CallsPage({
         <table>
           <thead>
             <tr>
-              <th>Date</th>
+              <th aria-label="new-call indicator"></th>
+              <th>Time</th>
               <th>Caller</th>
               <th>Category</th>
-              <th>Outcome</th>
             </tr>
           </thead>
           <tbody>
-            {calls.data.map((call) => (
-              <tr key={call.call_id}>
-                <td>
-                  <Link href={`/calls/${call.call_id}`}>{formatWhen(call.start_time, timeZone)}</Link>
-                </td>
-                <td>{call.caller_phone ?? "not captured"}</td>
-                <td>
-                  <span className="pill">{call.caller_category}</span>
-                </td>
-                <td>{call.call_outcome}</td>
-              </tr>
-            ))}
+            {groups.map((group) => {
+              const newCount = group.calls.filter((c) => !seenIds.has(c.call_id)).length;
+              return [
+                <tr key={`sep-${group.label}`} className="day-separator">
+                  <td colSpan={4}>
+                    {group.label}
+                    <span className="day-count">
+                      {group.calls.length} {group.calls.length === 1 ? "call" : "calls"}
+                      {newCount > 0 ? ` · ${newCount} new` : ""}
+                    </span>
+                  </td>
+                </tr>,
+                ...group.calls.map((call) => {
+                  const unseen = !seenIds.has(call.call_id);
+                  return (
+                    <tr key={call.call_id} className={unseen ? "unseen" : undefined}>
+                      <td className="dot-cell">{unseen ? <span className="new-dot" title="Not viewed yet" /> : null}</td>
+                      <td>
+                        <Link href={`/calls/${call.call_id}`}>{formatTime(call.start_time, timeZone)}</Link>
+                      </td>
+                      <td>{call.caller_phone ?? "not captured"}</td>
+                      <td>
+                        <span className={`pill pill-${call.caller_category}`}>{call.caller_category}</span>
+                      </td>
+                    </tr>
+                  );
+                }),
+              ];
+            })}
           </tbody>
         </table>
       )}

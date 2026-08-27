@@ -42,5 +42,12 @@ dl.detail { display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 
 dl.detail dt { color: #6f6455; font-size: 0.9rem; }
 dl.detail dd { margin: 0; }
 .pill { display: inline-block; padding: 0.1rem 0.6rem; border-radius: 999px; font-size: 0.8rem; background: #f3ecdc; border: 1px solid #e6dccb; color: #5e3719; }
+tr.day-separator td { background: #f3ecdc; color: #5e3719; font-weight: bold; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; padding: 0.4rem 0.75rem; border-bottom: 1px solid #e6dccb; }
+tr.day-separator:hover td { background: #f3ecdc; }
+.day-count { float: right; color: #6f6455; font-weight: normal; text-transform: none; letter-spacing: 0; }
+td.dot-cell { width: 1rem; padding-right: 0; }
+.new-dot { display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 999px; background: #b3541e; }
+tr.unseen td { font-weight: bold; }
+tr.unseen td .pill { font-weight: normal; }
 .logout-form { display: inline; }
 .logout-form button { margin: 0; padding: 0.25rem 0.9rem; font-size: 0.85rem; background: #6f6455; }
