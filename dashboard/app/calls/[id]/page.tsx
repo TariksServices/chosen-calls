@@ -85,7 +85,7 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
       </p>
       <h1>Call on {formatWhen(call.start_time, timeZone)}</h1>
       <p className="muted">
-        <span className="pill">{call.caller_category}</span> · {call.call_outcome} ·{" "}
+        <span className={`pill pill-${call.caller_category}`}>{call.caller_category}</span> · {call.call_outcome} ·{" "}
         {call.duration_seconds !== null ? `${call.duration_seconds}s` : "duration unknown"} · review:{" "}
         {call.review_status}
       </p>

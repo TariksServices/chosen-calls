@@ -10,6 +10,12 @@ function formatTime(iso: string, timeZone: string): string {
   return new Date(iso).toLocaleTimeString("en-US", { timeStyle: "short", timeZone });
 }
 
+function formatDuration(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
 // The calendar day a call belongs to, in the business's own timezone —
 // grouping by UTC day would split evenings across the wrong dates.
 function dayKey(iso: string, timeZone: string): string {
@@ -129,13 +135,20 @@ export default async function CallsPage({
                 </tr>,
                 ...group.calls.map((call) => {
                   const unseen = !seenIds.has(call.call_id);
+                  const high = (call.leads ?? []).some((lead) => lead.urgency === "high");
                   return (
-                    <tr key={call.call_id} className={unseen ? "unseen" : undefined}>
+                    <tr key={call.call_id} className={unseen ? "unseen" : "seen"}>
                       <td className="dot-cell">{unseen ? <span className="new-dot" title="Not viewed yet" /> : null}</td>
                       <td>
                         <Link href={`/calls/${call.call_id}`}>{formatTime(call.start_time, timeZone)}</Link>
+                        {high ? <span className="badge-high">HIGH</span> : null}
                       </td>
-                      <td>{call.caller_phone ?? "not captured"}</td>
+                      <td>
+                        {call.caller_phone ?? "not captured"}
+                        {call.duration_seconds !== null ? (
+                          <span className="dur"> · {formatDuration(call.duration_seconds)}</span>
+                        ) : null}
+                      </td>
                       <td>
                         <span className={`pill pill-${call.caller_category}`}>{call.caller_category}</span>
                       </td>
