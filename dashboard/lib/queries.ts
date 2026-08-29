@@ -93,6 +93,8 @@ export type LeadInfo = {
   urgency: string | null;
   callback_reason: string | null;
   follow_up_action: string | null;
+  property_requirements: string | null;
+  notes: string | null;
   // Answer state for NULL columns only: {"timeline": "declined" | "not_asked"}.
   // Answered columns carry their value and are omitted from this map.
   field_provenance: Record<string, string> | null;
@@ -171,7 +173,7 @@ export async function getLeadForCall(client: DashboardClient, callId: string): P
   const { data, error } = await client
     .from("leads")
     .select(
-      "lead_id, lead_type, areas_of_interest, budget, timeline, preapproval_status, property_address, listing_status, urgency, callback_reason, follow_up_action, field_provenance"
+      "lead_id, lead_type, areas_of_interest, budget, timeline, preapproval_status, property_address, listing_status, urgency, callback_reason, follow_up_action, field_provenance, property_requirements, notes"
     )
     .eq("call_id", callId);
   return wrap(data as LeadInfo[] | null, error);

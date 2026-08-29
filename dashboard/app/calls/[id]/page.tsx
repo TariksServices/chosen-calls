@@ -115,6 +115,8 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
           <dd>{lead.data[0].lead_type}</dd>
           <dt>Urgency</dt>
           <dd>{lead.data[0].urgency ?? "—"}</dd>
+          <dt>Looking for</dt>
+          <dd>{leadField(lead.data[0].property_requirements, lead.data[0].field_provenance, "property_requirements")}</dd>
           <dt>Areas of interest</dt>
           <dd>{leadField(lead.data[0].areas_of_interest, lead.data[0].field_provenance, "areas_of_interest")}</dd>
           <dt>Budget</dt>
@@ -131,6 +133,8 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
           <dd>{lead.data[0].callback_reason ?? "—"}</dd>
           <dt>Follow-up</dt>
           <dd>{leadField(lead.data[0].follow_up_action, lead.data[0].field_provenance, "follow_up_action")}</dd>
+          <dt>Notes</dt>
+          <dd>{lead.data[0].notes ?? "—"}</dd>
         </dl>
       ) : (
         <p className="muted">No lead record for this call.</p>

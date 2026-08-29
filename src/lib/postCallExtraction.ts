@@ -637,6 +637,7 @@ const PROVENANCE_FIELD_TO_LEAD_COLUMN: Record<string, string> = {
   buyer_budget: "budget",
   buyer_timeline: "timeline",
   buyer_reason_for_calling: "follow_up_action",
+  buyer_property_requirements: "property_requirements",
   seller_property_address: "property_address",
   seller_reason_or_timeline: "timeline",
 };
@@ -713,6 +714,9 @@ export type BuyerAnswers = {
   timeline: string | null;
   financingType: string | null;
   specificPropertyInterest: string | null;
+  // What they're looking for — beds/baths/type/must-haves, caller's own
+  // words (2026-08-29, the open-house caller gap).
+  propertyRequirements: string | null;
 };
 
 export function extractBuyerAnswers(dataCollectionResults: Record<string, DataCollectionEntry>): BuyerAnswers {
@@ -727,6 +731,7 @@ export function extractBuyerAnswers(dataCollectionResults: Record<string, DataCo
     timeline: stringField(dataCollectionResults, "buyer_timeline"),
     financingType: stringField(dataCollectionResults, "buyer_financing_type"),
     specificPropertyInterest: stringField(dataCollectionResults, "buyer_specific_property_interest"),
+    propertyRequirements: stringField(dataCollectionResults, "buyer_property_requirements"),
   };
 }
 
@@ -799,6 +804,9 @@ export type SharedAnswers = {
   phoneNumber: string | null;
   email: string | null;
   summary: string | null;
+  // Caller-volunteered details that fit no other field (2026-08-29).
+  // Empty is the normal case; absence carries no answer-state meaning.
+  notes: string | null;
 };
 
 export function extractSharedAnswers(dataCollectionResults: Record<string, DataCollectionEntry>): SharedAnswers {
@@ -807,6 +815,9 @@ export function extractSharedAnswers(dataCollectionResults: Record<string, DataC
     phoneNumber: normalizePhoneNumber(dataCollectionResults.caller_phone_number?.value),
     email: normalizeEmail(dataCollectionResults.caller_email?.value),
     summary: stringField(dataCollectionResults, "caller_summary"),
+    // Caller-volunteered details that fit no other field (2026-08-29).
+    // Empty is the normal case — see the caller_notes field description.
+    notes: stringField(dataCollectionResults, "caller_notes"),
   };
 }
 
