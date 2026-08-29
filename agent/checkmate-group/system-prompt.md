@@ -1124,7 +1124,8 @@ Number).
 | `buyer_budget` | String | Price range or budget the caller mentioned, if any. Leave empty if not mentioned. |
 | `buyer_reason_for_calling` | String | Caller's stated reason for calling, briefly summarized. |
 | `buyer_timeline` | String | How soon the caller is looking to buy, if discussed (optional field — may be empty). |
-| `buyer_financing_type` | String | Financing type mentioned, if any (optional field — may be empty). |
+| `buyer_property_requirements` | String | What the buyer is looking for — beds, baths, type, must-haves — in their own words, asked or volunteered (2026-08-29). |
+| `caller_notes` | String | Caller-volunteered details fitting no other field; empty is normal; never a call summary (2026-08-29). |
 | `buyer_specific_property_interest` | String | Specific property mentioned, if any (optional field — may be empty). |
 
 **Seller fields (populated when `caller_category` is `seller`):**
