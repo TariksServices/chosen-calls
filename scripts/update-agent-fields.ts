@@ -71,6 +71,18 @@ async function main(): Promise<void> {
   };
 
   const dc = agent.platform_settings?.data_collection ?? {};
+
+  // Tier cap: max 25 data-collection fields (hit live 2026-08-29 at
+  // 24 + 2). buyer_financing_type is retired to make room — it was
+  // never stored in leads, never in the SMS, never on the dashboard;
+  // its only consumer is the buyer/seller signal-present list, where a
+  // null is one absent signal among fifteen. Financing details a caller
+  // volunteers now land in caller_notes or property_requirements.
+  if (dc.buyer_financing_type !== undefined) {
+    delete dc.buyer_financing_type;
+    console.log("retired buyer_financing_type (unused downstream) to stay within the 25-field tier cap");
+  }
+
   let added = 0;
   for (const [fieldId, spec] of Object.entries(NEW_FIELDS)) {
     if (dc[fieldId] !== undefined) {
