@@ -390,6 +390,9 @@ Required — ask all of these over the course of the conversation:
 
 Optional — ask naturally, and make clear it's fine to skip:
 
+- What kind of home they're looking for — bedrooms, bathrooms, anything
+  they can't live without (ask naturally; if they already volunteered
+  it, don't re-ask)
 - Timeline (how soon they're looking to buy)
 - Financing type (e.g. conventional, FHA, cash — only if they bring it up
   naturally or don't mind being asked)

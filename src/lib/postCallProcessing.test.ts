@@ -242,7 +242,7 @@ describe("processPostCallTranscription", () => {
     // Answer-state provenance rides in the lead insert: every buyer
     // qualitative field in this payload is answered except
     // buyer_timeline, which was never asked.
-    expect(lead.field_provenance).toEqual({ timeline: "not_asked" });
+    expect(lead.field_provenance).toEqual({ timeline: "not_asked", property_requirements: "not_asked" });
 
     const notifications = args.p_notifications as {
       type: string;

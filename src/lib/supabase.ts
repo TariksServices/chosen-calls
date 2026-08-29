@@ -150,6 +150,8 @@ export type LeadsRow = {
   // (20260825110000): {lead_column: "declined" | "not_asked"}. A field
   // with a value is answered by definition and is not listed here.
   field_provenance: Record<string, string> | null;
+  property_requirements: string | null;
+  notes: string | null;
   created_at: string;
 };
 // business_id required — see the comment on CallsInsert above. Also must

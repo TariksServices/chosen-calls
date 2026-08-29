@@ -558,6 +558,12 @@ export async function processPostCallTranscription(
         leadType === "no_response"
           ? "No response from caller — the call connected but the caller never spoke and no information was collected."
           : buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared),
+      // Buyer property requirements (2026-08-29, the open-house caller gap) —
+      // beds/baths/type/must-haves in the caller's own words.
+      property_requirements: category === "buyer" ? buyer.propertyRequirements : null,
+      // Caller-volunteered details that fit no other field — any lead-
+      // bearing category. Empty is the normal case.
+      notes: shared.notes,
       // Answer-state provenance (2026-08-25): why the null fields above
       // are null — "declined" vs "not_asked". Answered fields carry
       // their value and are omitted. Only meaningful for buyer/seller
@@ -617,10 +623,12 @@ export async function processPostCallTranscription(
         buyerBudget: category === "buyer" ? buyer.budget : null,
         buyerTimeline: category === "buyer" ? buyer.timeline : null,
         buyerPreapproval: category === "buyer" ? buyer.preapprovalStatus : null,
+        buyerPropertyRequirements: category === "buyer" ? buyer.propertyRequirements : null,
         sellerPropertyAddress: category === "seller" ? seller.propertyAddress : null,
         sellerListingStatus: category === "seller" ? (leadInsert?.listing_status ?? null) : null,
         sellerReasonOrTimeline: category === "seller" ? seller.reasonOrTimeline : null,
         reasonForCalling: buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared),
+        callerNotes: shared.notes,
       })
     : null;
   const notifications: NotificationForRpc[] =

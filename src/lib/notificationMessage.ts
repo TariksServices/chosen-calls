@@ -49,6 +49,10 @@ export type NotificationMessageInputs = {
   buyerBudget: string | null;
   buyerTimeline: string | null;
   buyerPreapproval: string | null;
+  // What the buyer is looking for — beds/baths/type/must-haves
+  // (2026-08-29). Optional so existing composition sites/tests without
+  // the concept default to absent.
+  buyerPropertyRequirements?: string | null;
   // Seller detail (null when not a seller call)
   sellerPropertyAddress: string | null;
   sellerListingStatus: string | null;
@@ -57,6 +61,9 @@ export type NotificationMessageInputs = {
   // urgency words, vendor company+summary, unclear summary — whatever
   // buildLeadFollowUpAction produced for this category)
   reasonForCalling: string | null;
+  // Caller-volunteered details that fit no other field — any category.
+  // Optional, same reasoning as above.
+  callerNotes?: string | null;
 };
 
 export type ComposedNotificationMessage = {
@@ -140,6 +147,7 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
   // One field per line (2026-08-26, user request): scannable on a phone
   // lock screen, no semicolon runs. Absent fields simply have no line.
   if (inputs.category === "buyer") {
+    if (inputs.buyerPropertyRequirements != null) lines.push(`Looking for: ${inputs.buyerPropertyRequirements}`);
     if (inputs.buyerArea !== null) lines.push(`Area: ${inputs.buyerArea}`);
     if (inputs.buyerBudget !== null) lines.push(`Budget: ${inputs.buyerBudget}`);
     if (inputs.buyerTimeline !== null) lines.push(`Timeline: ${inputs.buyerTimeline}`);
@@ -159,6 +167,11 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
     const reason =
       inputs.reasonForCalling.length > 400 ? `${inputs.reasonForCalling.slice(0, 400)}…` : inputs.reasonForCalling;
     lines.push(`Reason: ${reason}`);
+  }
+  if (inputs.callerNotes != null) {
+    // Bounded like the reason line — the one other free-text field.
+    const notes = inputs.callerNotes.length > 300 ? `${inputs.callerNotes.slice(0, 300)}…` : inputs.callerNotes;
+    lines.push(`Notes: ${notes}`);
   }
   if (inputs.callbackPermissionWithdrawn === true) {
     lines.push("⚠️ Caller WITHDREW callback permission — do not call this person.");

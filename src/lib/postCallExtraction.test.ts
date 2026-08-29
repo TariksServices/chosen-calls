@@ -491,6 +491,7 @@ describe("extractBuyerAnswers / extractSellerAnswers — null, partial, and full
       timeline: null,
       financingType: null,
       specificPropertyInterest: null,
+      propertyRequirements: null,
     });
   });
 
@@ -970,6 +971,7 @@ describe("extractLeadFieldProvenance — answer state per lead column", () => {
       timeline: "not_asked",
       preapproval_status: "not_asked",
       follow_up_action: "not_asked",
+      property_requirements: "not_asked",
     });
   });
 
@@ -1181,5 +1183,31 @@ describe("buyer/seller explicit urgency — high regardless of category (2026-08
 
   it("existing-client urgency detection is unchanged, including bare 'closing'", () => {
     expect(resolveLeadUrgency("existing_client", "unclear", false, "our closing is at risk")).toBe("high");
+  });
+});
+
+describe("property requirements + caller notes (2026-08-29, the open-house caller gap)", () => {
+  it("extracts buyer_property_requirements and caller_notes verbatim", () => {
+    const results = extractDataCollectionResults(
+      payloadWithDataCollection({
+        buyer_property_requirements: "a three bedroom, two and a half bath home",
+        caller_notes: "relocating for a new job at Fort Meade",
+      })
+    );
+    expect(extractBuyerAnswers(results).propertyRequirements).toBe("a three bedroom, two and a half bath home");
+    expect(extractSharedAnswers(results).notes).toBe("relocating for a new job at Fort Meade");
+  });
+
+  it("property requirements participate in the answer-state convention; notes do NOT get provenance", () => {
+    const declined = extractDataCollectionResults(
+      payloadWithDataCollection({ buyer_property_requirements: "DECLINED" })
+    );
+    expect(extractBuyerAnswers(declined).propertyRequirements).toBeNull();
+    expect(extractLeadFieldProvenance(declined, "buyer").property_requirements).toBe("declined");
+
+    const absent = extractDataCollectionResults(payloadWithDataCollection({ buyer_area: "Severn" }));
+    expect(extractLeadFieldProvenance(absent, "buyer").property_requirements).toBe("not_asked");
+    // notes never appear in the provenance map — empty is the normal case.
+    expect(Object.values(extractLeadFieldProvenance(absent, "buyer"))).not.toContain("notes");
   });
 });
