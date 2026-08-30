@@ -82,9 +82,23 @@ describe("normalizeBudget", () => {
     expect(normalizeBudget("about 900 per month")).toBe("about 900 per month");
   });
 
-  it("never touches an already-complete number", () => {
-    expect(normalizeBudget("350,000")).toBe("350,000");
-    expect(normalizeBudget("$425,000 tops")).toBe("$425,000 tops");
+  it("compacts complete figures of 10,000+ into the same K/M shape (2026-08-30)", () => {
+    expect(normalizeBudget("150,000")).toBe("$150K");
+    expect(normalizeBudget("$425,000 tops")).toBe("$425K tops");
+    expect(normalizeBudget("350000")).toBe("$350K");
+    expect(normalizeBudget("152,500")).toBe("$152.5K");
+    expect(normalizeBudget("1,200,000")).toBe("$1.2M");
+    expect(normalizeBudget("1,000,000")).toBe("$1M");
+    expect(normalizeBudget("150,000 to 200,000")).toBe("$150K to $200K");
+  });
+
+  it("leaves complete figures verbatim when compacting would need rounding (fail-open)", () => {
+    expect(normalizeBudget("152,345")).toBe("152,345");
+    expect(normalizeBudget("1,234,567")).toBe("1,234,567");
+  });
+
+  it("does not compact figures under 10,000", () => {
+    expect(normalizeBudget("2,000")).toBe("2,000");
   });
 
   it("never touches a 401k", () => {

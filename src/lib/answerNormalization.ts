@@ -209,6 +209,27 @@ export function normalizeBudget(text: string | null): string | null {
     "$$$1M"
   );
 
+  // 6. A complete figure of 10,000 or more — "150,000", "$425,000",
+  //    "350000", "1,200,000" — compacts to the same shape as the rules
+  //    above ("$150K", "$425K", "$350K", "$1.2M"), so a budget reads
+  //    identically whether the extractor handed us "150" or "150,000"
+  //    (operator-approved 2026-08-30). Fail-open: a figure that would
+  //    need more than one K-decimal / two M-decimals ("152,345") is
+  //    left verbatim rather than rounded — never change the amount.
+  out = out.replace(
+    /(?<![\d.,])\$?\b(\d{1,3}(?:,\d{3})+|\d{5,})\b(?![.,]\d)(?!\s*(?:k\b|thousand\b|grand\b|million\b|mil\b|%))/gi,
+    (match, digits: string) => {
+      const value = Number(digits.replace(/,/g, ""));
+      if (!Number.isFinite(value) || value < 10_000) return match;
+      if (value >= 1_000_000) {
+        if (value % 10_000 !== 0) return match;
+        return `$${String(value / 1_000_000)}M`;
+      }
+      if (value % 100 !== 0) return match;
+      return `$${String(value / 1_000)}K`;
+    }
+  );
+
   return out;
 }
 
