@@ -155,7 +155,9 @@ describe("caller-type scenarios", () => {
     const lead = args.p_lead as Record<string, unknown>;
     expect(lead.lead_type).toBe("buyer");
     expect(lead.areas_of_interest).toBe("Fairfax");
-    expect(lead.budget).toBe("$650k");
+    // The 2026-08-29 budget normalizer canonicalizes the k suffix
+    // ("$650k" as extracted -> "$650K" as stored).
+    expect(lead.budget).toBe("$650K");
     expect(lead.timeline).toBe("within three months");
     expect(lead.preapproval_status).toBe("preapproved up to $650k");
     // BUYER_QUALIFICATION_RULE_APPROVED is false in the real .env (Bo

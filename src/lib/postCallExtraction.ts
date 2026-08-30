@@ -46,6 +46,7 @@ import {
   isValidEmailAddress,
   isValidE164PhoneNumber,
 } from "../config/fixedAllowlists";
+import { indicatesExplicitShortWindow } from "./answerNormalization";
 
 export type CallerCategory = (typeof ALLOWED_CALLER_CATEGORIES)[number];
 export type CallbackReason = (typeof ALLOWED_CALLBACK_REASONS)[number];
@@ -466,6 +467,13 @@ export function expressedUrgencyIndicatesUrgent(expressedUrgency: string | null)
 // mint false HIGH-urgency alerts. The day-anchored deadline forms
 // ("before Friday", "by the end of", "today"/"tomorrow"/"this week") and
 // every explicit urgency word still count.
+//
+// Extended 2026-08-29 (operator-approved): an explicit short window WITH
+// a number in it — "30 days", "in 3 weeks", "within a month" — also
+// reads as urgent. A buyer with a one-month move window is a hot lead
+// even without an urgency word; keeping the number requirement holds the
+// line against the loose-word false positives the 2026-08-26 narrowing
+// removed. See indicatesExplicitShortWindow for the exact scope.
 const BUYER_SELLER_DEADLINE_LANGUAGE =
   /\b(today|tonight|tomorrow|this (?:morning|afternoon|evening|week(?:end)?)|(?:by|before|until) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|the end of))\b/i;
 
@@ -473,7 +481,11 @@ export function buyerSellerWordsIndicateUrgent(ownWords: string | null): boolean
   if (ownWords === null) {
     return false;
   }
-  return EXPLICIT_URGENCY_LANGUAGE.test(ownWords) || BUYER_SELLER_DEADLINE_LANGUAGE.test(ownWords);
+  return (
+    EXPLICIT_URGENCY_LANGUAGE.test(ownWords) ||
+    BUYER_SELLER_DEADLINE_LANGUAGE.test(ownWords) ||
+    indicatesExplicitShortWindow(ownWords)
+  );
 }
 
 export type CallbackReasonEvidence = {
