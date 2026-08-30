@@ -397,15 +397,30 @@ export async function processPostCallTranscription(
     !callbackReasonWasValid;
   const extractionInvalid =
     categoryMalformed || callbackReasonMalformed || categoryMissingWithSignal || urgentClaimDowngraded;
+  // Self-number guard (2026-08-30, operator-requested after a live troll
+  // call): a caller who states the business's OWN line as their callback
+  // number gave a number that can never reach them — calling it back
+  // reaches this AI. The number validated as real E.164 and the caller
+  // confirmed it, so nothing upstream catches this; flag the call for a
+  // human look instead of silently minting an uncallable lead. The
+  // number stays stored (the record shows what was said) — this is a
+  // flag, not a drop. Compared against the line actually dialed
+  // (normalizedCalledPhone), which the DB's history check pins to the
+  // business's own assigned number.
+  const selfNumberCallback = usablePhoneNumber !== null && usablePhoneNumber === normalizedCalledPhone;
   // review_status covers the safety nets that all land on the same
   // column: the spam/wrong_number misclassification check
   // (ARCHITECTURE.md's "Requirements carried into implementation" item 3),
   // an unresolved buyer/seller field conflict during unclear-category
-  // recovery just above, withdrawn callback consent, and a
-  // failed-validation extraction — none is a general urgency flag; see
-  // calls.review_status's migration comment.
+  // recovery just above, withdrawn callback consent, a failed-validation
+  // extraction, and a self-number callback — none is a general urgency
+  // flag; see calls.review_status's migration comment.
   const reviewStatus =
-    misclassified || hasCrossCategoryFieldConflict || callbackPermissionWithdrawn || extractionInvalid
+    misclassified ||
+    hasCrossCategoryFieldConflict ||
+    callbackPermissionWithdrawn ||
+    extractionInvalid ||
+    selfNumberCallback
       ? "flagged"
       : "unreviewed";
 
@@ -613,6 +628,11 @@ export async function processPostCallTranscription(
         callbackReason,
         qualified,
         flaggedForReview: misclassified || hasCrossCategoryFieldConflict || extractionInvalid,
+        // Distinct from flaggedForReview (which means "classification
+        // suspect"): here the problem is the number itself, so the
+        // composer prints its own warning and never recommends calling
+        // the business's own line back.
+        selfNumberCallback,
         // The misclassification safety net's recovered contact (audit
         // #16): spam/wrong_number categories null usablePhoneNumber by
         // design, so the extracted-but-unstored contact rides ONLY in
