@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   indicatesExplicitShortWindow,
   normalizeBudget,
+  normalizeCallerName,
   normalizePropertyRequirements,
 } from "./answerNormalization";
 import { buyerSellerWordsIndicateUrgent, resolveLeadUrgency } from "./postCallExtraction";
@@ -94,6 +95,34 @@ describe("normalizeBudget", () => {
     // "three fifty" (ones then tens) is not a grammatical cardinal —
     // stays as spoken rather than guessing 350.
     expect(normalizeBudget("three fifty")).toBe("three fifty");
+  });
+});
+
+describe("normalizeCallerName", () => {
+  it("passes null through", () => {
+    expect(normalizeCallerName(null)).toBeNull();
+  });
+
+  it("title-cases an all-caps spelled-name reconstruction", () => {
+    expect(normalizeCallerName("TARIK")).toBe("Tarik");
+    expect(normalizeCallerName("TARIK CIL")).toBe("Tarik Cil");
+  });
+
+  it("handles apostrophes, hyphens, and accents", () => {
+    expect(normalizeCallerName("O'BRIEN")).toBe("O'Brien");
+    expect(normalizeCallerName("MARY-JANE")).toBe("Mary-Jane");
+    expect(normalizeCallerName("JOSÉ")).toBe("José");
+  });
+
+  it("never touches a name containing any lowercase letter", () => {
+    expect(normalizeCallerName("McDonald")).toBe("McDonald");
+    expect(normalizeCallerName("Sam Rivera")).toBe("Sam Rivera");
+    expect(normalizeCallerName("DiCaprio")).toBe("DiCaprio");
+  });
+
+  it("keeps 1-2 letter all-caps runs as-is (initials, TJ, JR)", () => {
+    expect(normalizeCallerName("TJ")).toBe("TJ");
+    expect(normalizeCallerName("J R SMITH")).toBe("J R Smith");
   });
 });
 
