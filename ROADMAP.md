@@ -107,8 +107,16 @@ re-arm.
   any towns or counties you're leaning toward?") instead of moving on
   to the next one. Recovers real answers lost to ASR garble; Section
   6's fallback rule itself is intact and needs no change.
-
-## Also parked (pre-existing, kept here so one list rules them all)
+- Maryland + lead-source ASR keywords (2026-08-30, from the four-garble
+  test evening): the agent's ASR keyword-boost list (agent-level,
+  conversation_config.asr.keywords — currently Northern-Virginia-only)
+  should add the Maryland market the prospecting actually targets —
+  Hanover, Severn, Odenton, Crofton, Glen Burnie, Columbia, Annapolis,
+  Pasadena, Anne Arundel, Howard County, Baltimore — plus lead-source
+  phrases ("saw an ad", "Zillow", "Google"). Boosting biases the
+  transcriber toward these words on 8kHz phone audio; it cannot rescue
+  mumbles ("Fairfax" was already boosted and still lost once), so this
+  is a marginal-accuracy item, not a fix for telephony ASR's ceiling.
 
 - Phase 2 of the multi-tenant gate: per-business live-agent checks
   (per-tenant agent/prompt registry; today's live-agent gate covers only
