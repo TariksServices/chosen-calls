@@ -39,6 +39,12 @@ export type NotificationMessageInputs = {
   // NOT to call, never "a callback was promised." Optional so existing
   // composition sites/tests without the concept default to false.
   callbackPermissionWithdrawn?: boolean;
+  // The caller stated the business's OWN line as their callback number
+  // (2026-08-30) — the number is stored but can never reach them, so the
+  // message must warn instead of recommending a call to it. Distinct
+  // from flaggedForReview (classification suspect). Optional, same
+  // default-absent reasoning as above.
+  selfNumberCallback?: boolean;
   callerName: string | null;
   // The caller-stated (agent-confirmed) callback number — NOT carrier
   // caller ID (see postCallProcessing.ts on why these differ).
@@ -109,6 +115,11 @@ function recommendNextAction(inputs: NotificationMessageInputs): string {
   if (inputs.callbackPermissionWithdrawn === true) {
     return "Caller WITHDREW callback permission — do NOT contact them. No contact method was stored; await their re-contact and review the call record.";
   }
+  // Outranks flaggedForReview: a "call back at <number>" recommendation
+  // would point at the business's own line.
+  if (inputs.selfNumberCallback === true) {
+    return "The callback number given is the business's own line and cannot reach the caller — review the call record.";
+  }
   if (inputs.flaggedForReview) {
     return `Review this call — it was flagged as possibly misclassified; if it is a real lead, ${contact}.`;
   }
@@ -175,6 +186,9 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
   }
   if (inputs.callbackPermissionWithdrawn === true) {
     lines.push("⚠️ Caller WITHDREW callback permission — do not call this person.");
+  }
+  if (inputs.selfNumberCallback === true) {
+    lines.push("⚠️ Flagged: the callback number given is the business's own line — it cannot reach this caller.");
   }
   if (inputs.flaggedForReview) {
     lines.push("Flagged for review: classification may be wrong — treat as a possible real lead.");

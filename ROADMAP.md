@@ -90,6 +90,16 @@ These are agent-level: any dashboard edit to them publishes a new
 version and trips the approval gate — change only via a patch script +
 re-arm.
 
+## Queued for the NEXT agent prompt patch (ride along, don't burn a cycle)
+
+- Off-task wrap-up rule (2026-08-30, from the prompt-injection test
+  call): if the caller repeatedly makes off-task requests (asking the
+  agent to change how it speaks, do arithmetic, echo words) after two
+  polite deflections, wrap up — thank them, confirm any collected info,
+  and end the call. The agent already deflects correctly; this only
+  bounds how long it keeps deflecting. Backend self-number guard for
+  the same call class shipped separately (2026-08-30).
+
 ## Also parked (pre-existing, kept here so one list rules them all)
 
 - Phase 2 of the multi-tenant gate: per-business live-agent checks

@@ -601,3 +601,60 @@ describe("withdrawn callback consent", () => {
     expect((args.p_call as Record<string, unknown>).review_status).toBe("unreviewed");
   });
 });
+
+describe("self-number callback guard", () => {
+  // Observed live 2026-08-29: a caller recited the business's own line
+  // as their callback number; it validated as real E.164, the agent
+  // read it back, the caller confirmed — nothing upstream can catch it.
+  it("flags a call whose stated callback number is the business's own line and never recommends calling it", async () => {
+    const args = await runScenario(
+      makeScenarioPayload({
+        transcript: [
+          { role: "user", message: "I'm Sam, looking to buy. My number is 555-555-0100." },
+          { role: "agent", message: "That's 5-5-5, 5-5-5, 0-1-0-0 — is that correct?" },
+          { role: "user", message: "Correct." },
+        ],
+        summary: "Buyer Sam gave the business's own phone number as the callback number.",
+        dataCollectionValues: {
+          caller_category: "buyer",
+          callback_reason: "unclear",
+          buyer_name: "Sam",
+          // Same digits as makeScenarioPayload's agent_number (+15555550100).
+          buyer_phone_number: "555-555-0100",
+        },
+      })
+    );
+
+    // The number stays stored (flag, not drop — the record shows what
+    // was said), but the call is flagged for a human look.
+    expect((args.p_caller as Record<string, unknown>).phone).toBe("+15555550100");
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("flagged");
+    const notifications = args.p_notifications as { message_body: string }[];
+    expect(notifications.length).toBeGreaterThan(0);
+    expect(notifications[0].message_body).toContain("business's own line");
+    // Must NOT tell the owner to call the business's own number back.
+    expect(notifications[0].message_body).not.toContain("call back at");
+  });
+
+  it("does not flag a normal distinct callback number", async () => {
+    const args = await runScenario(
+      makeScenarioPayload({
+        transcript: [
+          { role: "user", message: "I'm Pat, looking to buy. My number is 703-555-9911." },
+          { role: "agent", message: "That's 7-0-3, 5-5-5, 9-9-1-1 — is that correct?" },
+          { role: "user", message: "Yes." },
+        ],
+        summary: "Buyer Pat gave a normal callback number.",
+        dataCollectionValues: {
+          caller_category: "buyer",
+          callback_reason: "unclear",
+          buyer_name: "Pat",
+          buyer_phone_number: "703-555-9911",
+        },
+      })
+    );
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("unreviewed");
+    const notifications = args.p_notifications as { message_body: string }[];
+    expect(notifications[0].message_body).not.toContain("business's own line");
+  });
+});
