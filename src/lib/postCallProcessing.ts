@@ -25,6 +25,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { config } from "../config/config";
+import { normalizeBudget, normalizePropertyRequirements } from "./answerNormalization";
 import type { Database, NotificationType, CallsInsert, CallersInsert, LeadsInsert } from "./supabase";
 import {
   extractDataCollectionResults,
@@ -174,7 +175,16 @@ export async function processPostCallTranscription(
     return { ok: false, reason: "missing or invalid data.metadata.start_time_unix_secs" };
   }
 
-  const buyer = extractBuyerAnswers(dataCollectionResults);
+  // Normalized ONCE at the extraction boundary (2026-08-29) so the lead
+  // row, the SMS, the dashboard, and the qualification check all see the
+  // identical value. Deterministic regex rules only — never a model; a
+  // non-matching answer passes through verbatim. See answerNormalization.ts.
+  const buyerRaw = extractBuyerAnswers(dataCollectionResults);
+  const buyer = {
+    ...buyerRaw,
+    propertyRequirements: normalizePropertyRequirements(buyerRaw.propertyRequirements),
+    budget: normalizeBudget(buyerRaw.budget),
+  };
   const seller = extractSellerAnswers(dataCollectionResults);
   const existingClient = extractExistingClientAnswers(dataCollectionResults);
   const vendor = extractVendorAnswers(dataCollectionResults);
