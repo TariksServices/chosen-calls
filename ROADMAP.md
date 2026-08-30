@@ -99,6 +99,14 @@ re-arm.
   and end the call. The agent already deflects correctly; this only
   bounds how long it keeps deflecting. Backend self-number guard for
   the same call class shipped separately (2026-08-30).
+- Re-ask after a deflection (2026-08-30, from the lost-Fairfax call):
+  when the Section 6 fallback line fires while one of the agent's own
+  questions is still unanswered (the caller's turn was a hedge plus a
+  question back, e.g. "I don't know exactly, do you?"), the agent must
+  re-ask that SAME question in gentler words ("No problem — are there
+  any towns or counties you're leaning toward?") instead of moving on
+  to the next one. Recovers real answers lost to ASR garble; Section
+  6's fallback rule itself is intact and needs no change.
 
 ## Also parked (pre-existing, kept here so one list rules them all)
 
