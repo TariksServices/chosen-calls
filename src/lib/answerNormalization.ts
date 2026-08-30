@@ -213,7 +213,24 @@ export function normalizeBudget(text: string | null): string | null {
 }
 
 // ---------------------------------------------------------------------------
-// Rule C — explicit short-window urgency detector
+// Rule C — caller name: fix ALL-CAPS spelled-name reconstructions
+// ---------------------------------------------------------------------------
+
+// The agent's spelled-name read-back rule ("T-A-R-I-K — did I get that
+// right?") makes the extraction model join the letters into "TARIK"
+// (observed live 2026-08-29). Title-case ONLY a name with no lowercase
+// letters anywhere — a mixed-case name ("McDonald", "DiCaprio") is
+// already deliberate and is never touched. Within an all-caps name,
+// 1–2 letter runs stay as-is (initials, "TJ", "JR" — no way to know
+// their intended casing), so "O'BRIEN" -> "O'Brien" keeps its O.
+export function normalizeCallerName(name: string | null): string | null {
+  if (name === null) return null;
+  if (/\p{Ll}/u.test(name)) return name;
+  return name.replace(/\p{Lu}{3,}/gu, (word) => word[0] + word.slice(1).toLocaleLowerCase());
+}
+
+// ---------------------------------------------------------------------------
+// Rule D — explicit short-window urgency detector
 // ---------------------------------------------------------------------------
 
 // True when the caller's own words state a concrete window of about a

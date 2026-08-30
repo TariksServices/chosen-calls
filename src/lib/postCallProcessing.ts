@@ -25,7 +25,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { config } from "../config/config";
-import { normalizeBudget, normalizePropertyRequirements } from "./answerNormalization";
+import { normalizeBudget, normalizeCallerName, normalizePropertyRequirements } from "./answerNormalization";
 import type { Database, NotificationType, CallsInsert, CallersInsert, LeadsInsert } from "./supabase";
 import {
   extractDataCollectionResults,
@@ -467,14 +467,19 @@ export async function processPostCallTranscription(
   // contact to exist at all. The name is not a contact method; showing
   // it costs nothing and telling the business WHO called with a bad
   // number is strictly more actionable than an anonymous alert.
-  const extractedCallerName =
+  // normalizeCallerName: the spelled-name read-back makes the extraction
+  // model join letters into ALL CAPS ("T-A-R-I-K" -> "TARIK", observed
+  // live 2026-08-29); title-cased here once, so the caller row and the
+  // SMS both get it. Mixed-case names pass through untouched.
+  const extractedCallerName = normalizeCallerName(
     category === "buyer"
       ? buyer.name
       : category === "seller"
         ? seller.name
         : category === "existing_client" || category === "vendor"
           ? shared.name
-          : (shared.name ?? crossCategoryName.value);
+          : (shared.name ?? crossCategoryName.value)
+  );
   const callerInsert: CallerFieldsForRpc | null =
     usablePhoneNumber !== null || usableEmail !== null
       ? {
