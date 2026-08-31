@@ -181,7 +181,11 @@ export function normalizeBudget(text: string | null): string | null {
     return value === null ? match : String(value);
   });
 
-  // 2. "a million" -> "$1M" (before the generic magnitude pass).
+  // 2. "half a million" -> "$500K" FIRST (review pass 7: without this,
+  //    the bare "a million" rule below turned the common budget phrase
+  //    "half a million" into the garbled "half $1M"), then bare
+  //    "a million" -> "$1M" (before the generic magnitude pass).
+  out = out.replace(/\bhalf\s+a\s+million\b/gi, "$$500K");
   out = out.replace(/\ba\s+million\b/gi, "$1M");
 
   // 3. Explicit magnitude words -> suffix. "401k" is a retirement
@@ -198,6 +202,10 @@ export function normalizeBudget(text: string | null): string | null {
   // 4. A bare 100–999 in a budget answer means thousands ("300 to 350"
   //    -> "$300K to $350K"). Never fires on part of a larger number
   //    ("350,000"), a decimal, or a number already carrying a suffix.
+  //    ACCEPTED LIMITATION (review pass 7): space-separated thousands
+  //    ("150 000") garble to "$150K 000" — guarding a 3-digit number
+  //    followed by more digits would break the far more common spoken
+  //    range "300 350" -> "$300K $350K", so the rare shape stays.
   out = out.replace(
     /(?<![\d.,])\$?\b([1-9]\d{2})\b(?![.,]\d)(?!\s*(?:k\b|thousand\b|grand\b|million\b|mil\b|hundred\b|%))/gi,
     "$$$1K"

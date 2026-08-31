@@ -71,6 +71,17 @@ describe("normalizeBudget", () => {
     expect(normalizeBudget("around 500 grand")).toBe("around $500K");
   });
 
+  it("converts 'half a million' to $500K, never 'half $1M' (review pass 7)", () => {
+    expect(normalizeBudget("half a million")).toBe("$500K");
+    expect(normalizeBudget("around half a million")).toBe("around $500K");
+  });
+
+  it("garbles space-separated thousands — pinned as the accepted cost of keeping spoken ranges working", () => {
+    // Guarding "150 000" would break "300 350" below; see rule 4's comment.
+    expect(normalizeBudget("150 000")).toBe("$150K 000");
+    expect(normalizeBudget("300 350")).toBe("$300K $350K");
+  });
+
   it("converts millions, including 'a million' and small decimals", () => {
     expect(normalizeBudget("a million")).toBe("$1M");
     expect(normalizeBudget("1.2 million")).toBe("$1.2M");

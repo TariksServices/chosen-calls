@@ -902,6 +902,16 @@ in tests.
 These are known gaps in the current validation, documented honestly rather
 than silently assumed to be handled:
 
+- **Budget normalization garbles space-separated thousands ("150 000"
+  -> "$150K 000").** `normalizeBudget`'s bare-hundreds rule
+  (src/lib/answerNormalization.ts, rule 4) converts a lone 100–999
+  number to $NK, and a 3-digit number followed by a space and more
+  digits still matches. Guarding that shape would break the far more
+  common spoken range "300 350" -> "$300K $350K", so the rare
+  space-separated-thousands transcription stays garbled — the amount is
+  still human-recoverable, and the transcript keeps the verbatim words.
+  Pinned by a dedicated test (review pass 7, 2026-08-31).
+
 - **All transfer-related `config.ts` settings have now been removed
   entirely, following the no-live-transfer policy reversal above — this
   gap is resolved, not still open.** Earlier rounds first stopped
