@@ -92,31 +92,24 @@ re-arm.
 
 ## Queued for the NEXT agent prompt patch (ride along, don't burn a cycle)
 
-- Off-task wrap-up rule (2026-08-30, from the prompt-injection test
-  call): if the caller repeatedly makes off-task requests (asking the
-  agent to change how it speaks, do arithmetic, echo words) after two
-  polite deflections, wrap up — thank them, confirm any collected info,
-  and end the call. The agent already deflects correctly; this only
-  bounds how long it keeps deflecting. Backend self-number guard for
-  the same call class shipped separately (2026-08-30).
-- Re-ask after a deflection (2026-08-30, from the lost-Fairfax call):
-  when the Section 6 fallback line fires while one of the agent's own
-  questions is still unanswered (the caller's turn was a hedge plus a
-  question back, e.g. "I don't know exactly, do you?"), the agent must
-  re-ask that SAME question in gentler words ("No problem — are there
-  any towns or counties you're leaning toward?") instead of moving on
-  to the next one. Recovers real answers lost to ASR garble; Section
-  6's fallback rule itself is intact and needs no change.
-- Maryland + lead-source ASR keywords (2026-08-30, from the four-garble
-  test evening): the agent's ASR keyword-boost list (agent-level,
-  conversation_config.asr.keywords — currently Northern-Virginia-only)
-  should add the Maryland market the prospecting actually targets —
-  Hanover, Severn, Odenton, Crofton, Glen Burnie, Columbia, Annapolis,
-  Pasadena, Anne Arundel, Howard County, Baltimore — plus lead-source
-  phrases ("saw an ad", "Zillow", "Google"). Boosting biases the
-  transcriber toward these words on 8kHz phone audio; it cannot rescue
-  mumbles ("Fairfax" was already boosted and still lost once), so this
-  is a marginal-accuracy item, not a fix for telephony ASR's ceiling.
+- Renter handling (2026-09-02, from the live renter test call): renters
+  currently classify as "buyer" and get asked about mortgage
+  preapproval. PENDING OPERATOR DECISION between (a) a full renter
+  path/lead type and (b) a take-a-message rental flow — options and
+  costs proposed 2026-09-02; blocked on Tarik's choice. The next
+  client's onboarding questionnaire should also ask whether the
+  business handles rentals (per-business switch is Phase 2 territory).
+
+### Shipped 2026-09-02 (version agtvrsn_7001m1h7jwyvfdda2cjp0zt2gjxe, verify:agent PASS)
+
+The previous queue shipped in one PATCH via update:agent-queued —
+off-task wrap-up rule (Section 7a), re-ask-after-deflection rule
+(Section 6), Maryland + lead-source ASR keywords (18 added, 55 total),
+plus two field-mapping fixes (buyer_property_requirements forbids
+budget/area restating; caller_notes names the fields it must never
+repeat).
+
+## Also parked (pre-existing, kept here so one list rules them all)
 
 - Phase 2 of the multi-tenant gate: per-business live-agent checks
   (per-tenant agent/prompt registry; today's live-agent gate covers only
