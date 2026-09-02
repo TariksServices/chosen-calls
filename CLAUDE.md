@@ -106,6 +106,10 @@ go-live. Until then, the demo identity runs with placeholder answers.
 
 ### Call handling
 - Should the AI answer every call, missed calls, after-hours calls, or a separate number?
+- Does the business handle rentals? Should the AI treat rental inquiries
+  as real leads with their own questions, or politely take a message for
+  the team? (Until answered, the demo runs the take-a-message rental
+  path — prompt Section 4.8.)
 - What business name and greeting should it use?
 - Should the AI identify itself as an automated assistant?
 - Should calls be recorded?

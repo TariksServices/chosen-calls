@@ -92,13 +92,14 @@ re-arm.
 
 ## Queued for the NEXT agent prompt patch (ride along, don't burn a cycle)
 
-- Renter handling (2026-09-02, from the live renter test call): renters
-  currently classify as "buyer" and get asked about mortgage
-  preapproval. PENDING OPERATOR DECISION between (a) a full renter
-  path/lead type and (b) a take-a-message rental flow — options and
-  costs proposed 2026-09-02; blocked on Tarik's choice. The next
-  client's onboarding questionnaire should also ask whether the
-  business handles rentals (per-business switch is Phase 2 territory).
+- Renter handling — DECIDED (b) 2026-09-02: the take-a-message rental
+  path (prompt Section 4.8 + Section 3 renter-is-not-a-buyer rule),
+  staged in the repo and shipping in its own patch cycle. The full
+  renter category/lead type (option a) stays deferred until a client
+  who does rentals signs — it needs ~4 new extraction fields against
+  the already-full 25-field tier cap. Rentals question added to the
+  onboarding questionnaire (CLAUDE.md Section 20); a per-business
+  rentals switch is Phase 2 territory.
 
 ### Shipped 2026-09-02 (version agtvrsn_7001m1h7jwyvfdda2cjp0zt2gjxe, verify:agent PASS)
 
