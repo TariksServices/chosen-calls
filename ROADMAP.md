@@ -92,6 +92,16 @@ re-arm.
 
 ## Queued for the NEXT agent prompt patch (ride along, don't burn a cycle)
 
+- Rental three-column extraction (2026-09-02, operator-approved): amend
+  the buyer_area / buyer_budget / buyer_property_requirements
+  data-collection descriptions from "the buyer" to "the buyer, or a
+  rental inquiry (category unclear)" so rental calls fill them (area,
+  monthly rent, what they want to rent). The BACKEND half already
+  shipped and is inert until this lands: lead columns + SMS lines for
+  areas_of_interest/budget/property_requirements accept
+  buyer-or-unclear (scenario tests pin both the rental shape and the
+  ordinary-unclear all-null shape).
+
 - Renter handling — DECIDED (b) 2026-09-02: the take-a-message rental
   path (prompt Section 4.8 + Section 3 renter-is-not-a-buyer rule),
   staged in the repo and shipping in its own patch cycle. The full

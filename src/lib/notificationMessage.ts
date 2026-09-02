@@ -157,10 +157,17 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
 
   // One field per line (2026-08-26, user request): scannable on a phone
   // lock screen, no semicolon runs. Absent fields simply have no line.
-  if (inputs.category === "buyer") {
+  // "unclear" included for the three generic lines (2026-09-02): a
+  // RENTAL inquiry is category unclear but carries area/budget/looking-
+  // for; ordinary unclear callers have all three null and print nothing.
+  // Timeline and Preapproval stay buyer-only — the rental path never
+  // collects them field-by-field.
+  if (inputs.category === "buyer" || inputs.category === "unclear") {
     if (inputs.buyerPropertyRequirements != null) lines.push(`Looking for: ${inputs.buyerPropertyRequirements}`);
     if (inputs.buyerArea !== null) lines.push(`Area: ${inputs.buyerArea}`);
     if (inputs.buyerBudget !== null) lines.push(`Budget: ${inputs.buyerBudget}`);
+  }
+  if (inputs.category === "buyer") {
     if (inputs.buyerTimeline !== null) lines.push(`Timeline: ${inputs.buyerTimeline}`);
     if (inputs.buyerPreapproval !== null) lines.push(`Preapproval: ${inputs.buyerPreapproval}`);
   }
