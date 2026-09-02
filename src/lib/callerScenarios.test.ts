@@ -658,3 +658,75 @@ describe("self-number callback guard", () => {
     expect(notifications[0].message_body).not.toContain("business's own line");
   });
 });
+
+describe("rental three-column reuse (2026-09-02)", () => {
+  // Once the extraction descriptions ship (next batched agent patch),
+  // a rental inquiry arrives as category "unclear" WITH the three
+  // generic buyer_* source fields filled. The backend must surface
+  // them in the lead columns and the SMS — without reclassifying,
+  // flagging, or qualifying anything.
+  it("unclear rental with area/budget/looking-for fills the three generic columns and SMS lines", async () => {
+    const args = await runScenario(
+      makeScenarioPayload({
+        transcript: [
+          { role: "user", message: "I'm looking to rent a place in Severn, around 2,000 a month." },
+          { role: "agent", message: "The team can definitely help with rental questions — let me take your details." },
+          { role: "user", message: "Jordan, 703-555-8822." },
+        ],
+        summary: "The caller is looking to rent a place in Severn for about $2,000 a month.",
+        dataCollectionValues: {
+          caller_category: "unclear",
+          callback_reason: "unclear",
+          caller_name: "Jordan",
+          caller_phone_number: "703-555-8822",
+          buyer_area: "Severn",
+          buyer_budget: "2,000 a month",
+          buyer_property_requirements: "an apartment or house to rent",
+        },
+      })
+    );
+
+    const lead = args.p_lead as Record<string, unknown>;
+    expect(lead.lead_type).toBe("other");
+    expect(lead.areas_of_interest).toBe("Severn");
+    // The monthly-rent guard keeps the amount un-K'd.
+    expect(lead.budget).toBe("2,000 a month");
+    expect(lead.property_requirements).toBe("an apartment or house to rent");
+    // No buyer-only leakage, no flags, no qualification.
+    expect(lead.preapproval_status).toBeNull();
+    expect((args.p_call as Record<string, unknown>).caller_category).toBe("unclear");
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("unreviewed");
+    const notifications = args.p_notifications as { message_body: string; message_subject: string }[];
+    expect(notifications.length).toBeGreaterThan(0);
+    expect(notifications[0].message_body).toContain("Looking for: an apartment or house to rent");
+    expect(notifications[0].message_body).toContain("Area: Severn");
+    expect(notifications[0].message_body).toContain("Budget: 2,000 a month");
+    expect(notifications[0].message_subject).not.toContain("Buyer");
+  });
+
+  it("an ordinary unclear caller without those fields stays all-null exactly as before", async () => {
+    const args = await runScenario(
+      makeScenarioPayload({
+        transcript: [
+          { role: "user", message: "Hi, I had a question about the neighborhood." },
+          { role: "user", message: "Sam, 703-555-7711." },
+        ],
+        summary: "Caller had a general neighborhood question.",
+        dataCollectionValues: {
+          caller_category: "unclear",
+          callback_reason: "unclear",
+          caller_name: "Sam",
+          caller_phone_number: "703-555-7711",
+        },
+      })
+    );
+    const lead = args.p_lead as Record<string, unknown>;
+    expect(lead.areas_of_interest).toBeNull();
+    expect(lead.budget).toBeNull();
+    expect(lead.property_requirements).toBeNull();
+    const notifications = args.p_notifications as { message_body: string }[];
+    expect(notifications[0].message_body).not.toContain("Looking for:");
+    expect(notifications[0].message_body).not.toContain("Area:");
+    expect(notifications[0].message_body).not.toContain("Budget:");
+  });
+});

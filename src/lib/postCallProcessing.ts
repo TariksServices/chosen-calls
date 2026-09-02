@@ -566,8 +566,15 @@ export async function processPostCallTranscription(
       // prompt (which already asks these as two separate questions) —
       // areas_of_interest and budget are now genuinely independently
       // sourced, not a duplicated/guessed split of one combined value.
-      areas_of_interest: category === "buyer" ? buyer.area : null,
-      budget: category === "buyer" ? buyer.budget : null,
+      // Three-column reuse (2026-09-02): "Areas of interest", "Budget",
+      // and "Looking for" are generic labels, not buy-specific — an
+      // unclear-category RENTAL inquiry fills them too (the extraction
+      // model populates the buyer_* source fields for rental inquiries
+      // per their amended descriptions). Ordinary unclear callers have
+      // these empty and stay all-null exactly as before. Deliberately
+      // NOT seller/vendor: those categories have their own columns.
+      areas_of_interest: category === "buyer" || category === "unclear" ? buyer.area : null,
+      budget: category === "buyer" || category === "unclear" ? buyer.budget : null,
       timeline: category === "buyer" ? buyer.timeline : category === "seller" ? seller.reasonOrTimeline : null,
       preapproval_status: category === "buyer" ? buyer.preapprovalStatus : null,
       property_address: category === "seller" ? seller.propertyAddress : null,
@@ -590,7 +597,8 @@ export async function processPostCallTranscription(
           : buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared),
       // Buyer property requirements (2026-08-29, the open-house caller gap) —
       // beds/baths/type/must-haves in the caller's own words.
-      property_requirements: category === "buyer" ? buyer.propertyRequirements : null,
+      property_requirements:
+        category === "buyer" || category === "unclear" ? buyer.propertyRequirements : null,
       // Caller-volunteered details that fit no other field — any lead-
       // bearing category. Empty is the normal case.
       notes: shared.notes,
@@ -654,11 +662,12 @@ export async function processPostCallTranscription(
         callerName: extractedCallerName,
         callerPhone: usablePhoneNumber,
         callerEmail: usableEmail,
-        buyerArea: category === "buyer" ? buyer.area : null,
-        buyerBudget: category === "buyer" ? buyer.budget : null,
+        buyerArea: category === "buyer" || category === "unclear" ? buyer.area : null,
+        buyerBudget: category === "buyer" || category === "unclear" ? buyer.budget : null,
         buyerTimeline: category === "buyer" ? buyer.timeline : null,
         buyerPreapproval: category === "buyer" ? buyer.preapprovalStatus : null,
-        buyerPropertyRequirements: category === "buyer" ? buyer.propertyRequirements : null,
+        buyerPropertyRequirements:
+          category === "buyer" || category === "unclear" ? buyer.propertyRequirements : null,
         sellerPropertyAddress: category === "seller" ? seller.propertyAddress : null,
         sellerListingStatus: category === "seller" ? (leadInsert?.listing_status ?? null) : null,
         sellerReasonOrTimeline: category === "seller" ? seller.reasonOrTimeline : null,
