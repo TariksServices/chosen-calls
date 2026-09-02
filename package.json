@@ -25,7 +25,8 @@
     "update:agent-prompt": "tsx scripts/update-agent-prompt.ts",
     "update:agent-limits": "tsx scripts/update-agent-limits.ts",
     "update:agent-fields": "tsx scripts/update-agent-fields.ts",
-    "update:agent-queued": "tsx scripts/update-agent-queued.ts"
+    "update:agent-queued": "tsx scripts/update-agent-queued.ts",
+    "update:agent-rentercategory": "tsx scripts/update-agent-rentercategory.ts"
   },
   "repository": {
     "type": "git",
