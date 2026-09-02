@@ -400,4 +400,40 @@ describe("extractSpokenPrompt", () => {
       "Still inside.",
     ]);
   });
+
+  // Review pass 8: a drifted marker used to make extraction silently
+  // return "" — which every patch script would then have PATCHed onto
+  // the live agent as its entire prompt, with verify:agent passing
+  // (empty repo baseline vs empty live prompt). Both drift shapes must
+  // throw instead.
+  it("throws when the start marker line has drifted (trailing whitespace)", () => {
+    const md = ["<!-- spoken-prompt:start --> ", "Spoken line.", "<!-- spoken-prompt:end -->"].join("\n");
+    expect(() => extractSpokenPrompt(md)).toThrow(/expected exactly one/);
+  });
+
+  it("throws when the end marker was deleted", () => {
+    const md = ["<!-- spoken-prompt:start -->", "Spoken line."].join("\n");
+    expect(() => extractSpokenPrompt(md)).toThrow(/expected exactly one/);
+  });
+
+  it("throws when no markers exist at all", () => {
+    expect(() => extractSpokenPrompt("just a plain file")).toThrow(/expected exactly one/);
+  });
+
+  it("throws when the region exists but holds no significant lines", () => {
+    const md = ["<!-- spoken-prompt:start -->", "", "<!-- a comment -->", "<!-- spoken-prompt:end -->"].join("\n");
+    expect(() => extractSpokenPrompt(md)).toThrow(/no significant lines/);
+  });
+
+  it("throws on duplicate marker pairs (ambiguous region)", () => {
+    const md = [
+      "<!-- spoken-prompt:start -->",
+      "One.",
+      "<!-- spoken-prompt:end -->",
+      "<!-- spoken-prompt:start -->",
+      "Two.",
+      "<!-- spoken-prompt:end -->",
+    ].join("\n");
+    expect(() => extractSpokenPrompt(md)).toThrow(/expected exactly one/);
+  });
 });

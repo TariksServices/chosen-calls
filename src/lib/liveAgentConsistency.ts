@@ -47,17 +47,31 @@ const ELEVENLABS_API_BASE = "https://api.elevenlabs.io";
 
 // Same extraction the paste flow performs: the region between the exact
 // marker lines, with HTML comments (single- and multi-line) removed.
+//
+// THROWS instead of returning an empty/partial region (review pass 8):
+// the markers are matched as exact lines, so a stray trailing space on a
+// marker — or a deleted marker — previously made this silently return
+// "". Every agent patch script feeds this result straight into a PATCH,
+// so that silent "" would have replaced the live agent's entire prompt
+// with nothing, and the content checks (verify:agent, /health) compare
+// against the SAME extraction, so empty-vs-empty would have PASSED. A
+// region that cannot be extracted unambiguously and non-emptily is now
+// an error the caller must face, never a value.
 export function extractSpokenPrompt(markdown: string): string {
   const lines = markdown.split("\n");
   const out: string[] = [];
+  let startCount = 0;
+  let endCount = 0;
   let inPrompt = false;
   let inComment = false;
   for (const line of lines) {
     if (line === SPOKEN_START) {
+      startCount += 1;
       inPrompt = true;
       continue;
     }
     if (line === SPOKEN_END) {
+      endCount += 1;
       inPrompt = false;
       continue;
     }
@@ -72,7 +86,18 @@ export function extractSpokenPrompt(markdown: string): string {
     }
     out.push(line);
   }
-  return out.join("\n");
+  if (startCount !== 1 || endCount !== 1) {
+    throw new Error(
+      `spoken-prompt extraction failed: expected exactly one "${SPOKEN_START}" and one "${SPOKEN_END}" marker line (exact match, nothing else on the line), found ${startCount} and ${endCount}. A drifted marker (trailing space, edit, deletion) must fail here — never silently yield an empty prompt.`
+    );
+  }
+  const result = out.join("\n");
+  if (significantLines(result).length === 0) {
+    throw new Error(
+      "spoken-prompt extraction failed: the marker-bounded region contains no significant lines — refusing to hand back an empty prompt."
+    );
+  }
+  return result;
 }
 
 // Blank lines are insignificant: the ElevenLabs editor strips them from
@@ -397,9 +422,14 @@ function repoSpokenPrompt(): string | null {
   if (cachedRepoPrompt === undefined) {
     try {
       cachedRepoPrompt = extractSpokenPrompt(readFileSync(PROMPT_FILE, "utf8"));
-    } catch {
-      // Prompt file not present in this deployment — skip the content
-      // comparison; every other check still runs.
+    } catch (err) {
+      // Prompt file not present in this deployment, or its marker region
+      // failed extraction — skip the content comparison (every other
+      // check still runs), but say WHY: a broken repo baseline must be
+      // visible, not silent (review pass 8).
+      console.warn(
+        `[liveAgentConsistency] repo spoken prompt unavailable — content comparison skipped: ${err instanceof Error ? err.message : String(err)}`
+      );
       cachedRepoPrompt = null;
     }
   }
