@@ -243,6 +243,49 @@ async function main(): Promise<void> {
     violations.length > 0 ? violations.join(", ") : "clean"
   );
 
+  // -------------------------------------------------------------------
+  // Grants-catalog audit (2026-09-03) — the privilege layer itself, not
+  // behavior through it. Every probe below tests conduct through
+  // PostgREST, where RLS compensates for a bad grant: an unexercisable
+  // privilege (TRUNCATE especially, which RLS does not govern at all) is
+  // invisible to behavioral tests — exactly how business_members held
+  // ALL for anon+authenticated through ten review passes. This reads the
+  // actual catalog via the service_role-only SECURITY DEFINER function
+  // (20260903110000) and pins it to an exact matrix: ANY drift — a new
+  // table picking up Supabase's default over-grant, an anon grant
+  // appearing anywhere, a privilege added or lost on an existing table —
+  // fails this row. Runs before seeding: needs no test data and must
+  // report even when seeding aborts.
+  // -------------------------------------------------------------------
+  const EXPECTED_CLIENT_GRANTS = [
+    "business_members|authenticated|SELECT",
+    "businesses|authenticated|SELECT",
+    "call_seen_marks|authenticated|INSERT,SELECT",
+    "callers|authenticated|SELECT",
+    "calls|authenticated|SELECT",
+    "leads|authenticated|SELECT",
+    "notifications|authenticated|SELECT",
+  ];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data: grantRows, error: grantError } = await (adminClient as any).rpc(
+    "audit_client_role_table_grants"
+  );
+  const actualGrants = ((grantRows ?? []) as Array<{ table_name: string; grantee: string; privileges: string }>)
+    .map((r) => `${r.table_name}|${r.grantee}|${r.privileges}`)
+    .sort();
+  const unexpected = actualGrants.filter((g) => !EXPECTED_CLIENT_GRANTS.includes(g));
+  const missing = EXPECTED_CLIENT_GRANTS.filter((g) => !actualGrants.includes(g));
+  record(
+    "grants",
+    "anon/authenticated table privileges match the pinned matrix exactly",
+    grantError === null && unexpected.length === 0 && missing.length === 0,
+    grantError !== null
+      ? `audit RPC failed: ${grantError.message}`
+      : unexpected.length === 0 && missing.length === 0
+        ? `${actualGrants.length} grant rows, all expected`
+        : `unexpected: [${unexpected.join("; ")}] missing: [${missing.join("; ")}]`
+  );
+
   const cleanupStack: CleanupAction[] = [];
   const gateWindowStart = new Date().toISOString();
   console.log(`\n[note] seeding starts ${gateWindowStart} — businesses table will transiently hold 3 rows; backend gate 503s and up to one failed cron tick are EXPECTED until cleanup finishes.\n`);
@@ -448,9 +491,17 @@ async function main(): Promise<void> {
     ];
     for (const table of SERVICE_TABLES) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const { data, error } = await (rawA as any).from(table).select("*").limit(1);
-      const blocked = error !== null || (data ?? []).length === 0;
-      record("adversarial", `service table ${table} unreadable as authenticated user`, blocked, error?.message ?? `rows=${data?.length}`);
+      const { error } = await (rawA as any).from(table).select("*").limit(1);
+      // Strict (2026-09-03): a hard error is required — "readable but
+      // currently empty" is a grant regression this probe previously
+      // could not distinguish from "unreadable" (zero rows passed too).
+      // With zero grants on these tables the read must fail outright.
+      record(
+        "adversarial",
+        `service table ${table} read errors outright for authenticated user`,
+        error !== null,
+        error?.message?.slice(0, 80) ?? "READ SUCCEEDED (no error)"
+      );
     }
 
     const writeAttempts: Array<[string, () => Promise<{ error: { message: string } | null }>]> = [
