@@ -28,6 +28,11 @@ $699/mo · 1,100 min · 3 recipients; Brokerage $1,299/mo · 3,500 min ·
 
 ## Per-tier enforcement
 
+- Concurrent-call caps by tier (10 / 20 / 30, listed on /pricing since
+  2026-09-04) — nothing enforces them yet; actual concurrency is
+  bounded today only by the ElevenLabs workspace limit and the agent's
+  bursting_enabled=false setting. Per-tier enforcement would ride the
+  same billing build as everything else here.
 - Lead-text recipient limits enforced by tier (1 / 3 / 6)
 - Adding recipients beyond the tier limit charges $35/mo each,
   automatically via Stripe
