@@ -130,7 +130,10 @@ repeat).
   so the carrier-declared opt-in path and the actual client flow stay
   the same thing
 - Calendar booking add-on ($89/mo) and additional language support
-  ($75/mo) — listed "coming soon" on /pricing; neither exists yet
+  ($75/mo) — listed as regular add-ons on /pricing since 2026-09-04
+  (the "coming soon" badges came off at Tarik's request: they'll be set
+  up when a client actually orders them); neither is BUILT yet, so a
+  client ordering one triggers the build
 - SMS delivery-status ingestion (today "sent" means Twilio accepted, not
   that the carrier delivered)
 - search_path hardening batch (2026-09-04 review pass 11, optional): the
