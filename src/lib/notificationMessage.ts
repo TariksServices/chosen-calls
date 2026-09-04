@@ -70,6 +70,13 @@ export type NotificationMessageInputs = {
   // Caller-volunteered details that fit no other field — any category.
   // Optional, same reasoning as above.
   callerNotes?: string | null;
+  // A consultation the agent ACTUALLY booked during the call (2026-09-04)
+  // — an ISO timestamp from Cal.com's own tool response, never model
+  // output. When present, the message prints an Appointment line and the
+  // Next recommendation stops telling the owner to call someone they're
+  // already scheduled with. Optional so existing composition sites and
+  // tests default to absent.
+  bookedConsultationAt?: string | null;
 };
 
 export type ComposedNotificationMessage = {
@@ -95,6 +102,29 @@ const CATEGORY_LABELS: Record<CallerCategory, string> = {
 
 function urgencyLabel(urgency: LeadUrgency): string {
   return urgency === "high" ? "HIGH urgency" : urgency === "medium" ? "Medium urgency" : "Low urgency";
+}
+
+// "Mon, Sep 7, 5:00 PM ET" from the ISO timestamp Cal.com returned.
+// Eastern is hardcoded deliberately: the composer is pure/config-free and
+// the platform's market is single-timezone today (a per-business timezone
+// is Phase 2 territory, alongside the per-business agent registry). Falls
+// back to the raw string rather than dropping the fact if the date is
+// somehow unparseable — a malformed timestamp must not erase a real
+// appointment from the owner's message.
+function formatBookedConsultation(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return iso;
+  }
+  const formatted = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(parsed);
+  return `${formatted} ET`;
 }
 
 // The recommended next action is derived from the same validated signals
@@ -128,6 +158,13 @@ function recommendNextAction(inputs: NotificationMessageInputs): string {
   }
   if (inputs.urgency === "high") {
     return `The caller's own words indicate urgency — ${contact} as soon as possible.`;
+  }
+  // Below urgency on purpose: an urgent caller with a Monday booking
+  // still deserves a call today. Above the qualified/default branches so
+  // the owner is never told to "call back to follow up" with someone
+  // they're already scheduled to meet.
+  if (inputs.bookedConsultationAt != null) {
+    return `Consultation already booked for ${formatBookedConsultation(inputs.bookedConsultationAt)} — no call needed before then unless you want to reach out sooner.`;
   }
   if (inputs.callerPhone === null && inputs.callerEmail === null) {
     return "No callback contact was collected — review the call record for context.";
@@ -175,6 +212,14 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
     if (inputs.sellerPropertyAddress !== null) lines.push(`Property: ${inputs.sellerPropertyAddress}`);
     if (inputs.sellerListingStatus !== null) lines.push(`Listing status: ${inputs.sellerListingStatus}`);
     if (inputs.sellerReasonOrTimeline !== null) lines.push(`Reason/timeline: ${inputs.sellerReasonOrTimeline}`);
+  }
+
+  // The appointment is a fact from the booking tool's own response — it
+  // prints for any category (a booking that happened is real even if
+  // classification wobbled), right after the caller/detail lines so it's
+  // visible without scrolling.
+  if (inputs.bookedConsultationAt != null) {
+    lines.push(`Appointment: ${formatBookedConsultation(inputs.bookedConsultationAt)}`);
   }
 
   if (inputs.reasonForCalling !== null) {

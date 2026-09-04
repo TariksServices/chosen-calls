@@ -50,6 +50,7 @@ import {
   reconcileBuyerSellerField,
   shouldNotifyForCall,
   transcriptShowsCallerNeverSpoke,
+  extractConfirmedBooking,
   isCallerCategory,
   isCallbackReason,
   type CallerCategory,
@@ -525,6 +526,12 @@ export async function processPostCallTranscription(
     buyerSellerOwnWords
   );
 
+  // The consultation the agent actually booked during the call, if any —
+  // Cal.com's own success response out of the tool-call log (2026-09-04).
+  // Deterministic; null for "no confirmed booking" including the
+  // chose-a-time-but-no-email path where the tool never ran.
+  const confirmedBooking = extractConfirmedBooking(rawBody);
+
   let leadInsert: LeadFieldsForRpc | null = null;
   if (category !== "wrong_number" && category !== "spam") {
     // A completely silent call keeps its lead row as the call's
@@ -602,6 +609,13 @@ export async function processPostCallTranscription(
       // Caller-volunteered details that fit no other field — any lead-
       // bearing category. Empty is the normal case.
       notes: shared.notes,
+      // Tool-confirmed booking (2026-09-04): parsed from the transcript's
+      // book_meeting tool result, deliberately NOT gated on category —
+      // a booking that actually happened is a fact about the call even
+      // if classification wobbled; extractConfirmedBooking fails toward
+      // null everywhere else.
+      booked_consultation_at: confirmedBooking?.startIso ?? null,
+      booking_uid: confirmedBooking?.uid ?? null,
       // Answer-state provenance (2026-08-25): why the null fields above
       // are null — "declined" vs "not_asked". Answered fields carry
       // their value and are omitted. Only meaningful for buyer/seller
@@ -673,6 +687,9 @@ export async function processPostCallTranscription(
         sellerReasonOrTimeline: category === "seller" ? seller.reasonOrTimeline : null,
         reasonForCalling: buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared),
         callerNotes: shared.notes,
+        // Same source as leadInsert's booked_consultation_at — the
+        // composer formats it and adjusts the Next recommendation.
+        bookedConsultationAt: confirmedBooking?.startIso ?? null,
       })
     : null;
   const notifications: NotificationForRpc[] =

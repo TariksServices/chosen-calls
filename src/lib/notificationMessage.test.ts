@@ -136,6 +136,73 @@ describe("composeCallNotificationMessage", () => {
   });
 });
 
+describe("booked consultation surfacing (2026-09-04)", () => {
+  // 2026-09-07T21:00:00.000Z is 5:00 PM Eastern (EDT, UTC-4) — the real
+  // timestamp Cal.com returned for the first live booking.
+  const bookedIso = "2026-09-07T21:00:00.000Z";
+
+  it("prints the Appointment line in Eastern time and replaces the generic callback Next line", () => {
+    const message = composeCallNotificationMessage({
+      ...baseInputs,
+      category: "buyer",
+      callbackReason: "qualified_buyer",
+      qualified: true,
+      callerName: "Tarik",
+      callerPhone: "+15555550142",
+      bookedConsultationAt: bookedIso,
+    });
+    expect(message.body).toContain("Appointment: Mon, Sep 7, 5:00 PM ET");
+    expect(message.body).toContain(
+      "Next: Consultation already booked for Mon, Sep 7, 5:00 PM ET — no call needed before then unless you want to reach out sooner."
+    );
+    expect(message.body).not.toContain("call back at +15555550142 to follow up");
+  });
+
+  it("HIGH urgency still outranks the booking in the Next line, but the Appointment line still prints", () => {
+    const message = composeCallNotificationMessage({
+      ...baseInputs,
+      urgency: "high",
+      callerPhone: "+15555550142",
+      bookedConsultationAt: bookedIso,
+    });
+    expect(message.body).toContain("Appointment: Mon, Sep 7, 5:00 PM ET");
+    expect(message.body).toContain("Next: The caller's own words indicate urgency");
+  });
+
+  it("self-number and withdrawal branches still outrank the booking recommendation", () => {
+    const selfNumber = composeCallNotificationMessage({
+      ...baseInputs,
+      callerPhone: "+15717081709",
+      selfNumberCallback: true,
+      bookedConsultationAt: bookedIso,
+    });
+    expect(selfNumber.body).toContain("Next: The callback number given is the business's own line");
+    const withdrawn = composeCallNotificationMessage({
+      ...baseInputs,
+      callbackPermissionWithdrawn: true,
+      bookedConsultationAt: bookedIso,
+    });
+    expect(withdrawn.body).toContain("Next: Caller WITHDREW callback permission");
+  });
+
+  it("absent booking changes nothing — no Appointment line, generic Next preserved", () => {
+    const message = composeCallNotificationMessage({
+      ...baseInputs,
+      callerPhone: "+15555550142",
+    });
+    expect(message.body).not.toContain("Appointment:");
+    expect(message.body).toContain("Next: A callback was promised — call back at +15555550142.");
+  });
+
+  it("an unparseable timestamp falls back to the raw string rather than dropping the appointment", () => {
+    const message = composeCallNotificationMessage({
+      ...baseInputs,
+      bookedConsultationAt: "not-a-date",
+    });
+    expect(message.body).toContain("Appointment: not-a-date");
+  });
+});
+
 describe("composeCallFailureNotificationMessage", () => {
   it("carries the failure reason and an operational next step", () => {
     const message = composeCallFailureNotificationMessage("no_agent_available");

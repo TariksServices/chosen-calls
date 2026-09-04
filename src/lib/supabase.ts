@@ -152,6 +152,11 @@ export type LeadsRow = {
   field_provenance: Record<string, string> | null;
   property_requirements: string | null;
   notes: string | null;
+  // Tool-confirmed Cal.com booking made during the call (2026-09-04):
+  // parsed from the book_meeting tool result, never model output.
+  // NULL = no booking was confirmed on this call.
+  booked_consultation_at: string | null;
+  booking_uid: string | null;
   created_at: string;
 };
 // business_id required — see the comment on CallsInsert above. Also must

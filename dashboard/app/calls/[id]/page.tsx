@@ -115,6 +115,12 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
           <dd>{lead.data[0].lead_type}</dd>
           <dt>Urgency</dt>
           <dd>{lead.data[0].urgency ?? "—"}</dd>
+          <dt>Appointment</dt>
+          <dd>
+            {lead.data[0].booked_consultation_at !== null
+              ? `${formatWhen(lead.data[0].booked_consultation_at, timeZone)} — booked by the AI during the call`
+              : "—"}
+          </dd>
           <dt>Looking for</dt>
           <dd>{leadField(lead.data[0].property_requirements, lead.data[0].field_provenance, "property_requirements")}</dd>
           <dt>Areas of interest</dt>
