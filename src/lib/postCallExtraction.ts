@@ -300,6 +300,68 @@ export function extractTranscript(rawBody: unknown): unknown | null {
   return Array.isArray(transcript) ? transcript : null;
 }
 
+// The consultation the agent booked DURING the call, if any — parsed
+// deterministically from the transcript's book_meeting TOOL RESULT
+// (2026-09-04). This is Cal.com's own success response captured in the
+// tool-call log, NOT model output: no data-collection field is spent,
+// and a booking cannot be hallucinated into existence — every guard
+// fails toward null ("no confirmed booking"), which is also the correct
+// answer for the caller who chose a time but had no email (the tool was
+// never called, nothing was booked). If several bookings somehow
+// succeed on one call, the LAST one wins (matches what the caller was
+// last told). Shape verified against a live conversation (2026-09-04):
+// transcript[].tool_results[] entries carry tool_name, is_error, and
+// result_value (a JSON string) whose body is {status:"success",
+// data:{start:<UTC ISO>, uid:<string>, ...}}.
+export type ConfirmedBooking = { startIso: string; uid: string };
+
+export function extractConfirmedBooking(rawBody: unknown): ConfirmedBooking | null {
+  const transcript = extractTranscript(rawBody);
+  if (!Array.isArray(transcript)) {
+    return null;
+  }
+  let booking: ConfirmedBooking | null = null;
+  for (const turnRaw of transcript) {
+    const turn = asRecord(turnRaw);
+    const results = turn?.tool_results;
+    if (!Array.isArray(results)) {
+      continue;
+    }
+    for (const resultRaw of results) {
+      const result = asRecord(resultRaw);
+      if (result === null || result.tool_name !== "book_meeting" || result.is_error === true) {
+        continue;
+      }
+      if (typeof result.result_value !== "string") {
+        continue;
+      }
+      let inner: unknown;
+      try {
+        inner = JSON.parse(result.result_value);
+      } catch {
+        continue;
+      }
+      const innerRecord = asRecord(inner);
+      if (innerRecord?.status !== "success") {
+        continue;
+      }
+      const data = asRecord(innerRecord.data);
+      const start = data?.start;
+      const uid = data?.uid;
+      if (
+        typeof start !== "string" ||
+        Number.isNaN(Date.parse(start)) ||
+        typeof uid !== "string" ||
+        uid.trim() === ""
+      ) {
+        continue;
+      }
+      booking = { startIso: start, uid };
+    }
+  }
+  return booking;
+}
+
 // True only when the transcript POSITIVELY shows the caller never spoke:
 // a NON-EMPTY turns array in which EVERY turn is a well-formed agent
 // turn CARRYING a nonblank string message. Everything else fails toward

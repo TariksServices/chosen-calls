@@ -8,6 +8,7 @@ import {
   MIN_OPERATIONAL_START_TIME_SECS,
   MAX_OPERATIONAL_START_TIME_SECS,
   extractTranscript,
+  extractConfirmedBooking,
   extractSummary,
   resolveCallerCategory,
   resolveCallbackReason,
@@ -1209,5 +1210,92 @@ describe("property requirements + caller notes (2026-08-29, the open-house calle
     expect(extractLeadFieldProvenance(absent, "buyer").property_requirements).toBe("not_asked");
     // notes never appear in the provenance map — empty is the normal case.
     expect(Object.values(extractLeadFieldProvenance(absent, "buyer"))).not.toContain("notes");
+  });
+});
+
+describe("extractConfirmedBooking — tool-confirmed Cal.com booking (2026-09-04)", () => {
+  // Mirrors the REAL captured shape from conv_6101m1pb4mshe7p8pr4q8hk9dy7s:
+  // result_value is a JSON *string*; the booking's start is UTC ISO.
+  const successTurn = {
+    role: "agent",
+    tool_results: [
+      {
+        tool_name: "book_meeting",
+        is_error: false,
+        result_value: JSON.stringify({
+          status: "success",
+          data: { id: 24796429, uid: "iu9QJwSkeSEVdGVXc1nZZ6", start: "2026-09-07T21:00:00.000Z" },
+        }),
+      },
+    ],
+  };
+  const wrap = (turns: unknown[]): unknown => ({ data: { transcript: turns } });
+
+  it("extracts start + uid from a successful booking result", () => {
+    expect(extractConfirmedBooking(wrap([{ role: "user" }, successTurn]))).toEqual({
+      startIso: "2026-09-07T21:00:00.000Z",
+      uid: "iu9QJwSkeSEVdGVXc1nZZ6",
+    });
+  });
+
+  it("returns null when there is no transcript, no tool results, or only other tools", () => {
+    expect(extractConfirmedBooking(null)).toBeNull();
+    expect(extractConfirmedBooking(wrap([]))).toBeNull();
+    expect(
+      extractConfirmedBooking(
+        wrap([{ role: "agent", tool_results: [{ tool_name: "get_available_slots", result_value: "{}" }] }])
+      )
+    ).toBeNull();
+  });
+
+  it("ignores errored, failed-status, malformed-JSON, and incomplete results — fails toward null", () => {
+    const errored = { ...successTurn, tool_results: [{ ...successTurn.tool_results[0], is_error: true }] };
+    const failedStatus = {
+      role: "agent",
+      tool_results: [
+        { tool_name: "book_meeting", result_value: JSON.stringify({ status: "error", data: {} }) },
+      ],
+    };
+    const malformed = {
+      role: "agent",
+      tool_results: [{ tool_name: "book_meeting", result_value: "{not json" }],
+    };
+    const noStart = {
+      role: "agent",
+      tool_results: [
+        { tool_name: "book_meeting", result_value: JSON.stringify({ status: "success", data: { uid: "x" } }) },
+      ],
+    };
+    const badDate = {
+      role: "agent",
+      tool_results: [
+        {
+          tool_name: "book_meeting",
+          result_value: JSON.stringify({ status: "success", data: { uid: "x", start: "soonish" } }),
+        },
+      ],
+    };
+    for (const turn of [errored, failedStatus, malformed, noStart, badDate]) {
+      expect(extractConfirmedBooking(wrap([turn]))).toBeNull();
+    }
+  });
+
+  it("last successful booking wins when a retry booked a different slot", () => {
+    const second = {
+      role: "agent",
+      tool_results: [
+        {
+          tool_name: "book_meeting",
+          result_value: JSON.stringify({
+            status: "success",
+            data: { uid: "second-uid", start: "2026-09-07T21:30:00.000Z" },
+          }),
+        },
+      ],
+    };
+    expect(extractConfirmedBooking(wrap([successTurn, second]))).toEqual({
+      startIso: "2026-09-07T21:30:00.000Z",
+      uid: "second-uid",
+    });
   });
 });
