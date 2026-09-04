@@ -92,15 +92,18 @@ re-arm.
 
 ## Queued for the NEXT agent prompt patch (ride along, don't burn a cycle)
 
-- Rental three-column extraction (2026-09-02, operator-approved): amend
-  the buyer_area / buyer_budget / buyer_property_requirements
-  data-collection descriptions from "the buyer" to "the buyer, or a
-  rental inquiry (category unclear)" so rental calls fill them (area,
-  monthly rent, what they want to rent). The BACKEND half already
-  shipped and is inert until this lands: lead columns + SMS lines for
-  areas_of_interest/budget/property_requirements accept
-  buyer-or-unclear (scenario tests pin both the rental shape and the
-  ordinary-unclear all-null shape).
+- (queue empty — last batch shipped 2026-09-04, see below)
+
+### Shipped 2026-09-04 (version agtvrsn_9701m1pad7hsf0jrxbtwhzc3spw0, verify:agent PASS)
+
+One PATCH via update:agent-calcom: Cal.com booking (prompt Section 4.9 +
+get_available_slots/book_meeting webhook tools, key in the ElevenLabs
+secrets manager; per-client swap points are EVENT_TYPE_ID, TIME_ZONE,
+and the secret value) PLUS the queued rental three-column extraction
+descriptions — buyer_area / buyer_budget / buyer_property_requirements
+now carry RENTAL RULE sentences, feeding the backend three-column reuse
+that shipped inert on 2026-09-02. Test calls for the booking flow are
+the next step; the calendar add-on's demo path is otherwise live.
 
 - Renter handling — DECIDED (b) 2026-09-02: the take-a-message rental
   path (prompt Section 4.8 + Section 3 renter-is-not-a-buyer rule),
