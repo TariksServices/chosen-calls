@@ -492,14 +492,19 @@ async function main(): Promise<void> {
     for (const table of SERVICE_TABLES) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const { error } = await (rawA as any).from(table).select("*").limit(1);
-      // Strict (2026-09-03): a hard error is required — "readable but
-      // currently empty" is a grant regression this probe previously
-      // could not distinguish from "unreadable" (zero rows passed too).
-      // With zero grants on these tables the read must fail outright.
+      // Strict (2026-09-03, tightened 2026-09-04): a PERMISSION-DENIED
+      // error is required — "readable but currently empty" was the
+      // original gap, and "any error" still passed vacuously on the
+      // wrong failure reason (a dropped/renamed table errors with
+      // "relation does not exist" and would silently stop being tested;
+      // the grants matrix can't catch that either, since a vanished
+      // table has zero grant rows — same as correct). Same hygiene as
+      // the RPC probes below.
+      const permissionDenied = error !== null && /permission denied/i.test(error.message ?? "");
       record(
         "adversarial",
-        `service table ${table} read errors outright for authenticated user`,
-        error !== null,
+        `service table ${table} read is permission-denied for authenticated user`,
+        permissionDenied,
         error?.message?.slice(0, 80) ?? "READ SUCCEEDED (no error)"
       );
     }
@@ -564,6 +569,11 @@ async function main(): Promise<void> {
           p_claimant: randomUUID(),
         },
       ],
+      // The grants-audit function (20260903110000) is service_role-only;
+      // a careless future EXECUTE grant would hand any signed-in user
+      // the full privilege catalog. Zero-arg, so signature matching is
+      // trivially satisfied and a rejection can only mean EXECUTE.
+      ["audit_client_role_table_grants", {}],
     ];
     for (const [rpc, args] of RPC_PROBES) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any

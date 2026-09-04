@@ -133,3 +133,11 @@ repeat).
   ($75/mo) — listed "coming soon" on /pricing; neither exists yet
 - SMS delivery-status ingestion (today "sent" means Twilio accepted, not
   that the carrier delivered)
+- search_path hardening batch (2026-09-04 review pass 11, optional): the
+  Supabase linter WARNs that ~22 older public functions have a mutable
+  search_path. Not exploitable today — clients hold neither EXECUTE on
+  those functions (revoked 20260824120000, probe-verified) nor CREATE on
+  the schema — so this is pure defense-in-depth: one batch migration of
+  `alter function ... set search_path = ''` statements silences the
+  whole linter class. New functions already follow the pattern (see
+  audit_client_role_table_grants, 20260903110000).
