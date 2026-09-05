@@ -92,18 +92,40 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
 
       <h2>Caller</h2>
       {caller.error === null && caller.data.length > 0 ? (
-        <dl className="detail">
+        <>
+          {/* The callers row is the CROSS-CALL profile for this phone
+              number, not a record of what this specific call collected —
+              a field here (an email especially) may have been given on an
+              earlier call. Per-field per-call provenance isn't stored, so
+              the honest label is on the section and the email row rather
+              than a computed "from this call"/"from an earlier call" per
+              value (2026-09-06: a stale booking-test email was nearly
+              copied off this box as if the viewed call had provided it). */}
+          <p className="muted">
+            Saved profile for this caller&apos;s phone number, built across all their calls — a detail
+            here may have been given on an earlier call, not this one.
+          </p>
+          <dl className="detail">
           <dt>Name</dt>
           <dd>{caller.data[0].name ?? "not given"}</dd>
           <dt>Phone</dt>
           <dd>{caller.data[0].phone ?? "—"}</dd>
           <dt>Email</dt>
-          <dd>{caller.data[0].email ?? "—"}</dd>
+          <dd>
+            {caller.data[0].email !== null ? (
+              <>
+                {caller.data[0].email} <span className="muted">(from the saved profile — possibly an earlier call)</span>
+              </>
+            ) : (
+              "—"
+            )}
+          </dd>
           <dt>Client status</dt>
           <dd>{caller.data[0].existing_or_new ?? "—"}</dd>
           <dt>Last contact</dt>
           <dd>{formatWhen(caller.data[0].last_contact_at, timeZone)}</dd>
-        </dl>
+          </dl>
+        </>
       ) : (
         <p className="muted">No caller profile linked to this call.</p>
       )}
