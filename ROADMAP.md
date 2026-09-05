@@ -36,14 +36,21 @@ $699/mo · 1,100 min · 3 recipients; Brokerage $1,299/mo · 3,500 min ·
 - Lead-text recipient limits enforced by tier (1 / 3 / 6)
 - Adding recipients beyond the tier limit charges $35/mo each,
   automatically via Stripe
-- Minute tracking per business per billing period
-  (calls.duration_seconds is already recorded per call — the raw data
-  exists today; only the aggregation/billing-period logic is future)
-- 80% usage warning text to the business owner
+- Minute tracking per business per billing period — the OPERATOR half
+  shipped 2026-09-05 (alert-only): businesses.monthly_minute_cap +
+  src/lib/usageAlerts.ts text Tarik at 80%/100% of a UTC-calendar-month
+  cap, from the notifications cron; `npm run agent:daily-limit -- 0` is
+  the manual kill switch. Still future: per-BILLING-PERIOD alignment
+  and everything owner-facing below.
+- 80% usage warning text to the business owner (the shipped 80% text
+  goes to the operator, not the client)
 - At-limit behavior (decided during pricing design, 2026-08-23): NO
   per-minute overage charges — at 100% of included minutes the service
   pauses answering and offers an upgrade, with a small grace margin
-  (5–10%) so a call in progress never cuts off mid-sentence
+  (5–10%) so a call in progress never cuts off mid-sentence. The
+  automatic cutoff (cron zeroes the agent's daily_limit itself instead
+  of texting the operator to do it) is the queued next step at client
+  #2 — same code path as the shipped alert.
 
 ## Usage page in the dashboard
 

@@ -309,6 +309,11 @@ export type BusinessesRow = {
   // not by this type). null until an approval has ever been recorded.
   recording_legal_review_approved_fingerprint: string | null;
   data_retention_days: number;
+  // Included call minutes per UTC calendar month for OPERATOR usage
+  // alerts (20260905100000) — NULL = no cap tracked. Alert-only:
+  // nothing stops calls at the cap (see src/lib/usageAlerts.ts).
+  // Deliberately excluded from APPROVED_CONFIG_SIGNED_FIELDS.
+  monthly_minute_cap: number | null;
   // Multi-tenant approved-config signature (20260825100000): HMAC over
   // the security-critical fields, env-keyed. NULL = business not
   // approved; every use site fail-closes for it alone.
@@ -341,6 +346,7 @@ export type BusinessesInsert = Omit<
   | "store_summaries"
   | "recording_legal_review_confirmed"
   | "recording_legal_review_approved_fingerprint"
+  | "monthly_minute_cap"
   | "approved_config_signature"
   | "approved_config_signed_at"
   | "data_retention_days"
@@ -369,6 +375,7 @@ export type BusinessesInsert = Omit<
       | "store_summaries"
       | "recording_legal_review_confirmed"
       | "recording_legal_review_approved_fingerprint"
+      | "monthly_minute_cap"
       | "approved_config_signature"
       | "approved_config_signed_at"
       | "data_retention_days"
@@ -376,6 +383,19 @@ export type BusinessesInsert = Omit<
     >
   >;
 export type BusinessesUpdate = Partial<BusinessesInsert>;
+
+// Operator usage-alert dedupe ledger (20260905100000) — one row per
+// (business, UTC month, threshold) alert. Service-role only.
+export type UsageAlertsRow = {
+  usage_alert_id: string;
+  business_id: string;
+  month: string;
+  threshold_percent: number;
+  minutes_used: number;
+  sent_at: string;
+};
+export type UsageAlertsInsert = Omit<UsageAlertsRow, "usage_alert_id" | "sent_at"> &
+  Partial<Pick<UsageAlertsRow, "usage_alert_id" | "sent_at">>;
 
 // Links a Supabase Auth user (auth.users, not owned/migrated by us) to the
 // business/businesses they belong to — see AUTH_ARCHITECTURE.md §2 and the
@@ -720,6 +740,12 @@ export interface Database {
         Row: SmsConsentRecordsRow;
         Insert: SmsConsentRecordsInsert;
         Update: Partial<SmsConsentRecordsRow>;
+        Relationships: [];
+      };
+      usage_alerts: {
+        Row: UsageAlertsRow;
+        Insert: UsageAlertsInsert;
+        Update: Partial<UsageAlertsRow>;
         Relationships: [];
       };
     };
