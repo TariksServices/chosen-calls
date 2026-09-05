@@ -38,6 +38,7 @@ import { randomUUID } from "node:crypto";
 import { supabase } from "../src/lib/supabase";
 import { resolveConfiguredProviders } from "../src/lib/notificationProviders";
 import { drainPendingNotifications } from "../src/lib/notificationSender";
+import { createSupabaseUsageAlertStore, runUsageAlertPass } from "../src/lib/usageAlerts";
 import {
   SIGNED_BUSINESS_SELECT,
   getApprovedConfigHmacKey,
@@ -108,6 +109,36 @@ async function main(): Promise<void> {
     approvedRecipientsForBusiness,
   });
   log.info({ ...result }, "notification drain pass complete");
+
+  // Piggybacked monthly minute-cap usage check (2026-09-05) — rides this
+  // cron because the SMS provider is already resolved here and the check
+  // needs only our own database (no ElevenLabs access, unlike the
+  // reconciliation worker). Every 2 minutes is overkill for a monthly
+  // threshold but harmless: usage_alerts dedupes, and the query is one
+  // aggregate over a handful of businesses. A failure here must never
+  // mark the outbox drain failed — alert-only feature, log and move on.
+  const operatorPhone = process.env.OPERATOR_ALERT_PHONE?.trim() ?? "";
+  if (providers.sms === null || operatorPhone === "") {
+    log.info(
+      { smsConfigured: providers.sms !== null, operatorPhoneSet: operatorPhone !== "" },
+      "usage alert pass skipped — needs NOTIFICATION_SMS_PROVIDER=twilio and OPERATOR_ALERT_PHONE"
+    );
+    return;
+  }
+  try {
+    const usageResult = await runUsageAlertPass({
+      store: createSupabaseUsageAlertStore(supabase),
+      sms: providers.sms,
+      operatorPhone,
+      log,
+    });
+    log.info({ ...usageResult }, "usage alert pass complete");
+  } catch (err) {
+    log.error(
+      { err: err instanceof Error ? err.message : String(err) },
+      "usage alert pass crashed (outbox drain unaffected)"
+    );
+  }
 }
 
 main().catch((err) => {
