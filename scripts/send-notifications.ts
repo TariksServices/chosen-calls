@@ -39,6 +39,7 @@ import { supabase } from "../src/lib/supabase";
 import { resolveConfiguredProviders } from "../src/lib/notificationProviders";
 import { drainPendingNotifications } from "../src/lib/notificationSender";
 import { createSupabaseUsageAlertStore, runUsageAlertPass } from "../src/lib/usageAlerts";
+import { isValidE164PhoneNumber } from "../src/config/fixedAllowlists";
 import {
   SIGNED_BUSINESS_SELECT,
   getApprovedConfigHmacKey,
@@ -122,6 +123,18 @@ async function main(): Promise<void> {
     log.info(
       { smsConfigured: providers.sms !== null, operatorPhoneSet: operatorPhone !== "" },
       "usage alert pass skipped — needs NOTIFICATION_SMS_PROVIDER=twilio and OPERATOR_ALERT_PHONE"
+    );
+    return;
+  }
+  // Review pass 12, finding 3: a malformed (non-E.164) operator phone
+  // would fail at Twilio on EVERY pass — claim released each time, so
+  // the alert retries forever and never arrives, visible only as a
+  // repeating provider error in logs. Skip as loudly as the blank case
+  // instead.
+  if (!isValidE164PhoneNumber(operatorPhone)) {
+    log.error(
+      { operatorPhoneEndsIn: operatorPhone.slice(-2) },
+      "usage alert pass skipped — OPERATOR_ALERT_PHONE is not a valid E.164 phone number (e.g. +15551234567)"
     );
     return;
   }
