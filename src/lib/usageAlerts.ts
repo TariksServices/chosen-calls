@@ -148,7 +148,10 @@ export function createSupabaseUsageAlertStore(client: SupabaseClient<Database>):
     // Paged deliberately: PostgREST caps a select at 1000 rows, and a
     // busy month can exceed that — an unpaged read would silently
     // undercount usage, which is exactly the failure this worker exists
-    // to prevent.
+    // to prevent. The ORDER BY is load-bearing for the same reason
+    // (review pass 12, finding 1): without it Postgres guarantees no
+    // stable row order, so consecutive pages can overlap or skip rows
+    // and the sum silently drifts once a month exceeds one page.
     async sumMonthMinutes(businessId, monthStartIso) {
       const pageSize = 1000;
       let totalSeconds = 0;
@@ -158,6 +161,7 @@ export function createSupabaseUsageAlertStore(client: SupabaseClient<Database>):
           .select("duration_seconds")
           .eq("business_id", businessId)
           .gte("start_time", monthStartIso)
+          .order("call_id", { ascending: true })
           .range(offset, offset + pageSize - 1);
         if (error) throw new Error(`usage alerts: calls read failed: ${error.message}`);
         const rows = data ?? [];

@@ -1460,6 +1460,19 @@ operational practice outside code entirely — not another config-layer check:
   nothing in this codebase currently reads it to gate a real
   call-answering decision, since that call-handling logic doesn't exist
   yet.
+- **A confirmed Cal.com booking on a call misclassified as spam or
+  wrong-number is silently dropped (review pass 12, finding 4 — accepted
+  2026-09-06).** `booked_consultation_at` rides the lead insert, and
+  `src/lib/postCallProcessing.ts` builds a lead only for non-spam/
+  non-wrong-number categories — so if the classifier ever mislabels a
+  call that genuinely completed a booking, the appointment exists in
+  Cal.com but in no lead, no owner SMS, and no dashboard row. Accepted
+  because the booking offer is gated deep inside a completed
+  buyer/seller flow (a spam-classified call reaching a confirmed booking
+  requires an extreme misclassification), and the flagged-for-review
+  path already surfaces misclassified calls with recovered contact info
+  for human review. Revisit if a real client's call volume ever shows a
+  flagged call with a booking attached.
 - **Format validation is not semantic validation.** Calendar/CRM provider
   names (`CALENDAR_SYSTEM`, `CRM_PROVIDER`) and the business-hours FAQ text
   are validated for presence and, where applicable, an exact required

@@ -44,6 +44,13 @@ $699/mo · 1,100 min · 3 recipients; Brokerage $1,299/mo · 3,500 min ·
   and everything owner-facing below.
 - 80% usage warning text to the business owner (the shipped 80% text
   goes to the operator, not the client)
+- Usage-alert claim durability (review pass 12, finding 2 — deliberately
+  HELD until the first real client signs): a process death in the
+  sub-second window between claiming a usage_alerts row and the Twilio
+  send leaves that threshold marked sent with no text ever delivered,
+  for that business/month only. Fix when built: a delivered flag on the
+  row (claim -> send -> mark), with unmarked claims older than a few
+  minutes retried by the next pass.
 - At-limit behavior (decided during pricing design, 2026-08-23): NO
   per-minute overage charges — at 100% of included minutes the service
   pauses answering and offers an upgrade, with a small grace margin
