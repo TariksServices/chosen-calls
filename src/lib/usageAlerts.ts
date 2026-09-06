@@ -19,11 +19,19 @@
  * billing anniversary: the cap is OUR product's per-business monthly
  * allowance (pricing tiers), not a mirror of the platform invoice.
  *
- * Dedupe: the usage_alerts table (unique on business/month/threshold).
- * A threshold is CLAIMED with insert-if-absent before sending; a failed
- * send releases the claim so the next cron pass retries. When usage
- * crosses both thresholds between passes, only the 100% text is sent
- * and the 80% row is claimed silently — a stale "80%" text arriving
+ * Delivery model (claim vs proof — review pass 12, finding 2): a
+ * usage_alerts row is the CLAIM (insert-if-absent before sending, so
+ * the 2-minute cron can never text the same crossing twice), and
+ * delivered_at is the PROOF, written only after the provider accepts
+ * the send. An explicit send failure releases the claim for a 2-minute
+ * retry; a crashed pass leaves an undelivered claim, which a later
+ * pass takes over once it's older than the staleness window (an atomic
+ * conditional UPDATE — concurrent passes can't both win). Residual,
+ * accepted: a crash after the provider accepted but before the proof
+ * was written duplicates that one text — the same at-least-once stance
+ * as the notifications outbox. When usage crosses both thresholds
+ * between passes, only the 100% text is sent and the 80% row is
+ * claimed pre-delivered (suppressed) — a stale "80%" text arriving
  * after a "100%" one would only confuse.
  *
  * Runs from scripts/send-notifications.ts (the every-2-minutes cron):
@@ -38,10 +46,22 @@ import { boundSmsBody, type SmsProvider } from "./notificationProviders";
 export type UsageAlertThreshold = 80 | 100;
 export const USAGE_ALERT_THRESHOLDS: readonly UsageAlertThreshold[] = [80, 100];
 
+// How old an undelivered claim must be before a pass treats it as a
+// crashed predecessor and retries it. Well past any plausible send
+// latency (the send itself is bounded by a 15s abort signal) but short
+// enough that a crashed pass's alert still arrives within minutes.
+export const STALE_CLAIM_MS_DEFAULT = 10 * 60 * 1000;
+
 export type CappedBusiness = {
   business_id: string;
   name: string;
   monthly_minute_cap: number;
+};
+
+export type ThresholdState = {
+  threshold: number;
+  claimedAt: string;
+  deliveredAt: string | null;
 };
 
 // Narrow store interface so the pass logic is testable with plain fakes
@@ -50,15 +70,35 @@ export type UsageAlertStore = {
   listCappedBusinesses(): Promise<CappedBusiness[]>;
   /** Sum of calls.duration_seconds (as minutes) for the business since monthStartIso. */
   sumMonthMinutes(businessId: string, monthStartIso: string): Promise<number>;
-  listSentThresholds(businessId: string, monthKey: string): Promise<number[]>;
-  /** Insert-if-absent. Returns false when the row already existed (someone else claimed it). */
+  listThresholdStates(businessId: string, monthKey: string): Promise<ThresholdState[]>;
+  /**
+   * Insert-if-absent. Returns false when the row already existed.
+   * alreadyDelivered=true records a deliberately-suppressed threshold
+   * (never to be sent, e.g. the 80 of a both-thresholds jump) so it can
+   * never be mistaken for a crashed claim.
+   */
   claimThreshold(
     businessId: string,
     monthKey: string,
     threshold: UsageAlertThreshold,
-    minutesUsed: number
+    minutesUsed: number,
+    alreadyDelivered: boolean
   ): Promise<boolean>;
+  /** Proof of send: set delivered_at on an existing claim. */
+  markDelivered(businessId: string, monthKey: string, threshold: UsageAlertThreshold): Promise<void>;
   releaseThreshold(businessId: string, monthKey: string, threshold: UsageAlertThreshold): Promise<void>;
+  /**
+   * Atomically adopt an undelivered claim older than staleBeforeIso by
+   * refreshing its claim time. Returns true only for the single caller
+   * that won the row; the condition re-evaluates under the row lock, so
+   * a concurrent taker sees a fresh claim and loses.
+   */
+  takeOverStaleClaim(
+    businessId: string,
+    monthKey: string,
+    threshold: UsageAlertThreshold,
+    staleBeforeIso: string
+  ): Promise<boolean>;
 };
 
 type Logger = {
@@ -81,19 +121,17 @@ export function monthStartUtcIso(monthKey: string): string {
 
 /**
  * Which alert (if any) to send now. Returns the HIGHEST crossed,
- * not-yet-sent threshold plus any lower crossed thresholds to claim
- * silently (see the header on why lower ones are never sent late).
+ * not-yet-handled threshold plus any lower crossed thresholds to claim
+ * as suppressed (see the header on why lower ones are never sent late).
  */
 export function decideUsageAlert(
   usedMinutes: number,
   capMinutes: number,
-  alreadySentThresholds: readonly number[]
+  blockedThresholds: readonly number[]
 ): { send: UsageAlertThreshold; alsoClaim: UsageAlertThreshold[] } | null {
   if (!(capMinutes > 0)) return null;
   const percent = (usedMinutes / capMinutes) * 100;
-  const crossed = USAGE_ALERT_THRESHOLDS.filter(
-    (t) => percent >= t && !alreadySentThresholds.includes(t)
-  );
+  const crossed = USAGE_ALERT_THRESHOLDS.filter((t) => percent >= t && !blockedThresholds.includes(t));
   if (crossed.length === 0) return null;
   const send = crossed[crossed.length - 1];
   return { send, alsoClaim: crossed.filter((t) => t !== send) };
@@ -171,17 +209,21 @@ export function createSupabaseUsageAlertStore(client: SupabaseClient<Database>):
       return totalSeconds / 60;
     },
 
-    async listSentThresholds(businessId, monthKey) {
+    async listThresholdStates(businessId, monthKey) {
       const { data, error } = await client
         .from("usage_alerts")
-        .select("threshold_percent")
+        .select("threshold_percent, sent_at, delivered_at")
         .eq("business_id", businessId)
         .eq("month", monthKey);
       if (error) throw new Error(`usage alerts: usage_alerts read failed: ${error.message}`);
-      return (data ?? []).map((row) => row.threshold_percent);
+      return (data ?? []).map((row) => ({
+        threshold: row.threshold_percent,
+        claimedAt: row.sent_at,
+        deliveredAt: row.delivered_at,
+      }));
     },
 
-    async claimThreshold(businessId, monthKey, threshold, minutesUsed) {
+    async claimThreshold(businessId, monthKey, threshold, minutesUsed, alreadyDelivered) {
       const { data, error } = await client
         .from("usage_alerts")
         .upsert(
@@ -190,12 +232,23 @@ export function createSupabaseUsageAlertStore(client: SupabaseClient<Database>):
             month: monthKey,
             threshold_percent: threshold,
             minutes_used: minutesUsed,
+            delivered_at: alreadyDelivered ? new Date().toISOString() : null,
           },
           { onConflict: "business_id,month,threshold_percent", ignoreDuplicates: true }
         )
         .select("usage_alert_id");
       if (error) throw new Error(`usage alerts: claim failed: ${error.message}`);
       return (data ?? []).length > 0;
+    },
+
+    async markDelivered(businessId, monthKey, threshold) {
+      const { error } = await client
+        .from("usage_alerts")
+        .update({ delivered_at: new Date().toISOString() })
+        .eq("business_id", businessId)
+        .eq("month", monthKey)
+        .eq("threshold_percent", threshold);
+      if (error) throw new Error(`usage alerts: markDelivered failed: ${error.message}`);
     },
 
     async releaseThreshold(businessId, monthKey, threshold) {
@@ -207,6 +260,24 @@ export function createSupabaseUsageAlertStore(client: SupabaseClient<Database>):
         .eq("threshold_percent", threshold);
       if (error) throw new Error(`usage alerts: release failed: ${error.message}`);
     },
+
+    // Atomicity note: a plain UPDATE with these WHERE conditions is the
+    // whole locking story — Postgres re-evaluates the condition under
+    // the row lock, so of two racing passes the second sees the first's
+    // refreshed sent_at and matches zero rows.
+    async takeOverStaleClaim(businessId, monthKey, threshold, staleBeforeIso) {
+      const { data, error } = await client
+        .from("usage_alerts")
+        .update({ sent_at: new Date().toISOString() })
+        .eq("business_id", businessId)
+        .eq("month", monthKey)
+        .eq("threshold_percent", threshold)
+        .is("delivered_at", null)
+        .lt("sent_at", staleBeforeIso)
+        .select("usage_alert_id");
+      if (error) throw new Error(`usage alerts: stale-claim takeover failed: ${error.message}`);
+      return (data ?? []).length > 0;
+    },
   };
 }
 
@@ -217,10 +288,14 @@ export async function runUsageAlertPass(args: {
   log: Logger;
   now?: Date;
   sendTimeoutMs?: number;
+  staleClaimMs?: number;
 }): Promise<{ businessesChecked: number; alertsSent: number; failures: number }> {
   const now = args.now ?? new Date();
   const monthKey = monthKeyUtc(now);
   const monthStartIso = monthStartUtcIso(monthKey);
+  const staleClaimMs = args.staleClaimMs ?? STALE_CLAIM_MS_DEFAULT;
+  const staleCutoffMs = now.getTime() - staleClaimMs;
+  const staleBeforeIso = new Date(staleCutoffMs).toISOString();
   const summary = { businessesChecked: 0, alertsSent: 0, failures: 0 };
 
   let businesses: CappedBusiness[];
@@ -241,54 +316,109 @@ export async function runUsageAlertPass(args: {
     // alerts of the others, so everything inside is caught per business.
     try {
       const usedMinutes = await args.store.sumMonthMinutes(business.business_id, monthStartIso);
-      const alreadySent = await args.store.listSentThresholds(business.business_id, monthKey);
-      const decision = decideUsageAlert(usedMinutes, business.monthly_minute_cap, alreadySent);
-      if (decision === null) continue;
+      const states = await args.store.listThresholdStates(business.business_id, monthKey);
+      const delivered = states.filter((s) => s.deliveredAt !== null).map((s) => s.threshold);
+      // An unparseable claimedAt counts as stale on purpose: "fresh
+      // forever" would wedge that threshold; "stale" merely risks one
+      // duplicate text.
+      const isStale = (s: ThresholdState) => !(Date.parse(s.claimedAt) >= staleCutoffMs);
+      const freshClaims = states.filter((s) => s.deliveredAt === null && !isStale(s));
+      const staleClaims = states.filter((s) => s.deliveredAt === null && isStale(s));
 
-      for (const lower of decision.alsoClaim) {
-        await args.store.claimThreshold(business.business_id, monthKey, lower, usedMinutes);
+      // Delivered rows are done; a fresh undelivered claim belongs to a
+      // pass that may be sending RIGHT NOW — both block a new send.
+      const blocked = [...delivered, ...freshClaims.map((s) => s.threshold)];
+      const decision = decideUsageAlert(usedMinutes, business.monthly_minute_cap, blocked);
+
+      const sends: { threshold: UsageAlertThreshold; kind: "new" | "retry" }[] = [];
+      if (decision !== null) {
+        for (const lower of decision.alsoClaim) {
+          // Suppressed, born delivered: never sent, never retried.
+          await args.store.claimThreshold(business.business_id, monthKey, lower, usedMinutes, true);
+        }
+        const claimed = await args.store.claimThreshold(
+          business.business_id,
+          monthKey,
+          decision.send,
+          usedMinutes,
+          false
+        );
+        // Not claimed = the row already exists — either a concurrent
+        // pass just took it (their send, not ours) or it's one of the
+        // stale claims handled below via takeover.
+        if (claimed) sends.push({ threshold: decision.send, kind: "new" });
       }
-      const claimed = await args.store.claimThreshold(
-        business.business_id,
-        monthKey,
-        decision.send,
-        usedMinutes
-      );
-      if (!claimed) continue; // a concurrent pass got there first
 
-      const body = composeUsageAlertSms({
-        businessName: business.name,
-        usedMinutes,
-        capMinutes: business.monthly_minute_cap,
-        threshold: decision.send,
-        monthKey,
-      });
-      const result = await args.sms.send({
-        to: args.operatorPhone,
-        body,
-        idempotencyKey: `usage-alert:${business.business_id}:${monthKey}:${decision.send}`,
-        signal: AbortSignal.timeout(args.sendTimeoutMs ?? 15_000),
-      });
-      if (result.ok) {
-        summary.alertsSent += 1;
-        args.log.info(
-          {
-            businessId: business.business_id,
-            threshold: decision.send,
-            usedMinutes: Math.round(usedMinutes),
-            capMinutes: business.monthly_minute_cap,
-          },
-          "usage alert sent to operator"
+      // Crashed-predecessor recovery: undelivered claims past the
+      // staleness window.
+      const percentNow = (usedMinutes / business.monthly_minute_cap) * 100;
+      for (const stale of staleClaims) {
+        const threshold = stale.threshold as UsageAlertThreshold;
+        if (percentNow < stale.threshold) {
+          // The claim no longer reflects reality (cap raised, or the
+          // month rolled data another way) — an alert now would be
+          // wrong. Release so it can re-fire honestly if re-crossed.
+          await args.store.releaseThreshold(business.business_id, monthKey, threshold);
+          args.log.warn(
+            { businessId: business.business_id, threshold: stale.threshold },
+            "stale usage-alert claim released without sending — threshold no longer crossed"
+          );
+          continue;
+        }
+        const higherHandled =
+          delivered.some((t) => t > stale.threshold) || sends.some((s) => s.threshold > stale.threshold);
+        if (higherHandled) {
+          // Same rule as alsoClaim: never send a lower alert after (or
+          // alongside) a higher one — mark it suppressed instead.
+          await args.store.markDelivered(business.business_id, monthKey, threshold);
+          continue;
+        }
+        const won = await args.store.takeOverStaleClaim(
+          business.business_id,
+          monthKey,
+          threshold,
+          staleBeforeIso
         );
-      } else {
-        // Release so the next pass retries the send; the claim existed
-        // only to stop DUPLICATE texts, never to swallow a failed one.
-        await args.store.releaseThreshold(business.business_id, monthKey, decision.send);
-        summary.failures += 1;
-        args.log.error(
-          { businessId: business.business_id, threshold: decision.send, err: result.error },
-          "usage alert SMS send failed — claim released for retry next pass"
-        );
+        if (won) sends.push({ threshold, kind: "retry" });
+      }
+
+      for (const send of sends) {
+        const body = composeUsageAlertSms({
+          businessName: business.name,
+          usedMinutes,
+          capMinutes: business.monthly_minute_cap,
+          threshold: send.threshold,
+          monthKey,
+        });
+        const result = await args.sms.send({
+          to: args.operatorPhone,
+          body,
+          idempotencyKey: `usage-alert:${business.business_id}:${monthKey}:${send.threshold}`,
+          signal: AbortSignal.timeout(args.sendTimeoutMs ?? 15_000),
+        });
+        if (result.ok) {
+          await args.store.markDelivered(business.business_id, monthKey, send.threshold);
+          summary.alertsSent += 1;
+          args.log.info(
+            {
+              businessId: business.business_id,
+              threshold: send.threshold,
+              kind: send.kind,
+              usedMinutes: Math.round(usedMinutes),
+              capMinutes: business.monthly_minute_cap,
+            },
+            "usage alert sent to operator"
+          );
+        } else {
+          // Known failure: release for a 2-minute retry (the staleness
+          // window is only for UNKNOWN outcomes — crashes).
+          await args.store.releaseThreshold(business.business_id, monthKey, send.threshold);
+          summary.failures += 1;
+          args.log.error(
+            { businessId: business.business_id, threshold: send.threshold, err: result.error },
+            "usage alert SMS send failed — claim released for retry next pass"
+          );
+        }
       }
     } catch (err) {
       summary.failures += 1;

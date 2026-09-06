@@ -392,7 +392,11 @@ export type UsageAlertsRow = {
   month: string;
   threshold_percent: number;
   minutes_used: number;
+  // sent_at is the CLAIM time; delivered_at (20260906100000) is the
+  // proof the provider accepted the send. NULL delivered_at past the
+  // staleness window = a crashed pass's claim, retried by takeover.
   sent_at: string;
+  delivered_at: string | null;
 };
 export type UsageAlertsInsert = Omit<UsageAlertsRow, "usage_alert_id" | "sent_at"> &
   Partial<Pick<UsageAlertsRow, "usage_alert_id" | "sent_at">>;
