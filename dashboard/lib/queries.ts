@@ -41,6 +41,10 @@ export type BusinessSummary = {
   // IANA timezone the business operates in — the dashboard renders all
   // call times in this zone, never raw UTC.
   time_zone: string | null;
+  // leads columns the call-detail page hides for THIS business when the
+  // value is NULL — question paths that deliberately never ask them
+  // (20260907100000). A field with a value always shows.
+  dashboard_hidden_lead_fields: string[] | null;
 };
 
 export type CallListItem = {
@@ -126,7 +130,7 @@ function wrap<T>(data: T | null, error: { message: string } | null): QueryResult
 export async function getMyBusiness(client: DashboardClient): Promise<QueryResult<BusinessSummary[]>> {
   const { data, error } = await client
     .from("businesses")
-    .select("business_id, name, phone_number, time_zone")
+    .select("business_id, name, phone_number, time_zone, dashboard_hidden_lead_fields")
     .order("name");
   return wrap(data as BusinessSummary[] | null, error);
 }

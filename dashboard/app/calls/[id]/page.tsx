@@ -74,7 +74,20 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
     getMyBusiness(supabase),
     markCallSeen(supabase, call.call_id, call.business_id),
   ]);
-  const timeZone = business.error === null ? (business.data[0]?.time_zone ?? "America/New_York") : "America/New_York";
+  // A user can belong to several businesses — resolve THIS call's
+  // business for timezone and display config, not just the first row.
+  const callBusiness =
+    business.error === null
+      ? (business.data.find((b) => b.business_id === call.business_id) ?? business.data[0] ?? null)
+      : null;
+  const timeZone = callBusiness?.time_zone ?? "America/New_York";
+  // Fields this business's question paths deliberately never ask
+  // (20260907100000): hide the row when the value is NULL so "not asked
+  // on this call" doesn't read as breakage on every single lead. A
+  // field WITH a value (e.g. a volunteered budget) always shows.
+  const hiddenLeadFields = new Set(callBusiness?.dashboard_hidden_lead_fields ?? []);
+  const hideLeadRow = (column: string, value: string | null): boolean =>
+    value === null && hiddenLeadFields.has(column);
 
   const transcript = transcriptText(call.transcript);
 
@@ -143,20 +156,48 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
               ? `${formatWhen(lead.data[0].booked_consultation_at, timeZone)} — booked by the AI during the call`
               : "—"}
           </dd>
-          <dt>Looking for</dt>
-          <dd>{leadField(lead.data[0].property_requirements, lead.data[0].field_provenance, "property_requirements")}</dd>
-          <dt>Areas of interest</dt>
-          <dd>{leadField(lead.data[0].areas_of_interest, lead.data[0].field_provenance, "areas_of_interest")}</dd>
-          <dt>Budget</dt>
-          <dd>{leadField(lead.data[0].budget, lead.data[0].field_provenance, "budget")}</dd>
-          <dt>Timeline</dt>
-          <dd>{leadField(lead.data[0].timeline, lead.data[0].field_provenance, "timeline")}</dd>
-          <dt>Preapproval</dt>
-          <dd>{leadField(lead.data[0].preapproval_status, lead.data[0].field_provenance, "preapproval_status")}</dd>
-          <dt>Property</dt>
-          <dd>{leadField(lead.data[0].property_address, lead.data[0].field_provenance, "property_address")}</dd>
-          <dt>Listing status</dt>
-          <dd>{lead.data[0].listing_status ?? "—"}</dd>
+          {!hideLeadRow("property_requirements", lead.data[0].property_requirements) && (
+            <>
+              <dt>Looking for</dt>
+              <dd>{leadField(lead.data[0].property_requirements, lead.data[0].field_provenance, "property_requirements")}</dd>
+            </>
+          )}
+          {!hideLeadRow("areas_of_interest", lead.data[0].areas_of_interest) && (
+            <>
+              <dt>Areas of interest</dt>
+              <dd>{leadField(lead.data[0].areas_of_interest, lead.data[0].field_provenance, "areas_of_interest")}</dd>
+            </>
+          )}
+          {!hideLeadRow("budget", lead.data[0].budget) && (
+            <>
+              <dt>Budget</dt>
+              <dd>{leadField(lead.data[0].budget, lead.data[0].field_provenance, "budget")}</dd>
+            </>
+          )}
+          {!hideLeadRow("timeline", lead.data[0].timeline) && (
+            <>
+              <dt>Timeline</dt>
+              <dd>{leadField(lead.data[0].timeline, lead.data[0].field_provenance, "timeline")}</dd>
+            </>
+          )}
+          {!hideLeadRow("preapproval_status", lead.data[0].preapproval_status) && (
+            <>
+              <dt>Preapproval</dt>
+              <dd>{leadField(lead.data[0].preapproval_status, lead.data[0].field_provenance, "preapproval_status")}</dd>
+            </>
+          )}
+          {!hideLeadRow("property_address", lead.data[0].property_address) && (
+            <>
+              <dt>Property</dt>
+              <dd>{leadField(lead.data[0].property_address, lead.data[0].field_provenance, "property_address")}</dd>
+            </>
+          )}
+          {!hideLeadRow("listing_status", lead.data[0].listing_status) && (
+            <>
+              <dt>Listing status</dt>
+              <dd>{lead.data[0].listing_status ?? "—"}</dd>
+            </>
+          )}
           <dt>Callback reason</dt>
           <dd>{lead.data[0].callback_reason ?? "—"}</dd>
           <dt>Follow-up</dt>
