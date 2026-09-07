@@ -293,6 +293,17 @@ async function main(): Promise<void> {
   // else in the codebase keys off request.ip).
   const server = Fastify({ logger: true, trustProxy: true });
 
+  // HSTS (2026-08-27 security-review item, shipped with the production
+  // flip): both Vercel properties already send this automatically; the
+  // Render backend sent none. Render terminates TLS in front of the
+  // service, so every browser-reachable response gets the header (it is
+  // meaningless over plain HTTP, and Render serves none). max-age one
+  // year; no includeSubDomains — the backend's onrender.com host owns
+  // no subdomains, and the custom-domain properties set their own.
+  server.addHook("onSend", async (_request, reply) => {
+    reply.header("strict-transport-security", "max-age=31536000");
+  });
+
   // Enforced guard, not a comment: while configuration is invalid OR
   // Supabase is unreachable, no route other than /health may run — this
   // hook runs before any route handler, on every request, regardless of
