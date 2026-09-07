@@ -45,6 +45,12 @@ export type BusinessSummary = {
   // value is NULL — question paths that deliberately never ask them
   // (20260907100000). A field with a value always shows.
   dashboard_hidden_lead_fields: string[] | null;
+  // Storage preferences (2026-09-08): when false, the call-detail page
+  // hides the Transcript/Summary sections entirely for empty calls —
+  // a permanently "not stored" row reads as breakage. A call that HAS
+  // a stored value (recorded before a setting changed) still shows it.
+  store_transcripts: boolean | null;
+  store_summaries: boolean | null;
 };
 
 export type CallListItem = {
@@ -130,7 +136,7 @@ function wrap<T>(data: T | null, error: { message: string } | null): QueryResult
 export async function getMyBusiness(client: DashboardClient): Promise<QueryResult<BusinessSummary[]>> {
   const { data, error } = await client
     .from("businesses")
-    .select("business_id, name, phone_number, time_zone, dashboard_hidden_lead_fields")
+    .select("business_id, name, phone_number, time_zone, dashboard_hidden_lead_fields, store_transcripts, store_summaries")
     .order("name");
   return wrap(data as BusinessSummary[] | null, error);
 }

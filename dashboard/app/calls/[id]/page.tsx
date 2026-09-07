@@ -236,20 +236,32 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
         <p className="muted">No notifications for this call.</p>
       )}
 
-      <h2>Summary</h2>
-      {call.summary !== null ? (
-        <p>{call.summary}</p>
-      ) : (
-        <p className="muted">Not stored — summary storage is disabled for your business.</p>
+      {/* Storage-off businesses (2026-09-08): a permanently empty
+          "not stored" section reads as breakage, so it hides entirely —
+          same rule as hidden lead fields: disabled AND empty hides; an
+          actual stored value (from before a setting changed) shows. */}
+      {(call.summary !== null || callBusiness?.store_summaries !== false) && (
+        <>
+          <h2>Summary</h2>
+          {call.summary !== null ? (
+            <p>{call.summary}</p>
+          ) : (
+            <p className="muted">Not stored — summary storage is disabled for your business.</p>
+          )}
+        </>
       )}
 
-      <h2>Transcript</h2>
-      {transcript !== null ? (
-        <pre style={{ whiteSpace: "pre-wrap", background: "#f3ecdc", padding: "1rem", borderRadius: 4 }}>
-          {transcript}
-        </pre>
-      ) : (
-        <p className="muted">Not stored — transcript storage is disabled for your business.</p>
+      {(transcript !== null || callBusiness?.store_transcripts !== false) && (
+        <>
+          <h2>Transcript</h2>
+          {transcript !== null ? (
+            <pre style={{ whiteSpace: "pre-wrap", background: "#f3ecdc", padding: "1rem", borderRadius: 4 }}>
+              {transcript}
+            </pre>
+          ) : (
+            <p className="muted">Not stored — transcript storage is disabled for your business.</p>
+          )}
+        </>
       )}
     </main>
   );
