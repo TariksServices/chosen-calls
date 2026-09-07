@@ -60,6 +60,34 @@ $699/mo · 1,100 min · 3 recipients; Brokerage $1,299/mo · 3,500 min ·
   automatic cutoff (cron zeroes the agent's daily_limit itself instead
   of texting the operator to do it) is the queued next step at client
   #2 — same code path as the shipped alert.
+- Graceful out-of-minutes degradation (2026-09-08, from the live quota
+  exhaustion during the model bake-off: ElevenLabs killed a call
+  MID-SENTENCE — "This request exceeds your quota limit" — which is
+  worse for the caller than no AI at all). Requirement: when a business
+  hits its cap (or the workspace runs dry), calls must fall through to
+  the client answering their own phone, and routing resumes on
+  reset/resubscribe. Two-tier design:
+  1. CHEAP TIER (mostly exists): the automatic cutoff sets the agent's
+     daily_limit to 0, so ElevenLabs stops ACCEPTING calls (fast leg
+     failure, never a mid-call kill) — and the client's forwarding is
+     set up as Google Voice SIMULTANEOUS RING (linked number) rather
+     than a hard forward, so when the AI leg stops answering, the
+     client's own phone is already ringing and simply wins. Zero new
+     routing code; requires the go-live instruction to prefer
+     linked-number/simultaneous-ring over forward-all where the
+     client's phone system supports it. Restore = daily_limit back +
+     gate re-arm (the shipped kill-switch flow, automated).
+  2. ROBUST TIER (for hard-forward clients / full control): backend
+     swaps the Twilio number's voice webhook away from ElevenLabs to a
+     TwiML that <Dial>s the client's real phone (or plays a brief
+     message), and swaps it back on reset — works regardless of the
+     client's carrier features. Needs Twilio API write access from the
+     cron and a stored per-business fallback number.
+  Note the workspace-level case is distinct from per-business caps:
+  plan-credit exhaustion kills ALL tenants at once (exactly what
+  happened 2026-09-08) — headroom + the shipped usage alerts are the
+  primary defense; the same suspend mechanism should be triggerable
+  workspace-wide as the last resort.
 
 ## Usage page in the dashboard
 
