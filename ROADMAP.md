@@ -194,9 +194,33 @@ repeat).
 
 ## Also parked (pre-existing, kept here so one list rules them all)
 
-- Phase 2 of the multi-tenant gate: per-business live-agent checks
-  (per-tenant agent/prompt registry; today's live-agent gate covers only
-  the single demo agent)
+- **Per-business decision rules (parked 2026-09-08 triage, review pass
+  13 finding 2):** notification categories, urgent categories, and
+  buyer/seller qualification rules are process-global env config — a
+  change for one tenant silently changes every tenant. Both tenants
+  deliberately share defaults today. Timing rule agreed with Tarik: do
+  this BEFORE the first tenant-specific notification/qualification
+  change request or client #2's onboarding, whichever comes first — a
+  quiet-week job (migration + config plumbing + notification-decision
+  tests), never a rushed one.
+- **Twilio-fronted call control (parked 2026-09-08 triage — one future
+  project, two features):** (a) automatic minute-cap cutoff (the robust
+  tier of the graceful out-of-minutes design above; the 80%/100%
+  operator texts + `npm run agent:daily-limit -- 0` kill switch are the
+  adequate current tier at one-client volume) and (b) known-caller
+  bypass (ring through to the owner for recognized numbers). Both need
+  the same plumbing — our own Twilio voice webhook in front of
+  ElevenLabs deciding per-call, bridged via SIP — which adds a
+  component, answer latency, and failure modes. Build the plumbing
+  ONCE when either feature earns it (a client near their cap, or a
+  client asking for bypass); never two half-versions.
+- Phase 2 of the multi-tenant gate: per-business live-agent checks —
+  **runtime check DONE 2026-09-08** (review pass 13:
+  AGENT_PROMPT_FILES registry in src/lib/liveAgentConsistency.ts,
+  every business verified against its own agent; was the go-live
+  blocker). Remaining Phase-2 items: per-business decision rules
+  (above) and per-business prompt-content columns if registry files
+  ever stop being enough.
 - Custom SMTP is done; self-serve password reset works — but the
   /signup consent form should become part of the real onboarding wizard
   so the carrier-declared opt-in path and the actual client flow stay

@@ -55,6 +55,11 @@ export type BusinessSummary = {
 
 export type CallListItem = {
   call_id: string;
+  // Included so a user who belongs to SEVERAL businesses (the operator
+  // account) gets each call rendered under its own business's name and
+  // timezone (2026-09-08) — RLS returns every membership's calls in one
+  // list, and without this column the page can only guess.
+  business_id: string;
   start_time: string;
   caller_phone: string | null;
   caller_category: string;
@@ -150,7 +155,7 @@ export async function listCalls(
   const offset = Math.max(opts.offset ?? 0, 0);
   const { data, error } = await client
     .from("calls")
-    .select("call_id, start_time, caller_phone, caller_category, call_outcome, duration_seconds, leads(urgency)")
+    .select("call_id, business_id, start_time, caller_phone, caller_category, call_outcome, duration_seconds, leads(urgency)")
     .order("start_time", { ascending: false })
     .range(offset, offset + limit - 1);
   return wrap(data as CallListItem[] | null, error);

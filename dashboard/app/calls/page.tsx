@@ -75,18 +75,31 @@ export default async function CallsPage({
     );
   }
 
-  const biz = business.data[0];
-  const timeZone = biz.time_zone ?? "America/New_York";
+  // A user can belong to SEVERAL businesses (the operator account does)
+  // and listCalls returns every membership's calls in one RLS-scoped
+  // list — so name/timezone are resolved PER CALL via its business_id,
+  // never from business.data[0] (2026-09-08: the first business's
+  // header and timezone were previously applied to every row, putting
+  // evening calls under the wrong calendar day for other businesses).
+  const businesses = business.data;
+  const bizById = new Map(businesses.map((b) => [b.business_id, b]));
+  const multiBusiness = businesses.length > 1;
+  const tzFor = (businessId: string): string => bizById.get(businessId)?.time_zone ?? "America/New_York";
+  const timeZone = businesses[0].time_zone ?? "America/New_York";
 
   // Seen state for exactly the rows on this page. A failed read degrades
   // to "everything seen" (no false NEW badges) rather than an error page.
   const seen = await listSeenCallIds(supabase, calls.data.map((c) => c.call_id));
   const seenIds = new Set(seen.error === null ? seen.data : calls.data.map((c) => c.call_id));
 
-  // Group into day buckets, newest day first (list is already newest-first).
+  // Group into day buckets, newest day first (list is already
+  // newest-first). Each call's day is computed in ITS OWN business's
+  // timezone — with multiple businesses, adjacent calls from different
+  // zones may produce separate groups with the same label; that's
+  // honest (they genuinely belong to different local days).
   const groups: { label: string; calls: CallListItem[] }[] = [];
   for (const call of calls.data) {
-    const label = dayLabel(call.start_time, timeZone);
+    const label = dayLabel(call.start_time, tzFor(call.business_id));
     const last = groups[groups.length - 1];
     if (last !== undefined && last.label === label) last.calls.push(call);
     else groups.push({ label, calls: [call] });
@@ -96,9 +109,11 @@ export default async function CallsPage({
     <main>
       <header className="site">
         <div>
-          <h1>{biz.name}</h1>
+          <h1>{multiBusiness ? "All businesses" : businesses[0].name}</h1>
           <p className="muted">
-            Line: {biz.phone_number ?? "—"} · Calls, newest first · times in {timeZone.replace("_", " ")}
+            {multiBusiness
+              ? `Operator view: ${businesses.length} businesses · calls, newest first · each shown in its business's own timezone`
+              : `Line: ${businesses[0].phone_number ?? "—"} · Calls, newest first · times in ${timeZone.replace("_", " ")}`}
           </p>
         </div>
         <form className="logout-form" action="/logout" method="post">
@@ -116,16 +131,19 @@ export default async function CallsPage({
             <tr>
               <th aria-label="new-call indicator"></th>
               <th>Time</th>
+              {multiBusiness && <th>Business</th>}
               <th>Caller</th>
               <th>Category</th>
             </tr>
           </thead>
           <tbody>
-            {groups.map((group) => {
+            {groups.map((group, groupIndex) => {
               const newCount = group.calls.filter((c) => !seenIds.has(c.call_id)).length;
+              // Key carries the index: with per-business timezones, two
+              // NON-adjacent groups can legitimately share a day label.
               return [
-                <tr key={`sep-${group.label}`} className="day-separator">
-                  <td colSpan={4}>
+                <tr key={`sep-${groupIndex}-${group.label}`} className="day-separator">
+                  <td colSpan={multiBusiness ? 5 : 4}>
                     {group.label}
                     <span className="day-count">
                       {group.calls.length} {group.calls.length === 1 ? "call" : "calls"}
@@ -140,9 +158,10 @@ export default async function CallsPage({
                     <tr key={call.call_id} className={unseen ? "unseen" : "seen"}>
                       <td className="dot-cell">{unseen ? <span className="new-dot" title="Not viewed yet" /> : null}</td>
                       <td>
-                        <Link href={`/calls/${call.call_id}`}>{formatTime(call.start_time, timeZone)}</Link>
+                        <Link href={`/calls/${call.call_id}`}>{formatTime(call.start_time, tzFor(call.business_id))}</Link>
                         {high ? <span className="badge-high">HIGH</span> : null}
                       </td>
+                      {multiBusiness && <td>{bizById.get(call.business_id)?.name ?? "—"}</td>}
                       <td>
                         {call.caller_phone ?? "not captured"}
                         {call.duration_seconds !== null ? (
