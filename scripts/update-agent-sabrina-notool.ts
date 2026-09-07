@@ -55,10 +55,31 @@ async function main(): Promise<void> {
   });
   if (!get.ok) throw new Error(`agent read failed: HTTP ${get.status}`);
   const agent = (await get.json()) as {
-    conversation_config?: { agent?: { prompt?: Record<string, unknown> } };
+    conversation_config?: {
+      agent?: Record<string, unknown> & { prompt?: Record<string, unknown> };
+      conversation?: Record<string, unknown>;
+    };
   };
   const prompt = agent.conversation_config?.agent?.prompt;
   if (!prompt) throw new Error("conversation_config.agent.prompt missing");
+
+  // Abandoned-call bound (2026-09-07): the muted-phone test proved the
+  // 15s silence backstop does not fire on every abandoned call (it
+  // fired on 3 of 4; a muted line ran to the cap). max_duration is the
+  // only reliable bound, so it drops 300 -> 240: real completed flows
+  // have run up to ~182s, so 240 keeps ~1min headroom for a hesitant
+  // caller with detours while cutting the worst abandoned call by a
+  // minute. The cutoff also gets a graceful spoken line instead of a
+  // dead click — worded with NO callback promise (the cap can hit
+  // callers whose number was never confirmed; a promise here could be
+  // false).
+  const conversation = agent.conversation_config?.conversation;
+  if (!conversation) throw new Error("conversation_config.conversation missing");
+  const durationBefore = conversation.max_duration_seconds;
+  conversation.max_duration_seconds = 240;
+  const agentSection = agent.conversation_config?.agent as Record<string, unknown>;
+  agentSection.max_conversation_duration_message =
+    "I'm sorry — we've reached the time limit for this call. Please feel free to call back any time. Goodbye!";
   const toolsBefore = ((prompt.tools as { name?: unknown }[] | undefined) ?? []).map((t) => t.name);
   prompt.prompt = spokenPrompt;
   prompt.tools = [];
@@ -70,12 +91,17 @@ async function main(): Promise<void> {
   const patch = await fetch(`https://api.elevenlabs.io/v1/convai/agents/${AGENT_ID}`, {
     method: "PATCH",
     headers: { "xi-api-key": adminKey, "Content-Type": "application/json" },
-    body: JSON.stringify({ conversation_config: { agent: { prompt } } }),
+    body: JSON.stringify({
+      conversation_config: {
+        agent: { prompt, max_conversation_duration_message: agentSection.max_conversation_duration_message },
+        conversation,
+      },
+    }),
   });
   const result = (await patch.json()) as { version_id?: string; detail?: unknown };
   if (!patch.ok) throw new Error(`PATCH failed: ${JSON.stringify(result.detail ?? result).slice(0, 300)}`);
   const versionId = String(result.version_id ?? "");
-  console.log(`PATCH OK — tools ${JSON.stringify(toolsBefore)} -> [] | new version: ${versionId}`);
+  console.log(`PATCH OK — tools ${JSON.stringify(toolsBefore)} -> [] | max_duration ${String(durationBefore)} -> 240 | new version: ${versionId}`);
 
   // Read back: zero tools, prompt byte-identical.
   const check = await fetch(`https://api.elevenlabs.io/v1/convai/agents/${AGENT_ID}`, {
