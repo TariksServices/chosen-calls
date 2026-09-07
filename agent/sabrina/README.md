@@ -34,9 +34,10 @@ agent, exactly as `agent/checkmate-group/` is for the demo agent.
 2. ~~Timeline question~~ YES 2026-09-07 — inserted with her phrasing
    ("how soon would you be looking"). Qualified-buyer labeling now
    works via name + phone + timeline.
-3. **Service-areas FAQ** — still pending wording from her (fallback
-   line until then). THE one remaining content item; not a launch
-   blocker.
+3. ~~Service-areas FAQ~~ ANSWERED 2026-09-07: "All of Maryland" —
+   approved wording in Section 6: "Sabrina McKinney with Keller
+   Williams serves all of Maryland." NO content items remain open;
+   the prompt is push-ready.
 
 ## Phase 2 setup notes (agent creation — not yet done)
 

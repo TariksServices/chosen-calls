@@ -28,7 +28,8 @@ the demo are ONLY:
 3. Section 4.9 (calendar booking) removed entirely — no booking for
    Sabrina's launch; no calendar tools on her agent.
 4. Section 6 FAQs: business hours 9 am–6 pm, reachable by text at this
-   number. Service areas and everything else pending.
+   number, service areas "all of Maryland" (approved 2026-09-07).
+   Everything else pending.
 
 See [README.md](README.md) for the swap points and the Phase 2 setup
 notes (extraction fields, tools, verification).
@@ -829,9 +830,9 @@ You can also reach Sabrina by text at this same number.
 
 <!-- faq-topic: service_areas -->
 **Topic: Service areas**
-Status: ⏳ PENDING — not yet provided by Sabrina.
+Status: ✅ APPROVED — per Sabrina's answer (2026-09-07: "All of Maryland").
 Approved wording to speak verbatim:
-*(none yet — use the fallback line)*
+Sabrina McKinney with Keller Williams serves all of Maryland.
 <!-- /faq-topic -->
 
 <!-- faq-topic: business_hours -->
