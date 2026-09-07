@@ -97,6 +97,11 @@ export type ResolvedBusinessForPostCall = {
   notification_channels: NotificationType[];
   notification_recipient_phone: string;
   notification_recipient_email: string;
+  // businesses.team_lead_name (20260908100000) — the per-tenant name the
+  // callback_from_bo/bo_requested_transfer evidence check matches in
+  // call summaries. null = urgent owner-callback claims cannot verify
+  // for this tenant (fail-safe downgrade to unclear).
+  team_lead_name: string | null;
 };
 
 type MinimalLogger = {
@@ -215,6 +220,7 @@ export async function processPostCallTranscription(
       transcriptSummary,
       sharedSummary: shared.summary,
       expressedUrgency: existingClient.expressedUrgency,
+      teamLeadName: business.team_lead_name,
     }
   );
   if (!callbackReasonWasValid) {

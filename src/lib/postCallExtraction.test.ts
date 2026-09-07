@@ -250,6 +250,9 @@ describe("resolveCallbackReason — fail safe to unclear", () => {
     transcriptSummary: null,
     sharedSummary: null,
     expressedUrgency: null,
+    // The per-tenant name (20260908100000) the callback_from_bo evidence
+    // check matches — "Bo" here keeps the historical fixtures meaningful.
+    teamLeadName: "Bo",
   };
   const boEvidenceInTranscript = { ...noEvidence, transcriptSummary: "Caller says they're returning Bo's call." };
   const boEvidenceInSharedSummary = { ...noEvidence, sharedSummary: "returning a call from Bo" };
@@ -401,6 +404,63 @@ describe("resolveCallbackReason — fail safe to unclear", () => {
           resolveCallbackReason(results, "vendor", { ...noEvidence, transcriptSummary: summary }).wasValidExtraction
         ).toBe(true);
       }
+    });
+
+    // Review pass 13 (2026-09-08): the name was previously the hardcoded
+    // literal "bo" — dead for every tenant after the identity change.
+    // The check now matches whatever businesses.team_lead_name holds.
+    it("matches the TENANT'S configured team-lead name, not a hardcoded one", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "callback_from_bo" }));
+      expect(
+        resolveCallbackReason(results, "buyer", {
+          ...noEvidence,
+          teamLeadName: "Sabrina",
+          transcriptSummary: "Caller says Sabrina asked them to call her back today.",
+        }).wasValidExtraction
+      ).toBe(true);
+      // The same summary against a DIFFERENT tenant's name is not evidence.
+      expect(
+        resolveCallbackReason(results, "buyer", {
+          ...noEvidence,
+          teamLeadName: "Alex",
+          transcriptSummary: "Caller says Sabrina asked them to call her back today.",
+        }).wasValidExtraction
+      ).toBe(false);
+    });
+
+    it("fails safe when the tenant has NO configured team-lead name — the claim can never verify", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "callback_from_bo" }));
+      for (const teamLeadName of [null, "", "   "]) {
+        expect(
+          resolveCallbackReason(results, "buyer", {
+            ...noEvidence,
+            teamLeadName,
+            transcriptSummary: "Caller says Bo asked them to call back today.",
+          }).wasValidExtraction
+        ).toBe(false);
+      }
+    });
+
+    it("regex metacharacters in a configured name are escaped — never a thrown regex or a widened match", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "callback_from_bo" }));
+      // "J(ay" is an implausible name chosen because an unescaped "(" is
+      // a SyntaxError inside new RegExp — this proves the escape runs.
+      expect(
+        resolveCallbackReason(results, "buyer", {
+          ...noEvidence,
+          teamLeadName: "J(ay",
+          transcriptSummary: "Caller says J(ay asked them to call back.",
+        }).wasValidExtraction
+      ).toBe(true);
+      // An unescaped "." in a name would match any character — "AxJ" must
+      // not satisfy a configured "A.J" name.
+      expect(
+        resolveCallbackReason(results, "buyer", {
+          ...noEvidence,
+          teamLeadName: "A.J",
+          transcriptSummary: "Caller says AxJ asked them to call back.",
+        }).wasValidExtraction
+      ).toBe(false);
     });
   });
 });

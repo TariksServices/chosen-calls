@@ -32,7 +32,7 @@
 set -euo pipefail
 
 DATABASE_URL="${DATABASE_URL:?Set DATABASE_URL to a real Postgres/Supabase connection string to run this test}"
-BUSINESS_ID="00000000-0000-0000-0000-000000003a1"
+BUSINESS_ID="00000000-0000-0000-0000-0000000003a1"
 HOLD_SECONDS=3
 # How long B's UPDATE must take to count as "was genuinely blocked," not
 # "happened to be a little slow." Comfortably below HOLD_SECONDS so a
@@ -68,7 +68,7 @@ PID_B=$!
 cat >&3 <<SQL
 begin;
 insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_category)
-values ('00000000-0000-0000-0000-000000003c1', '$BUSINESS_ID', 'test-race-call', now(), '+15555550100', 'buyer');
+values ('00000000-0000-0000-0000-0000000003c1', '$BUSINESS_ID', 'test-race-call', now(), '+15555550100', 'buyer');
 select pg_sleep($HOLD_SECONDS);
 commit;
 \q

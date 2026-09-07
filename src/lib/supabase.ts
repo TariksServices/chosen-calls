@@ -314,6 +314,13 @@ export type BusinessesRow = {
   // nothing stops calls at the cap (see src/lib/usageAlerts.ts).
   // Deliberately excluded from APPROVED_CONFIG_SIGNED_FIELDS.
   monthly_minute_cap: number | null;
+  // The team lead's spoken name (20260908100000) — what the
+  // callback_from_bo/bo_requested_transfer evidence check matches in
+  // call summaries (postCallExtraction.buildTeamLeadEvidenceRegex).
+  // NULL = urgent owner-callback claims can never verify for this
+  // tenant (fail-safe). Urgency-labeling only, so deliberately
+  // excluded from APPROVED_CONFIG_SIGNED_FIELDS.
+  team_lead_name: string | null;
   // Multi-tenant approved-config signature (20260825100000): HMAC over
   // the security-critical fields, env-keyed. NULL = business not
   // approved; every use site fail-closes for it alone.
@@ -347,6 +354,7 @@ export type BusinessesInsert = Omit<
   | "recording_legal_review_confirmed"
   | "recording_legal_review_approved_fingerprint"
   | "monthly_minute_cap"
+  | "team_lead_name"
   | "approved_config_signature"
   | "approved_config_signed_at"
   | "data_retention_days"
@@ -376,6 +384,7 @@ export type BusinessesInsert = Omit<
       | "recording_legal_review_confirmed"
       | "recording_legal_review_approved_fingerprint"
       | "monthly_minute_cap"
+  | "team_lead_name"
       | "approved_config_signature"
       | "approved_config_signed_at"
       | "data_retention_days"

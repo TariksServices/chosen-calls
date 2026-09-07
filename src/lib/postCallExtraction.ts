@@ -470,29 +470,59 @@ export type CallbackReasonResolution = {
 // Audit #10 (2026-08-12 second batch): the bare token `\bbo\b` accepted
 // negations and unrelated mentions ("I don't know Bo", "asked if Bo was
 // available") as evidence for the privileged high-urgency reasons. The
-// evidence must now be REQUEST-SHAPED — Bo as the actor of a request or
-// contact, a call/message FROM Bo, or the caller acting on Bo's behalf —
-// within a single sentence (the bounded [^.!?] gaps). Same keyword-
-// heuristic class as EXPLICIT_URGENCY_LANGUAGE with the same documented,
-// accepted false-positive/false-negative limits; and it remains only a
-// RESTRICTION on top of the model's own self-assigned label — matching
-// text alone never creates the classification.
-const BO_EVIDENCE_KEYWORDS = new RegExp(
-  [
-    // Bo as the actor: "Bo asked/requested/told/called/left a message..."
-    String.raw`\bbo\b[^.!?]{0,60}\b(asked|asking|requested|requesting|told|said to call|wants|wanted|left|calls?|called|calling|texted|messaged|instructed|reached out)\b`,
-    // Returning Bo's call: "returning Bo's call", "returning a call from Bo"
-    String.raw`\breturn(?:s|ed|ing)?\b[^.!?]{0,40}\bbo(?:'s)?\b`,
-    // A call/callback/message/voicemail/request FROM Bo
-    String.raw`\b(calls?|callback|call back|message|voicemail|request)\b[^.!?]{0,40}\bfrom\b[^.!?]{0,20}\bbo\b`,
-    // Bo's call/request/message/voicemail; on Bo's behalf
-    String.raw`\bbo'?s\b[^.!?]{0,20}\b(calls?|callback|request|message|voicemail|behalf|instructions?)\b`,
-    // Passive: "was asked/told/requested/instructed by Bo"
-    String.raw`\b(asked|told|requested|instructed)\b[^.!?]{0,30}\bby\b[^.!?]{0,10}\bbo\b`,
-    String.raw`\bon behalf of\b[^.!?]{0,10}\bbo\b`,
-  ].join("|"),
-  "i"
-);
+// evidence must now be REQUEST-SHAPED — the team lead as the actor of a
+// request or contact, a call/message FROM them, or the caller acting on
+// their behalf — within a single sentence (the bounded [^.!?] gaps).
+// Same keyword-heuristic class as EXPLICIT_URGENCY_LANGUAGE with the
+// same documented, accepted false-positive/false-negative limits; and it
+// remains only a RESTRICTION on top of the model's own self-assigned
+// label — matching text alone never creates the classification.
+//
+// Review pass 13 (2026-09-08): the name was previously the HARDCODED
+// literal "bo" — dead since the 2026-08-24 identity change, making a
+// verified urgent owner-callback structurally impossible for every
+// current tenant ("Sabrina asked me to call" could never match "bo").
+// The name now comes from businesses.team_lead_name (20260908100000),
+// per tenant. A business with NO configured name gets null here, and the
+// evidence check below then fails the privileged claim — the same
+// fail-safe downgrade-to-unclear as unsupported evidence, never a match
+// against a stale name.
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const teamLeadEvidenceRegexCache = new Map<string, RegExp>();
+
+export function buildTeamLeadEvidenceRegex(teamLeadName: string | null): RegExp | null {
+  const name = teamLeadName?.trim() ?? "";
+  if (name === "") {
+    return null;
+  }
+  const cacheKey = name.toLowerCase();
+  const cached = teamLeadEvidenceRegexCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const n = escapeRegExp(name);
+  const regex = new RegExp(
+    [
+      // The lead as the actor: "<name> asked/requested/told/called/left a message..."
+      String.raw`\b${n}\b[^.!?]{0,60}\b(asked|asking|requested|requesting|told|said to call|wants|wanted|left|calls?|called|calling|texted|messaged|instructed|reached out)\b`,
+      // Returning their call: "returning <name>'s call", "returning a call from <name>"
+      String.raw`\breturn(?:s|ed|ing)?\b[^.!?]{0,40}\b${n}(?:'s)?\b`,
+      // A call/callback/message/voicemail/request FROM the lead
+      String.raw`\b(calls?|callback|call back|message|voicemail|request)\b[^.!?]{0,40}\bfrom\b[^.!?]{0,20}\b${n}\b`,
+      // The lead's call/request/message/voicemail; on their behalf
+      String.raw`\b${n}'?s\b[^.!?]{0,20}\b(calls?|callback|request|message|voicemail|behalf|instructions?)\b`,
+      // Passive: "was asked/told/requested/instructed by <name>"
+      String.raw`\b(asked|told|requested|instructed)\b[^.!?]{0,30}\bby\b[^.!?]{0,10}\b${n}\b`,
+      String.raw`\bon behalf of\b[^.!?]{0,10}\b${n}\b`,
+    ].join("|"),
+    "i"
+  );
+  teamLeadEvidenceRegexCache.set(cacheKey, regex);
+  return regex;
+}
 
 // What counts as "urgent" in an existing client's own captured words — a
 // fixed, explicit rule, deliberately not left to the live extraction's
@@ -505,7 +535,7 @@ const BO_EVIDENCE_KEYWORDS = new RegExp(
 //      Friday", "deadline", "expires", "closing").
 // Anything else — a stressed tone, general unhappiness, or the mere fact
 // that the call was classified existing_client — is NOT urgent. This is
-// the same class of keyword heuristic as BO_EVIDENCE_KEYWORDS /
+// the same class of keyword heuristic as buildTeamLeadEvidenceRegex /
 // BUYER_SELLER_KEYWORDS and shares their documented, accepted
 // false-positive/false-negative limits (see PILOT_CONFIG.md's known
 // limitations — no further keyword tuning is planned for this class of
@@ -566,6 +596,11 @@ export type CallbackReasonEvidence = {
   // — the only independent evidence source for an existing_client_urgent
   // claim (see expressedUrgencyIndicatesUrgent above for what in it counts).
   expressedUrgency: string | null;
+  // businesses.team_lead_name — the name the callback_from_bo/
+  // bo_requested_transfer evidence check looks for in the summaries
+  // (buildTeamLeadEvidenceRegex above). null = no name configured for
+  // this tenant: the privileged claims can never verify (fail-safe).
+  teamLeadName: string | null;
 };
 
 function isCallbackReasonConsistentWithCategory(
@@ -581,14 +616,19 @@ function isCallbackReasonConsistentWithCategory(
     case "existing_client_urgent":
       return category === "existing_client" && expressedUrgencyIndicatesUrgent(evidence.expressedUrgency);
     case "callback_from_bo":
-    case "bo_requested_transfer":
+    case "bo_requested_transfer": {
       if (category === "wrong_number" || category === "spam") {
         return false;
       }
+      const teamLeadEvidence = buildTeamLeadEvidenceRegex(evidence.teamLeadName);
+      if (teamLeadEvidence === null) {
+        return false;
+      }
       return (
-        (evidence.transcriptSummary !== null && BO_EVIDENCE_KEYWORDS.test(evidence.transcriptSummary)) ||
-        (evidence.sharedSummary !== null && BO_EVIDENCE_KEYWORDS.test(evidence.sharedSummary))
+        (evidence.transcriptSummary !== null && teamLeadEvidence.test(evidence.transcriptSummary)) ||
+        (evidence.sharedSummary !== null && teamLeadEvidence.test(evidence.sharedSummary))
       );
+    }
     case "unclear":
       return true;
   }
