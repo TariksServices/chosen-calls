@@ -116,7 +116,21 @@ in the cron's env (already required by /health's runtime check).
 Dedupe: don't re-text the identical problem list more than once per
 day — reuse the usage-alert claim/proof pattern if needed.
 
-## Required go-live step: flip Render's APP_MODE to `production`
+## Required go-live step: flip Render's APP_MODE to `production` — DONE 2026-09-07 (kept as the record)
+
+**Flipped 2026-09-07 ~23:52 UTC** (deploy dep-dafks15bedkc739mqjpg, commit
+7d68bd1). Readiness gate armed with operator sign-off: BO_READINESS_SIGNOFF,
+READINESS_APPROVED_FINGERPRINT 74d087f6…, FAQ fingerprint aeb4746a… +
+approval flag, fresh READINESS_FINGERPRINT_HMAC_KEY (local .env + Render
+env group). Two deliberately-failed deploys on the way proved the
+fail-closed path (old service kept serving; logs named the expected
+fingerprint). Verified live: /health 200 with config valid / database
+reachable / approved_config 2-of-2 / live_agent consistent under ARMED
+gates; HSTS header serving (the rider shipped); notifications cron's
+first production run clean. Reconcile cron verifies on its next
+20-minute tick; purge cron on its next 08:00 run — both share the same
+env group and gate. Supabase Auth hardening (CAPTCHA / leaked-password
+options) remains open from the rider list — dashboard settings, minor.
 
 Discovered during the 2026-08-26 review: the deployed backend runs with
 `APP_MODE=development` in the Render env group, so every "gated
