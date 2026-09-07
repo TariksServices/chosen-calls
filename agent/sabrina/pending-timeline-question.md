@@ -1,4 +1,14 @@
-# Pending: the timeline question (awaiting Sabrina's yes/no)
+# RESOLVED (2026-09-07): Sabrina said YES — the timeline question is in
+
+The bullet below was inserted into system-prompt.md Section 4.1's
+Required list (after the area question), with her preferred phrasing
+("how soon would you be looking"). Kept as the record of why the
+question exists. Phase 2 reminder: confirm her agent's buyer_timeline
+extraction field is active so the answer actually lands in leads.
+
+---
+
+# Original: the timeline question (was awaiting Sabrina's yes/no)
 
 **Why it exists:** Sabrina's buyer list (name, phone, best contact,
 bedrooms/bathrooms, area — no budget) contains none of the fields the

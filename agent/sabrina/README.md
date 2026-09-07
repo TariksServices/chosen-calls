@@ -26,13 +26,17 @@ agent, exactly as `agent/checkmate-group/` is for the demo agent.
 
 ## Open items blocking a push
 
-1. **Business name** — every `⟦BUSINESS NAME⟧` token in
-   [system-prompt.md](system-prompt.md). Push tooling must REFUSE to
-   push while `⟦` appears anywhere in the spoken prompt.
-2. **Timeline question** — her yes/no; see the pending file.
-3. **Service-areas FAQ** — pending wording from her (fallback line
-   until then).
-4. Her greeting wording sign-off once the name lands.
+1. ~~Business name~~ CONFIRMED 2026-09-07: "Sabrina McKinney with
+   Keller Williams" — full name spoken in greeting/goodbyes/wrong-
+   number confirmation; mid-call team references say "Sabrina's team"
+   (flagged to Tarik; change only if Sabrina objects). The push
+   tooling's `⟦`-token refusal stays as a permanent guard.
+2. ~~Timeline question~~ YES 2026-09-07 — inserted with her phrasing
+   ("how soon would you be looking"). Qualified-buyer labeling now
+   works via name + phone + timeline.
+3. **Service-areas FAQ** — still pending wording from her (fallback
+   line until then). THE one remaining content item; not a launch
+   blocker.
 
 ## Phase 2 setup notes (agent creation — not yet done)
 
@@ -70,10 +74,13 @@ production flip → she sets GV forwarding.
 
 ## Known behavior consequences of her question set
 
-- With neither preapproval nor timeline collected (unless she approves
-  timeline), `isBuyerQualified` can never mark her buyers qualified —
-  lead texts will say "Buyer", never "Qualified Buyer". Deliberate,
-  pending her timeline answer; not a bug.
+- Qualified-buyer labeling works via name + phone + timeline (her
+  approved question) — `isBuyerQualified` requires name + phone plus
+  at least one of preapproval/timeline. A buyer who declines the
+  timeline question won't be labeled qualified; that's the rule
+  working, not a bug. (Note the rule also disqualifies a caller who
+  says they're already working with an agent — her path never asks
+  that, so it only triggers when a caller volunteers it.)
 - No reason-for-calling question: her buyer lead texts will usually
   have no "Reason:" line unless the caller volunteers one (the
   extraction still captures a volunteered reason).
