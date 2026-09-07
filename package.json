@@ -28,7 +28,8 @@
     "update:agent-queued": "tsx scripts/update-agent-queued.ts",
     "update:agent-rentercategory": "tsx scripts/update-agent-rentercategory.ts",
     "update:agent-calcom": "tsx scripts/update-agent-calcom.ts",
-    "agent:daily-limit": "tsx scripts/agent-daily-limit.ts"
+    "agent:daily-limit": "tsx scripts/agent-daily-limit.ts",
+    "create:dashboard-user": "tsx scripts/create-dashboard-user.ts"
   },
   "repository": {
     "type": "git",
