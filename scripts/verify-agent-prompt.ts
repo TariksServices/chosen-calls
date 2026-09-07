@@ -25,18 +25,16 @@
 
 import "dotenv/config";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { supabase } from "../src/lib/supabase";
-import { evaluateLiveAgent, extractSpokenPrompt } from "../src/lib/liveAgentConsistency";
+import { AGENT_PROMPT_FILES, evaluateLiveAgent, extractSpokenPrompt } from "../src/lib/liveAgentConsistency";
 
-// Per-agent prompt-file registry (2026-09-07, Sabrina onboarding): a
-// business's agent is verified against ITS OWN repo prompt file. Adding
-// a client = adding one line here; an agent_id in the database with no
-// entry here FAILS verification loudly (never silently skipped).
-const PROMPT_FILES: Record<string, string> = {
-  agent_3301kzecrhn3ea4rvtc06p89z10m: join(__dirname, "..", "agent", "checkmate-group", "system-prompt.md"),
-  agent_client_redacted: join(__dirname, "..", "agent", "sabrina", "system-prompt.md"),
-};
+// Per-agent prompt-file registry: shared with the RUNTIME check since
+// review pass 13 (2026-09-08) — src/lib/liveAgentConsistency.ts's
+// AGENT_PROMPT_FILES is the single source of truth, so this script and
+// /health can never disagree about which repo file is an agent's
+// approved prompt. Adding a client = adding one line THERE; an agent_id
+// in the database with no entry FAILS verification loudly (never
+// silently skipped).
 
 function getRequiredEnv(name: string): string {
   const value = process.env[name]?.trim();
@@ -85,10 +83,10 @@ async function verifyOneBusiness(apiKey: string, business: BusinessRow): Promise
     console.error("FAIL — business has no agent_id");
     return true;
   }
-  const promptFile = PROMPT_FILES[business.agent_id];
+  const promptFile = AGENT_PROMPT_FILES[business.agent_id];
   if (promptFile === undefined) {
     console.error(
-      `FAIL — agent ${business.agent_id} has no entry in PROMPT_FILES (scripts/verify-agent-prompt.ts): add its repo prompt file to the registry`
+      `FAIL — agent ${business.agent_id} has no entry in AGENT_PROMPT_FILES (src/lib/liveAgentConsistency.ts): add its repo prompt file to the registry`
     );
     return true;
   }

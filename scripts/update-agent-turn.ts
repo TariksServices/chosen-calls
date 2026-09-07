@@ -22,6 +22,13 @@
  * (same reasoning as agent-daily-limit.ts) — prompts are untouched,
  * so verify:agent must still PASS afterward on the new versions.
  *
+ * DRIFT GUARD (review pass 13, 2026-09-08): re-arming blesses the
+ * ENTIRE live config at the new version, so an agent is only patched
+ * (and armed) when its live version BEFORE the patch equals the
+ * approved version. A drifted agent is REFUSED entirely — this is a
+ * tuning script, not an emergency one; review the drift (npm run
+ * verify:agent), re-approve, then re-run.
+ *
  * Requires ELEVENLABS_ADMIN_API_KEY (temp ElevenAgents-Write key —
  * create, run, delete). After: npm run verify:agent, delete the key.
  *
@@ -42,13 +49,35 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // Drift guard: the approved versions are read up front — if Supabase
+  // is unreachable, this script refuses to run at all (unlike the
+  // emergency kill switch, nothing here is urgent enough to fly blind).
+  const { supabase } = await import("../src/lib/supabase");
+  const { data: businessRows, error: businessReadError } = await supabase
+    .from("businesses")
+    .select("agent_id, approved_agent_version_id")
+    .in("agent_id", AGENTS.map((a) => a.id));
+  if (businessReadError) throw new Error(`approved-version read failed: ${businessReadError.message}`);
+  const approvedByAgent = new Map((businessRows ?? []).map((r) => [r.agent_id, r.approved_agent_version_id]));
+
   const armUpdates: { agentId: string; versionId: string }[] = [];
   for (const { id, label } of AGENTS) {
     const get = await fetch(`https://api.elevenlabs.io/v1/convai/agents/${id}`, {
       headers: { "xi-api-key": adminKey },
     });
     if (!get.ok) throw new Error(`${label}: agent read failed: HTTP ${get.status}`);
-    const agent = (await get.json()) as { conversation_config?: { turn?: Record<string, unknown> } };
+    const agent = (await get.json()) as {
+      version_id?: string;
+      conversation_config?: { turn?: Record<string, unknown> };
+    };
+    const liveVersion = typeof agent.version_id === "string" ? agent.version_id : null;
+    const approvedVersion = approvedByAgent.get(id);
+    if (approvedVersion === undefined) throw new Error(`${label}: no business row found for this agent_id — wrong database?`);
+    if (liveVersion === null || liveVersion !== approvedVersion) {
+      throw new Error(
+        `${label}: REFUSED — live version ${String(liveVersion)} is not the approved version ${String(approvedVersion)}; the live config contains unapproved changes. Run npm run verify:agent, resolve the drift, then re-run.`
+      );
+    }
     const turn = agent.conversation_config?.turn;
     if (!turn) throw new Error(`${label}: conversation_config.turn missing`);
     const before = turn.turn_eagerness;
@@ -70,10 +99,8 @@ async function main(): Promise<void> {
     armUpdates.push({ agentId: id, versionId });
   }
 
-  // Re-arm the webhook gates (dynamic import AFTER the patches, so a
-  // Supabase env problem can never block the agent fix itself).
+  // Re-arm the webhook gates.
   try {
-    const { supabase } = await import("../src/lib/supabase");
     for (const { agentId, versionId } of armUpdates) {
       const { data, error } = await supabase
         .from("businesses")
@@ -81,7 +108,13 @@ async function main(): Promise<void> {
         .eq("agent_id", agentId)
         .select("business_id");
       if (error) throw new Error(`${agentId}: ${error.message}`);
-      console.log(`gate re-armed on ${data?.length ?? 0} business row(s): ${agentId} -> ${versionId}`);
+      // Zero rows = gate still armed on the OLD version; every webhook
+      // for this agent fail-closes. Never report that as success
+      // (review pass 13). agent_id is UNIQUE, so >1 is impossible.
+      if ((data?.length ?? 0) !== 1) {
+        throw new Error(`${agentId}: update matched ${data?.length ?? 0} business rows (expected exactly 1)`);
+      }
+      console.log(`gate re-armed on 1 business row: ${agentId} -> ${versionId}`);
     }
   } catch (err) {
     console.error(`gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — update businesses.approved_agent_version_id manually before the next real call.`);

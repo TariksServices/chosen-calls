@@ -42,8 +42,23 @@ import { containsDisclosurePhrase, containsNegatedDisclosurePhrase } from "./dis
 
 const SPOKEN_START = "<!-- spoken-prompt:start -->";
 const SPOKEN_END = "<!-- spoken-prompt:end -->";
-const PROMPT_FILE = join(__dirname, "..", "..", "agent", "checkmate-group", "system-prompt.md");
 const ELEVENLABS_API_BASE = "https://api.elevenlabs.io";
+
+// Per-agent prompt-file registry (review pass 13, 2026-09-08) — THE
+// single source of truth for "which repo file is this agent's approved
+// prompt", shared by the runtime check below and by
+// scripts/verify-agent-prompt.ts (which imports it). Previously the
+// runtime check hard-required EXACTLY ONE business with an agent_id and
+// compared it against the demo prompt file only — with two live agents
+// (demo + Sabrina) that check could never pass again, and the
+// production flip would have blocked all request processing after the
+// 6h grace window. Adding a client = adding one line here; an agent_id
+// in the database with no entry FAILS verification loudly for that
+// business (a mismatch, never a silent skip).
+export const AGENT_PROMPT_FILES: Record<string, string> = {
+  agent_3301kzecrhn3ea4rvtc06p89z10m: join(__dirname, "..", "..", "agent", "checkmate-group", "system-prompt.md"),
+  agent_client_redacted: join(__dirname, "..", "..", "agent", "sabrina", "system-prompt.md"),
+};
 
 // Same extraction the paste flow performs: the region between the exact
 // marker lines, with HTML comments (single- and multi-line) removed.
@@ -321,7 +336,9 @@ export function liveAgentStateBlocks(result: LiveAgentConsistencyResult, nowMs =
 // cycle or two.
 const LIVE_AGENT_CACHE_TTL_MS = 10 * 60_000;
 let liveAgentCache: { at: number; result: LiveAgentConsistencyResult } | null = null;
-let cachedRepoPrompt: string | null | undefined;
+// Keyed by prompt-file path (one entry per registered agent). null =
+// the file was tried and is unavailable in this deployment.
+const cachedRepoPrompts = new Map<string, string | null>();
 // In-memory mirror of the persisted blind-streak start (null = last
 // check ran to a real verdict). The DURABLE copy lives in
 // operational_state under STREAK_KEY — process memory alone is not a
@@ -334,7 +351,7 @@ const STREAK_KEY = "live_agent_check_error_streak";
 
 export function resetLiveAgentConsistencyForTests(): void {
   liveAgentCache = null;
-  cachedRepoPrompt = undefined;
+  cachedRepoPrompts.clear();
   errorStreakSinceMs = null;
 }
 
@@ -418,22 +435,22 @@ async function clearErrorStreak(supabase: SupabaseClient<Database>): Promise<voi
   }
 }
 
-function repoSpokenPrompt(): string | null {
-  if (cachedRepoPrompt === undefined) {
+function repoSpokenPrompt(promptFile: string): string | null {
+  if (!cachedRepoPrompts.has(promptFile)) {
     try {
-      cachedRepoPrompt = extractSpokenPrompt(readFileSync(PROMPT_FILE, "utf8"));
+      cachedRepoPrompts.set(promptFile, extractSpokenPrompt(readFileSync(promptFile, "utf8")));
     } catch (err) {
       // Prompt file not present in this deployment, or its marker region
       // failed extraction — skip the content comparison (every other
       // check still runs), but say WHY: a broken repo baseline must be
       // visible, not silent (review pass 8).
       console.warn(
-        `[liveAgentConsistency] repo spoken prompt unavailable — content comparison skipped: ${err instanceof Error ? err.message : String(err)}`
+        `[liveAgentConsistency] repo spoken prompt unavailable (${promptFile}) — content comparison skipped: ${err instanceof Error ? err.message : String(err)}`
       );
-      cachedRepoPrompt = null;
+      cachedRepoPrompts.set(promptFile, null);
     }
   }
-  return cachedRepoPrompt;
+  return cachedRepoPrompts.get(promptFile) ?? null;
 }
 
 export async function getCachedLiveAgentConsistency(params: {
@@ -476,57 +493,85 @@ async function checkLiveAgentConsistency(params: {
   if (error) {
     return errorResult(`businesses lookup failed: ${error.message}`, false);
   }
-  if (!businesses || businesses.length !== 1) {
-    return errorResult(
-      `expected exactly one business with an agent_id, found ${businesses?.length ?? 0} — per-business verification must replace this check before a second business is added`,
-      false
-    );
-  }
-  const business = businesses[0] as unknown as {
-    agent_id: string | null;
-    approved_agent_version_id: string | null;
-    required_automated_disclosure_phrase: string | null;
-    greeting: string | null;
-    calls_recorded: boolean | null;
-    data_retention_days: number | null;
-  };
-  if (business.agent_id === null) {
-    return errorResult("business has no agent_id", false);
+  // Multi-business (review pass 13, 2026-09-08): EVERY business with an
+  // agent_id is verified against ITS OWN agent and registered prompt
+  // file — the previous exactly-one requirement would have permanently
+  // errored (and, in a gated environment, blocked all processing after
+  // the grace window) the moment the second tenant existed. Zero
+  // businesses remains an error: nothing is approved to answer calls.
+  if (!businesses || businesses.length === 0) {
+    return errorResult("no businesses with an agent_id found — nothing is approved to answer calls", false);
   }
 
-  let agent: Record<string, unknown>;
-  try {
-    const response = await fetchImpl(`${ELEVENLABS_API_BASE}/v1/convai/agents/${business.agent_id}`, {
-      headers: { "xi-api-key": apiKey },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok) {
-      // 401/403 are OPERATOR-CREDENTIAL failures (revoked/expired/wrong
-      // key) — they don't self-heal, so no grace window (sixth pass).
-      // Everything else (5xx, 429, weird statuses) is treated as
-      // transient.
-      const credentialFailure = response.status === 401 || response.status === 403;
+  const allProblems: string[] = [];
+  for (const businessRaw of businesses) {
+    const business = businessRaw as unknown as {
+      business_id: string;
+      agent_id: string | null;
+      approved_agent_version_id: string | null;
+      required_automated_disclosure_phrase: string | null;
+      greeting: string | null;
+      calls_recorded: boolean | null;
+      data_retention_days: number | null;
+    };
+    if (business.agent_id === null) {
+      // Filtered out by the query; kept for the type system.
+      continue;
+    }
+
+    let agent: Record<string, unknown>;
+    try {
+      const response = await fetchImpl(`${ELEVENLABS_API_BASE}/v1/convai/agents/${business.agent_id}`, {
+        headers: { "xi-api-key": apiKey },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!response.ok) {
+        // 401/403 are OPERATOR-CREDENTIAL failures (revoked/expired/wrong
+        // key) — they don't self-heal, so no grace window (sixth pass).
+        // Everything else (5xx, 429, weird statuses) is treated as
+        // transient. Any ONE agent being unfetchable makes the whole
+        // check unable to reach a verdict — the blind streak keeps
+        // running (a per-business partial verdict would let one broken
+        // agent hide behind another's PASS).
+        const credentialFailure = response.status === 401 || response.status === 403;
+        return errorResult(
+          `ElevenLabs agent fetch failed for business ${business.business_id} (${business.agent_id}): HTTP ${response.status}${credentialFailure ? " — API key revoked/expired/underprivileged (operator credential error, no grace window)" : ""}`,
+          credentialFailure
+        );
+      }
+      agent = (await response.json()) as Record<string, unknown>;
+    } catch (err) {
       return errorResult(
-        `ElevenLabs agent fetch failed: HTTP ${response.status}${credentialFailure ? " — API key revoked/expired/underprivileged (operator credential error, no grace window)" : ""}`,
-        credentialFailure
+        `ElevenLabs agent fetch threw for business ${business.business_id} (${business.agent_id}): ${err instanceof Error ? err.message : String(err)}`,
+        false
       );
     }
-    agent = (await response.json()) as Record<string, unknown>;
-  } catch (err) {
-    return errorResult(`ElevenLabs agent fetch threw: ${err instanceof Error ? err.message : String(err)}`, false);
+
+    const promptFile = AGENT_PROMPT_FILES[business.agent_id];
+    if (promptFile === undefined) {
+      // An unregistered agent's prompt content is UNVERIFIABLE — that is
+      // a proven governance gap, not a transient error: fail as a
+      // mismatch (blocks in gated environments) until the registry line
+      // is added.
+      allProblems.push(
+        `business ${business.business_id}: agent ${business.agent_id} has no entry in AGENT_PROMPT_FILES (src/lib/liveAgentConsistency.ts) — its prompt content cannot be verified; add the repo prompt file to the registry`
+      );
+    }
+
+    const problems = evaluateLiveAgent({
+      agent,
+      approvedVersionId: business.approved_agent_version_id,
+      requiredDisclosurePhrase: business.required_automated_disclosure_phrase,
+      approvedGreeting: business.greeting,
+      callsRecorded: business.calls_recorded === true,
+      dataRetentionDays: business.data_retention_days ?? 90,
+      repoSpokenPrompt: promptFile === undefined ? null : repoSpokenPrompt(promptFile),
+    });
+    allProblems.push(...problems.map((problem) => `business ${business.business_id}: ${problem}`));
   }
 
-  const problems = evaluateLiveAgent({
-    agent,
-    approvedVersionId: business.approved_agent_version_id,
-    requiredDisclosurePhrase: business.required_automated_disclosure_phrase,
-    approvedGreeting: business.greeting,
-    callsRecorded: business.calls_recorded === true,
-    dataRetentionDays: business.data_retention_days ?? 90,
-    repoSpokenPrompt: repoSpokenPrompt(),
-  });
-  // The check RAN to a real verdict — the blind streak is over either
-  // way, in memory AND in the durable copy.
+  // The check RAN to a real verdict for every business — the blind
+  // streak is over either way, in memory AND in the durable copy.
   await clearErrorStreak(supabase);
-  return problems.length === 0 ? { status: "ok" } : { status: "mismatch", problems };
+  return allProblems.length === 0 ? { status: "ok" } : { status: "mismatch", problems: allProblems };
 }

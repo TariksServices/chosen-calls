@@ -24,8 +24,8 @@
 -- of bug this suite exists to catch.
 
 -- Pre-clean: idempotent, also handles residue from a previous failed run.
-delete from calls where business_id = '00000000-0000-0000-0000-000000002b1';
-delete from businesses where business_id in ('00000000-0000-0000-0000-000000002b1', '00000000-0000-0000-0000-000000002b2');
+delete from calls where business_id = '00000000-0000-0000-0000-0000000002b1';
+delete from businesses where business_id in ('00000000-0000-0000-0000-0000000002b1', '00000000-0000-0000-0000-0000000002b2');
 
 -- =====================================================================
 -- TRANSACTION 1 — same-transaction provisioning behavior (COMMITS)
@@ -33,7 +33,7 @@ delete from businesses where business_id in ('00000000-0000-0000-0000-000000002b
 begin;
 
 insert into businesses (business_id, name, greeting, notification_recipient_phone, notification_recipient_email, phone_number)
-values ('00000000-0000-0000-0000-000000002b1', 'Phone History Test', 'Hi, this is an automated assistant.', '+15555550100', 'a@example.com', '+15555550001');
+values ('00000000-0000-0000-0000-0000000002b1', 'Phone History Test', 'Hi, this is an automated assistant.', '+15555550100', 'a@example.com', '+15555550001');
 
 -- ---------------------------------------------------------------------
 -- Test 1: creating a business with a phone_number opens exactly one
@@ -50,7 +50,7 @@ begin
   select count(*), max(effective_until), max(effective_from)
     into v_row_count, v_effective_until, v_effective_from
     from business_phone_number_history
-    where business_id = '00000000-0000-0000-0000-000000002b1' and phone_number = '+15555550001';
+    where business_id = '00000000-0000-0000-0000-0000000002b1' and phone_number = '+15555550001';
 
   if v_row_count is distinct from 1 then
     raise exception 'TEST FAILED: expected exactly 1 history row after initial provisioning, got %', v_row_count;
@@ -77,18 +77,18 @@ declare
   v_new_row_count integer;
   v_new_effective_from timestamptz;
 begin
-  update businesses set phone_number = '+15555550002' where business_id = '00000000-0000-0000-0000-000000002b1';
+  update businesses set phone_number = '+15555550002' where business_id = '00000000-0000-0000-0000-0000000002b1';
 
   select count(*) into v_old_row_count
     from business_phone_number_history
-    where business_id = '00000000-0000-0000-0000-000000002b1' and phone_number = '+15555550001';
+    where business_id = '00000000-0000-0000-0000-0000000002b1' and phone_number = '+15555550001';
   if v_old_row_count is distinct from 0 then
     raise exception 'TEST FAILED: an assignment superseded within its own transaction (with no dependent calls) was never observable and must be collapsed to 0 rows, got %', v_old_row_count;
   end if;
 
   select count(*), max(effective_from) into v_new_row_count, v_new_effective_from
     from business_phone_number_history
-    where business_id = '00000000-0000-0000-0000-000000002b1' and phone_number = '+15555550002' and effective_until is null;
+    where business_id = '00000000-0000-0000-0000-0000000002b1' and phone_number = '+15555550002' and effective_until is null;
   if v_new_row_count is distinct from 1 then
     raise exception 'TEST FAILED: corrected number should have exactly 1 open-ended assignment row, got %', v_new_row_count;
   end if;
@@ -108,7 +108,7 @@ $$;
 do $$
 begin
   insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_category)
-  values ('00000000-0000-0000-0000-000000002c1', '00000000-0000-0000-0000-000000002b1', 'test-phone-history-current', now(), '+15555550002', 'buyer');
+  values ('00000000-0000-0000-0000-0000000002c1', '00000000-0000-0000-0000-0000000002b1', 'test-phone-history-current', now(), '+15555550002', 'buyer');
 exception
   when others then
     raise exception 'TEST FAILED: a call at now() under the current assignment (provisioned/corrected in this same transaction) must be accepted, got: %', sqlerrm;
@@ -128,7 +128,7 @@ declare
   v_attempted integer;
 begin
   begin
-    update businesses set phone_number = '+15555550009' where business_id = '00000000-0000-0000-0000-000000002b1';
+    update businesses set phone_number = '+15555550009' where business_id = '00000000-0000-0000-0000-0000000002b1';
     raise exception 'TEST FAILED: changing phone_number in the same transaction AFTER a call was recorded under the current assignment should have been rejected — collapsing it would orphan that call';
   exception
     when others then
@@ -140,14 +140,14 @@ begin
 
   select count(*) into v_current_open
     from business_phone_number_history
-    where business_id = '00000000-0000-0000-0000-000000002b1' and phone_number = '+15555550002' and effective_until is null;
+    where business_id = '00000000-0000-0000-0000-0000000002b1' and phone_number = '+15555550002' and effective_until is null;
   if v_current_open is distinct from 1 then
     raise exception 'TEST FAILED: the current assignment must survive the rejected change untouched, got % open rows', v_current_open;
   end if;
 
   select count(*) into v_attempted
     from business_phone_number_history
-    where business_id = '00000000-0000-0000-0000-000000002b1' and phone_number = '+15555550009';
+    where business_id = '00000000-0000-0000-0000-0000000002b1' and phone_number = '+15555550009';
   if v_attempted is distinct from 0 then
     raise exception 'TEST FAILED: the rejected number must have no history rows, got %', v_attempted;
   end if;
@@ -180,18 +180,18 @@ declare
   v_new_row_count integer;
   v_new_effective_from timestamptz;
 begin
-  update businesses set phone_number = '+15555550003' where business_id = '00000000-0000-0000-0000-000000002b1';
+  update businesses set phone_number = '+15555550003' where business_id = '00000000-0000-0000-0000-0000000002b1';
 
   select count(*), max(effective_until) into v_old_row_count, v_old_effective_until
     from business_phone_number_history
-    where business_id = '00000000-0000-0000-0000-000000002b1' and phone_number = '+15555550002';
+    where business_id = '00000000-0000-0000-0000-0000000002b1' and phone_number = '+15555550002';
   if v_old_row_count is distinct from 1 or v_old_effective_until is null then
     raise exception 'TEST FAILED: a committed assignment should be closed, not collapsed — got count=%, effective_until=%', v_old_row_count, v_old_effective_until;
   end if;
 
   select count(*), max(effective_from) into v_new_row_count, v_new_effective_from
     from business_phone_number_history
-    where business_id = '00000000-0000-0000-0000-000000002b1' and phone_number = '+15555550003' and effective_until is null;
+    where business_id = '00000000-0000-0000-0000-0000000002b1' and phone_number = '+15555550003' and effective_until is null;
   if v_new_row_count is distinct from 1 then
     raise exception 'TEST FAILED: new number should have exactly 1 open-ended assignment row, got %', v_new_row_count;
   end if;
@@ -212,11 +212,11 @@ do $$
 begin
   insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_category)
   values (
-    '00000000-0000-0000-0000-000000002c2',
-    '00000000-0000-0000-0000-000000002b1',
+    '00000000-0000-0000-0000-0000000002c2',
+    '00000000-0000-0000-0000-0000000002b1',
     'test-phone-history-delayed-reconciliation',
     (select effective_from from business_phone_number_history
-       where business_id = '00000000-0000-0000-0000-000000002b1' and phone_number = '+15555550002'),
+       where business_id = '00000000-0000-0000-0000-0000000002b1' and phone_number = '+15555550002'),
     '+15555550002',
     'buyer'
   );
@@ -235,8 +235,8 @@ do $$
 begin
   insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_category)
   values (
-    '00000000-0000-0000-0000-000000002c3',
-    '00000000-0000-0000-0000-000000002b1',
+    '00000000-0000-0000-0000-0000000002c3',
+    '00000000-0000-0000-0000-0000000002b1',
     'test-phone-history-genuinely-invalid',
     now(),               -- current time — after the reassignment
     '+15555550002',      -- the OLD number — no longer valid at now()
@@ -260,7 +260,7 @@ $$;
 do $$
 begin
   insert into businesses (business_id, name, greeting, notification_recipient_phone, notification_recipient_email, phone_number)
-  values ('00000000-0000-0000-0000-000000002b2', 'Phone History Test — Conflicting', 'Hi, this is an automated assistant.', '+15555550100', 'c@example.com', '+15555550003');
+  values ('00000000-0000-0000-0000-0000000002b2', 'Phone History Test — Conflicting', 'Hi, this is an automated assistant.', '+15555550100', 'c@example.com', '+15555550003');
   raise exception 'TEST FAILED: assigning a number that''s already currently assigned to another business should have been rejected by the EXCLUDE constraint';
 exception
   when exclusion_violation then
@@ -280,8 +280,8 @@ do $$
 begin
   insert into calls (call_id, business_id, elevenlabs_conversation_id, start_time, called_phone, caller_category)
   values (
-    '00000000-0000-0000-0000-000000002c4',
-    '00000000-0000-0000-0000-000000002b1',
+    '00000000-0000-0000-0000-0000000002c4',
+    '00000000-0000-0000-0000-0000000002b1',
     'test-phone-history-start-time-bypass',
     now(),                -- valid right now, under the CURRENT number
     '+15555550003',
@@ -289,7 +289,7 @@ begin
   );
 
   begin
-    update calls set start_time = now() - interval '1 day' where call_id = '00000000-0000-0000-0000-000000002c4';
+    update calls set start_time = now() - interval '1 day' where call_id = '00000000-0000-0000-0000-0000000002c4';
     raise exception 'TEST FAILED: moving start_time (alone, called_phone untouched) to before the current number was ever assigned should have been rejected — this is the exact bypass the start_time trigger-scope fix closes';
   exception
     when others then
@@ -306,5 +306,5 @@ rollback;
 -- Post-clean: remove transaction 1's committed artifacts. (calls first —
 -- calls.business_id has a plain, non-cascading FK; history rows cascade
 -- with the business.)
-delete from calls where business_id = '00000000-0000-0000-0000-000000002b1';
-delete from businesses where business_id = '00000000-0000-0000-0000-000000002b1';
+delete from calls where business_id = '00000000-0000-0000-0000-0000000002b1';
+delete from businesses where business_id = '00000000-0000-0000-0000-0000000002b1';

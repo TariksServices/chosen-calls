@@ -125,7 +125,12 @@ async function main(): Promise<void> {
       .eq("agent_id", AGENT_ID)
       .select("business_id");
     if (error) throw new Error(error.message);
-    console.log(`gate re-armed on ${data?.length ?? 0} business row(s) -> ${versionId}`);
+    // Zero rows = gate still armed on the OLD version; webhooks for this
+    // agent fail-close. Never report that as success (review pass 13).
+    if ((data?.length ?? 0) !== 1) {
+      throw new Error(`update matched ${data?.length ?? 0} business rows (expected exactly 1)`);
+    }
+    console.log(`gate re-armed on 1 business row -> ${versionId}`);
   } catch (err) {
     console.error(`gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — update businesses.approved_agent_version_id manually.`);
     process.exitCode = 1;

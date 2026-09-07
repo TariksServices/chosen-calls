@@ -19,6 +19,8 @@ function makeBusiness(overrides: Partial<ResolvedBusinessForPostCall> = {}): Res
     notification_channels: ["sms", "email"],
     notification_recipient_phone: "+15555550100",
     notification_recipient_email: "bo@example.com",
+    // Matches the "Bo"-based summaries the historical fixtures use.
+    team_lead_name: "Bo",
     ...overrides,
   };
 }
