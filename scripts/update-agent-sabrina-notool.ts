@@ -1,0 +1,113 @@
+/**
+ * Sabrina's agent: remove end_call — the zero-tool configuration
+ * (2026-09-07, Option 1 against the spoken-tool-syntax bug).
+ *
+ * WHY: twice in four days (2026-09-04 demo, 2026-09-07 her line)
+ * Gemini emitted the end_call invocation as TEXT and the TTS read tool
+ * syntax aloud to the caller — the worst-looking failure the product
+ * has. Her agent's only tool was end_call; with NO tools there is
+ * nothing to recite, structurally. Cost: the call ends when the caller
+ * hangs up (they nearly always do within seconds of the goodbye) or
+ * via the existing 15s silence backstop — never by the agent.
+ *
+ * The prompt's HANG-UP RULE was rewritten in the same change (goodbye
+ * then total silence; "end the call" redefined prompt-wide), so this
+ * script pushes prompt AND tools together — shipping one without the
+ * other would leave the model instructed to use a tool it doesn't
+ * have, which is exactly the text-emission trigger.
+ *
+ * DEMO AGENT UNTOUCHED — it keeps end_call and the Cal.com tools.
+ *
+ * Auto re-arms her gate (any PATCH bumps the version). Placeholder
+ * guard enforced as always.
+ *
+ * Requires ELEVENLABS_ADMIN_API_KEY (temp key — create, run, delete).
+ * Usage: npx tsx scripts/update-agent-sabrina-notool.ts
+ */
+
+import "dotenv/config";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { extractSpokenPrompt } from "../src/lib/liveAgentConsistency";
+
+const AGENT_ID = "agent_client_redacted";
+
+async function main(): Promise<void> {
+  const adminKey = process.env.ELEVENLABS_ADMIN_API_KEY?.trim() ?? "";
+  if (adminKey === "") {
+    console.error("ELEVENLABS_ADMIN_API_KEY is not set — create a temp ElevenAgents-Write key, add it to .env, re-run, then delete the key.");
+    process.exit(1);
+  }
+
+  const promptFile = join(__dirname, "..", "agent", "sabrina", "system-prompt.md");
+  const spokenPrompt = extractSpokenPrompt(readFileSync(promptFile, "utf8"));
+  if (spokenPrompt.includes("⟦")) {
+    console.error("REFUSING: placeholder token present in the spoken prompt.");
+    process.exit(1);
+  }
+  if (spokenPrompt.includes("end_call")) {
+    console.error("REFUSING: the spoken prompt still references end_call — the zero-tool prompt must not instruct tool use.");
+    process.exit(1);
+  }
+
+  const get = await fetch(`https://api.elevenlabs.io/v1/convai/agents/${AGENT_ID}`, {
+    headers: { "xi-api-key": adminKey },
+  });
+  if (!get.ok) throw new Error(`agent read failed: HTTP ${get.status}`);
+  const agent = (await get.json()) as {
+    conversation_config?: { agent?: { prompt?: Record<string, unknown> } };
+  };
+  const prompt = agent.conversation_config?.agent?.prompt;
+  if (!prompt) throw new Error("conversation_config.agent.prompt missing");
+  const toolsBefore = ((prompt.tools as { name?: unknown }[] | undefined) ?? []).map((t) => t.name);
+  prompt.prompt = spokenPrompt;
+  prompt.tools = [];
+  prompt.tool_ids = [];
+  // end_call can also live as a built-in tool config — clear it there too.
+  const builtIn = prompt.built_in_tools as Record<string, unknown> | undefined;
+  if (builtIn && "end_call" in builtIn) builtIn.end_call = null;
+
+  const patch = await fetch(`https://api.elevenlabs.io/v1/convai/agents/${AGENT_ID}`, {
+    method: "PATCH",
+    headers: { "xi-api-key": adminKey, "Content-Type": "application/json" },
+    body: JSON.stringify({ conversation_config: { agent: { prompt } } }),
+  });
+  const result = (await patch.json()) as { version_id?: string; detail?: unknown };
+  if (!patch.ok) throw new Error(`PATCH failed: ${JSON.stringify(result.detail ?? result).slice(0, 300)}`);
+  const versionId = String(result.version_id ?? "");
+  console.log(`PATCH OK — tools ${JSON.stringify(toolsBefore)} -> [] | new version: ${versionId}`);
+
+  // Read back: zero tools, prompt byte-identical.
+  const check = await fetch(`https://api.elevenlabs.io/v1/convai/agents/${AGENT_ID}`, {
+    headers: { "xi-api-key": adminKey },
+  });
+  const after = (await check.json()) as { conversation_config?: { agent?: { prompt?: Record<string, unknown> } } };
+  const p2 = after.conversation_config?.agent?.prompt ?? {};
+  const toolsAfter = ((p2.tools as unknown[] | undefined) ?? []).length;
+  const promptMatches = p2.prompt === spokenPrompt;
+  console.log(`  read-back: tools=${toolsAfter} (want 0) | prompt matches repo: ${promptMatches}`);
+  if (toolsAfter !== 0 || !promptMatches) {
+    console.error("READ-BACK FAILED — inspect the agent before arming.");
+    process.exit(1);
+  }
+
+  try {
+    const { supabase } = await import("../src/lib/supabase");
+    const { data, error } = await supabase
+      .from("businesses")
+      .update({ approved_agent_version_id: versionId })
+      .eq("agent_id", AGENT_ID)
+      .select("business_id");
+    if (error) throw new Error(error.message);
+    console.log(`gate re-armed on ${data?.length ?? 0} business row(s) -> ${versionId}`);
+  } catch (err) {
+    console.error(`gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — update businesses.approved_agent_version_id manually.`);
+    process.exitCode = 1;
+  }
+  console.log("NEXT: npm run verify:agent, test call (hesitate AND let the goodbye play out), delete the temp key.");
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});
