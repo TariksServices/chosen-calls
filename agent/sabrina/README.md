@@ -39,7 +39,22 @@ agent, exactly as `agent/checkmate-group/` is for the demo agent.
    Williams serves all of Maryland." NO content items remain open;
    the prompt is push-ready.
 
-## Phase 2 setup notes (agent creation — not yet done)
+## Phase 2 — DONE 2026-09-07
+
+- **agent_id: `agent_8101m1y03f22fnwb4q5z5vjpa7vm`**
+- **initial version_id: `agtvrsn_2701m1y03hnxftgssrm1nwhbmt18`** (arm
+  the gate on this in Phase 3)
+- **Her AI line: +1 443-225-1416** (Twilio, imported to ElevenLabs as
+  phnum_1401m1xzweqsfjzt5prz3yy08d4p, attached to her agent)
+- Created by scripts/create-agent-sabrina.ts as a copy of the demo's
+  tuned config; 8/8 read-back checks passed (greeting, byte-identical
+  prompt, tools exactly [end_call], 25 extraction fields, bursting off,
+  daily limit 50, same LLM).
+- verify-agent-prompt.ts now loops every business with an agent_id via
+  a per-agent PROMPT_FILES registry — an agent with no registry entry
+  fails loudly.
+
+## Original Phase 2 setup notes (agent creation)
 
 - Create her agent by COPYING the demo agent's config via API (same
   LLM, voice unless she wants different, ASR keywords, call limits:
