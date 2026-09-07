@@ -100,3 +100,14 @@ production flip → she sets GV forwarding.
 - No reason-for-calling question: her buyer lead texts will usually
   have no "Reason:" line unless the caller volunteers one (the
   extraction still captures a volunteered reason).
+
+## Post-launch notes (running)
+
+- 2026-09-07 turn patch: BOTH agents turn_eagerness normal -> patient
+  (three-prompts-in-seven-seconds hesitation bug on her first test
+  call). Her armed version: agtvrsn_1801m1y2941tfnrsn511yx1tr55a.
+- Google Voice text-to-email: GV forwards received SMS to the
+  account's Gmail by default — Sabrina got her first lead text AS AN
+  EMAIL too (sender @txt.voice.google.com). Not our system; her
+  choice to keep or disable (GV Settings -> Messages -> Forward
+  messages to email). Tell every future GV-based client up front.
