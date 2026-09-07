@@ -76,9 +76,12 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
   ]);
   // A user can belong to several businesses — resolve THIS call's
   // business for timezone and display config, not just the first row.
+  // No fallback to business.data[0] (2026-09-08): applying ANOTHER
+  // business's hidden-field list and storage flags to this call is
+  // strictly worse than the neutral defaults null produces.
   const callBusiness =
     business.error === null
-      ? (business.data.find((b) => b.business_id === call.business_id) ?? business.data[0] ?? null)
+      ? (business.data.find((b) => b.business_id === call.business_id) ?? null)
       : null;
   const timeZone = callBusiness?.time_zone ?? "America/New_York";
   // Fields this business's question paths deliberately never ask
@@ -104,7 +107,12 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
       </p>
 
       <h2>Caller</h2>
-      {caller.error === null && caller.data.length > 0 ? (
+      {/* An errored sub-query must never render as a definitive absence
+          claim (2026-09-08) — "no caller profile" when the read merely
+          failed misleads; same for lead and notifications below. */}
+      {caller.error !== null ? (
+        <p className="error">Couldn&apos;t load the caller profile right now — refresh to retry.</p>
+      ) : caller.data.length > 0 ? (
         <>
           {/* The callers row is the CROSS-CALL profile for this phone
               number, not a record of what this specific call collected —
@@ -144,7 +152,9 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
       )}
 
       <h2>Lead details</h2>
-      {lead.error === null && lead.data.length > 0 ? (
+      {lead.error !== null ? (
+        <p className="error">Couldn&apos;t load lead details right now — refresh to retry.</p>
+      ) : lead.data.length > 0 ? (
         <dl className="detail">
           <dt>Type</dt>
           <dd>{lead.data[0].lead_type}</dd>
@@ -195,7 +205,7 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
           {!hideLeadRow("listing_status", lead.data[0].listing_status) && (
             <>
               <dt>Listing status</dt>
-              <dd>{lead.data[0].listing_status ?? "—"}</dd>
+              <dd>{leadField(lead.data[0].listing_status, lead.data[0].field_provenance, "listing_status")}</dd>
             </>
           )}
           <dt>Callback reason</dt>
@@ -210,7 +220,9 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
       )}
 
       <h2>Notifications</h2>
-      {notifications.error === null && notifications.data.length > 0 ? (
+      {notifications.error !== null ? (
+        <p className="error">Couldn&apos;t load notifications right now — refresh to retry.</p>
+      ) : notifications.data.length > 0 ? (
         <table>
           <thead>
             <tr>
@@ -239,14 +251,25 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
       {/* Storage-off businesses (2026-09-08): a permanently empty
           "not stored" section reads as breakage, so it hides entirely —
           same rule as hidden lead fields: disabled AND empty hides; an
-          actual stored value (from before a setting changed) shows. */}
+          actual stored value (from before a setting changed) shows.
+          The empty-but-enabled text says "not available yet", NOT
+          "storage is disabled" (review pass 13): a fresh call whose
+          summary hasn't landed is normal, and claiming the business's
+          own setting is off would be affirmatively false. The claim of
+          a disabled setting is only made when store_* is literally
+          false; an unknown config (callBusiness null) gets the neutral
+          text. */}
       {(call.summary !== null || callBusiness?.store_summaries !== false) && (
         <>
           <h2>Summary</h2>
           {call.summary !== null ? (
             <p>{call.summary}</p>
           ) : (
-            <p className="muted">Not stored — summary storage is disabled for your business.</p>
+            <p className="muted">
+              {callBusiness?.store_summaries === true
+                ? "No summary for this call yet — it may still be processing."
+                : "Not available for this call."}
+            </p>
           )}
         </>
       )}
@@ -259,7 +282,11 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
               {transcript}
             </pre>
           ) : (
-            <p className="muted">Not stored — transcript storage is disabled for your business.</p>
+            <p className="muted">
+              {callBusiness?.store_transcripts === true
+                ? "No transcript for this call yet — it may still be processing."
+                : "Not available for this call."}
+            </p>
           )}
         </>
       )}
