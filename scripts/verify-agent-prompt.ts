@@ -29,7 +29,14 @@ import { join } from "node:path";
 import { supabase } from "../src/lib/supabase";
 import { evaluateLiveAgent, extractSpokenPrompt } from "../src/lib/liveAgentConsistency";
 
-const PROMPT_FILE = join(__dirname, "..", "agent", "checkmate-group", "system-prompt.md");
+// Per-agent prompt-file registry (2026-09-07, Sabrina onboarding): a
+// business's agent is verified against ITS OWN repo prompt file. Adding
+// a client = adding one line here; an agent_id in the database with no
+// entry here FAILS verification loudly (never silently skipped).
+const PROMPT_FILES: Record<string, string> = {
+  agent_3301kzecrhn3ea4rvtc06p89z10m: join(__dirname, "..", "agent", "checkmate-group", "system-prompt.md"),
+  agent_client_redacted: join(__dirname, "..", "agent", "sabrina", "system-prompt.md"),
+};
 
 function getRequiredEnv(name: string): string {
   const value = process.env[name]?.trim();
@@ -49,20 +56,50 @@ async function main(): Promise<void> {
     )
     .not("agent_id", "is", null);
   if (error) throw new Error(`businesses lookup failed: ${error.message}`);
-  if (!businesses || businesses.length !== 1) {
-    throw new Error(
-      `expected exactly one business with an agent_id, found ${businesses?.length ?? 0} — per-business verification must replace this script before a second business is added`
-    );
+  if (!businesses || businesses.length === 0) {
+    throw new Error("no businesses with an agent_id found — nothing to verify");
   }
-  const business = businesses[0];
-  if (business.agent_id === null) throw new Error("business has no agent_id");
+
+  let anyFailed = false;
+  for (const business of businesses) {
+    console.log(`\n=== business ${business.business_id} ===`);
+    const failed = await verifyOneBusiness(apiKey, business);
+    if (failed) anyFailed = true;
+  }
+  if (anyFailed) process.exitCode = 1;
+}
+
+type BusinessRow = {
+  business_id: string;
+  agent_id: string | null;
+  approved_agent_version_id: string | null;
+  required_automated_disclosure_phrase: string;
+  greeting: string;
+  calls_recorded: boolean;
+  data_retention_days: number | null;
+};
+
+// Returns true when this business FAILED verification.
+async function verifyOneBusiness(apiKey: string, business: BusinessRow): Promise<boolean> {
+  if (business.agent_id === null) {
+    console.error("FAIL — business has no agent_id");
+    return true;
+  }
+  const promptFile = PROMPT_FILES[business.agent_id];
+  if (promptFile === undefined) {
+    console.error(
+      `FAIL — agent ${business.agent_id} has no entry in PROMPT_FILES (scripts/verify-agent-prompt.ts): add its repo prompt file to the registry`
+    );
+    return true;
+  }
 
   const response = await fetch(`https://api.elevenlabs.io/v1/convai/agents/${business.agent_id}`, {
     headers: { "xi-api-key": apiKey },
     signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) {
-    throw new Error(`ElevenLabs agent fetch failed: HTTP ${response.status}`);
+    console.error(`FAIL — ElevenLabs agent fetch failed: HTTP ${response.status}`);
+    return true;
   }
   const agent = (await response.json()) as Record<string, unknown>;
 
@@ -73,7 +110,7 @@ async function main(): Promise<void> {
     approvedGreeting: business.greeting,
     callsRecorded: business.calls_recorded === true,
     dataRetentionDays: business.data_retention_days ?? 90,
-    repoSpokenPrompt: extractSpokenPrompt(readFileSync(PROMPT_FILE, "utf8")),
+    repoSpokenPrompt: extractSpokenPrompt(readFileSync(promptFile, "utf8")),
   });
 
   const conversationConfig = (agent.conversation_config ?? {}) as Record<string, unknown>;
@@ -96,10 +133,10 @@ async function main(): Promise<void> {
     console.log(
       "PASS — live agent version, prompt content, disclosure greeting, and recording/retention state all match the approved policy."
     );
-    return;
+    return false;
   }
   for (const problem of problems) console.error(`FAIL — ${problem}`);
-  process.exitCode = 1;
+  return true;
 }
 
 main().catch((err) => {
