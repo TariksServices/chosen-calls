@@ -96,6 +96,26 @@ $699/mo · 1,100 min · 3 recipients; Brokerage $1,299/mo · 3,500 min ·
 - Current plan, and a plain-language explanation of what happens at the
   limit
 
+## Daily agent drift-check cron with SMS alert (approved 2026-09-08)
+
+Approved by Tarik after the first real drift catch: on 2026-09-07 a
+lingering "Publish" button in the ElevenLabs dashboard published staged
+UI draft edits (a Gemini-first backup-LLM override) onto Sabrina's
+agent — caught only because verify:agent happened to run the next day.
+Root-cause rules already settled: API patches publish immediately and
+never leave drafts, so any dashboard Publish button holds someone
+ELSE's staged edits and must never be clicked.
+
+Build: a Render cron (daily, same pattern as the notification/
+reconciliation workers) that runs the multi-business live-agent check
+(src/lib/liveAgentConsistency.ts's checkLiveAgentConsistency, which
+verify:agent shares) and texts the operator (OPERATOR_ALERT_PHONE, same
+channel as usage alerts) on any mismatch/error verdict, listing the
+per-business problems. Needs a standing read-scoped ELEVENLABS_API_KEY
+in the cron's env (already required by /health's runtime check).
+Dedupe: don't re-text the identical problem list more than once per
+day — reuse the usage-alert claim/proof pattern if needed.
+
 ## Required go-live step: flip Render's APP_MODE to `production`
 
 Discovered during the 2026-08-26 review: the deployed backend runs with
