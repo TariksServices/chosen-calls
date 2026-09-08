@@ -234,17 +234,27 @@ repeat).
   change request or client #2's onboarding, whichever comes first — a
   quiet-week job (migration + config plumbing + notification-decision
   tests), never a rushed one.
-- **Twilio-fronted call control (parked 2026-09-08 triage — one future
-  project, two features):** (a) automatic minute-cap cutoff (the robust
-  tier of the graceful out-of-minutes design above; the 80%/100%
-  operator texts + `npm run agent:daily-limit -- 0` kill switch are the
-  adequate current tier at one-client volume) and (b) known-caller
-  bypass (ring through to the owner for recognized numbers). Both need
-  the same plumbing — our own Twilio voice webhook in front of
-  ElevenLabs deciding per-call, bridged via SIP — which adds a
-  component, answer latency, and failure modes. Build the plumbing
-  ONCE when either feature earns it (a client near their cap, or a
-  client asking for bypass); never two half-versions.
+- **Twilio-fronted call control — PLUMBING BUILT 2026-09-08** (sooner
+  than the parked plan expected, because Google Voice forced it): the
+  same day's go-live proved GV cannot forward to an auto-answering AI
+  (un-disableable "press 1 to accept"), so the front-of-ElevenLabs
+  Twilio webhook got built as the "keep your number" bridge. Live as
+  POST /webhooks/twilio-frontdoor (commit 359bd8a): per-business
+  frontdoor_number column, X-Twilio-Signature auth, press-1 + bridge
+  by phone dial-out (not SIP — simpler, and caller ID passes through;
+  verified live on the test GV account+15555550143, kept permanently
+  as a linking practice rig). Remaining features now have their home
+  and slot into that route between tenant lookup and the TwiML reply:
+  (a) automatic minute-cap cutoff (the robust tier of the graceful
+  out-of-minutes design above; the 80%/100% operator texts +
+  `npm run agent:daily-limit -- 0` kill switch stay the adequate
+  current tier) — only cuts off front-door calls, so it becomes fully
+  effective once clients' traffic rides the front door; and (b)
+  known-caller bypass (ring through to the owner for recognized
+  numbers). Sabrina's own front-door provisioning is the next concrete
+  step (buy her number, link in her GV via phone-call verification —
+  never SMS, Twilio strips inbound verification codes — screen-calls
+  OFF, forwarding ON, GV caller-ID toggle OFF).
 - Phase 2 of the multi-tenant gate: per-business live-agent checks —
   **runtime check DONE 2026-09-08** (review pass 13:
   AGENT_PROMPT_FILES registry in src/lib/liveAgentConsistency.ts,
