@@ -116,9 +116,14 @@ export default async function CallsPage({
               : `Line: ${businesses[0].phone_number ?? "—"} · Calls, newest first · times in ${timeZone.replace("_", " ")}`}
           </p>
         </div>
-        <form className="logout-form" action="/logout" method="post">
-          <button type="submit">Log out</button>
-        </form>
+        <div>
+          <p className="muted" style={{ textAlign: "right", marginBottom: "0.5rem" }}>
+            <Link href="/settings">Settings</Link>
+          </p>
+          <form className="logout-form" action="/logout" method="post">
+            <button type="submit">Log out</button>
+          </form>
+        </div>
       </header>
 
       {calls.data.length === 0 ? (
