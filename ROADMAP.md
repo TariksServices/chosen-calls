@@ -89,6 +89,23 @@ $699/mo · 1,100 min · 3 recipients; Brokerage $1,299/mo · 3,500 min ·
   primary defense; the same suspend mechanism should be triggerable
   workspace-wide as the last resort.
 
+## Dashboard: calls-list search and filtering (added 2026-09-08)
+
+Worth building once a client has real call volume — with a handful of
+test calls the plain newest-first list is fine, but a client fielding
+real traffic needs to find things:
+
+- Date range filter
+- Caller category filter (buyer / seller / existing client / vendor /
+  wrong number / spam / unclear)
+- Urgency filter (the leads.urgency embed already fetched per row)
+
+Implementation notes for when it happens: filters belong in
+dashboard/lib/queries.ts's listCalls as additional PostgREST clauses
+(never inline .from() in page code — the isolation matrix must keep
+covering the one query surface), driven by URL searchParams so filtered
+views are shareable/bookmarkable and pagination composes with them.
+
 ## Usage page in the dashboard
 
 - Minutes used this month vs. included
