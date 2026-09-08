@@ -5,6 +5,7 @@ import Fastify from "fastify";
 import { getConfigState, getHealthResponse, healthRoutes, initializeConfig } from "./routes/health";
 import { webhookRoutes } from "./routes/webhooks";
 import { publicConsentRoutes } from "./routes/publicConsent";
+import { twilioFrontdoorRoutes } from "./routes/twilioFrontdoor";
 
 const DEFAULT_PORT = 3000;
 const MIN_PORT = 1;
@@ -426,6 +427,15 @@ async function main(): Promise<void> {
   // consent-text match, honeypot, per-IP rate limit). Behind the same
   // onRequest gates as everything else.
   server.register(publicConsentRoutes);
+
+  // Google Voice front-door bridge (2026-09-08): answers a business's
+  // dedicated Twilio number, presses "1" past Google's forwarded-call
+  // prompt, and bridges the caller to that business's ElevenLabs line.
+  // Twilio-signature-authenticated; tenant resolved by the called
+  // number; fail-closed throughout — and behind the same onRequest
+  // gates as everything else (a live-agent drift refuses these calls
+  // too). See src/routes/twilioFrontdoor.ts's header.
+  server.register(twilioFrontdoorRoutes);
 
   if (configState.status === "error") {
     // Only reachable when isLocalEnvironment is true — a deployed or
