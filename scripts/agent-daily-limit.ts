@@ -5,10 +5,15 @@
  * ElevenLabs' per-agent daily CALL cap, the one platform-side knob that
  * can stop a runaway agent today (there is no native monthly limit).
  *
- *   npm run agent:daily-limit -- 0     -> agent answers NO new calls
- *   npm run agent:daily-limit -- 50    -> restore the standing value
- *                                         (50 since update-agent-limits,
- *                                         2026-08-27)
+ *   npm run agent:daily-limit -- 0            -> demo agent answers NO new calls
+ *   npm run agent:daily-limit -- 50           -> restore the demo standing value
+ *   npm run agent:daily-limit -- 0 sabrina    -> kill SABRINA's line
+ *   npm run agent:daily-limit -- 50 sabrina   -> restore Sabrina's line
+ *
+ * Second argument picks the agent (demo | sabrina), defaulting to demo
+ * for backward compatibility with the usage-alert instructions written
+ * before client #1 existed (review 2026-09-08: the kill switch was
+ * hardcoded to the demo agent — unusable for Sabrina's line).
  *
  * Companion to the monthly minute-cap usage alerts
  * (src/lib/usageAlerts.ts): the 100% text tells the operator to run
@@ -45,15 +50,21 @@
 
 import "dotenv/config";
 
-const AGENT_ID = "agent_3301kzecrhn3ea4rvtc06p89z10m";
+const AGENTS: Record<string, string> = {
+  demo: "agent_3301kzecrhn3ea4rvtc06p89z10m",
+  sabrina: "agent_8101m1y03f22fnwb4q5z5vjpa7vm",
+};
 
 async function main(): Promise<void> {
   const raw = process.argv[2]?.trim() ?? "";
   const limit = Number(raw);
-  if (raw === "" || !Number.isInteger(limit) || limit < 0) {
-    console.error("Usage: npm run agent:daily-limit -- <non-negative integer>   (0 = kill switch, 50 = standing value)");
+  const agentLabel = process.argv[3]?.trim().toLowerCase() || "demo";
+  const AGENT_ID = AGENTS[agentLabel];
+  if (raw === "" || !Number.isInteger(limit) || limit < 0 || AGENT_ID === undefined) {
+    console.error("Usage: npm run agent:daily-limit -- <non-negative integer> [demo|sabrina]   (0 = kill switch; default agent: demo)");
     process.exit(1);
   }
+  console.log(`target agent: ${agentLabel} (${AGENT_ID})`);
 
   const adminKey = process.env.ELEVENLABS_ADMIN_API_KEY?.trim() ?? "";
   if (adminKey === "") {
