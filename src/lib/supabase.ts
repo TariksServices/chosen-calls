@@ -321,6 +321,12 @@ export type BusinessesRow = {
   // tenant (fail-safe). Urgency-labeling only, so deliberately
   // excluded from APPROVED_CONFIG_SIGNED_FIELDS.
   team_lead_name: string | null;
+  // Dedicated Twilio "front-door" number (20260908180000) — the number
+  // this business's Google Voice forwards to; the twilio-frontdoor
+  // webhook bridges its calls to phone_number (the ElevenLabs line).
+  // NULL = no front-door provisioned. Routing plumbing, so deliberately
+  // excluded from APPROVED_CONFIG_SIGNED_FIELDS (see the migration).
+  frontdoor_number: string | null;
   // Multi-tenant approved-config signature (20260825100000): HMAC over
   // the security-critical fields, env-keyed. NULL = business not
   // approved; every use site fail-closes for it alone.
@@ -355,6 +361,7 @@ export type BusinessesInsert = Omit<
   | "recording_legal_review_approved_fingerprint"
   | "monthly_minute_cap"
   | "team_lead_name"
+  | "frontdoor_number"
   | "approved_config_signature"
   | "approved_config_signed_at"
   | "data_retention_days"
@@ -385,6 +392,7 @@ export type BusinessesInsert = Omit<
       | "recording_legal_review_approved_fingerprint"
       | "monthly_minute_cap"
   | "team_lead_name"
+      | "frontdoor_number"
       | "approved_config_signature"
       | "approved_config_signed_at"
       | "data_retention_days"
