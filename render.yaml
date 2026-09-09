@@ -96,3 +96,20 @@ services:
       - fromGroup: checkmate-backend-env
       - key: NODE_ENV
         value: production
+
+  # Daily live-agent drift check with operator SMS alert (approved
+  # 2026-09-08 after the dashboard-Publish drift incident). Runs the same
+  # multi-business consistency check the request gate enforces and texts
+  # OPERATOR_ALERT_PHONE on any mismatch or check failure; exits nonzero
+  # on drift so the run shows failed here too. 12:30 UTC = 08:30 US
+  # Eastern — lands with the operator's morning, not overnight.
+  - type: cron
+    name: checkmate-agent-drift-check
+    runtime: node
+    schedule: "30 12 * * *"
+    buildCommand: npm ci --include=dev
+    startCommand: npm run drift:check
+    envVars:
+      - fromGroup: checkmate-backend-env
+      - key: NODE_ENV
+        value: production

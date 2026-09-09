@@ -467,7 +467,10 @@ export async function getCachedLiveAgentConsistency(params: {
   return result;
 }
 
-async function checkLiveAgentConsistency(params: {
+// Exported (2026-09-09) for the daily drift-check cron
+// (scripts/check-agent-drift.ts via src/lib/agentDriftAlert.ts): a fresh
+// process wants a fresh verdict, never the 10-minute cache below.
+export async function checkLiveAgentConsistency(params: {
   supabase: SupabaseClient<Database>;
   apiKey: string | null;
   fetchImpl?: typeof fetch;
