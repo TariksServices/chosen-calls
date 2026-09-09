@@ -113,7 +113,14 @@ views are shareable/bookmarkable and pagination composes with them.
 - Current plan, and a plain-language explanation of what happens at the
   limit
 
-## Daily agent drift-check cron with SMS alert (approved 2026-09-08)
+## Daily agent drift-check cron with SMS alert — DONE 2026-09-09 (approved 2026-09-08)
+
+**Built:** src/lib/agentDriftAlert.ts + scripts/check-agent-drift.ts,
+Render cron `checkmate-agent-drift-check` daily 12:30 UTC (08:30 ET).
+Texts OPERATOR_ALERT_PHONE on any mismatch OR check-error verdict
+(per-business names, not ids); dedupes the identical problem list for
+24h via operational_state; exits nonzero on drift so the cron run shows
+failed in Render as a second signal. Original spec kept below.
 
 Approved by Tarik after the first real drift catch: on 2026-09-07 a
 lingering "Publish" button in the ElevenLabs dashboard published staged
