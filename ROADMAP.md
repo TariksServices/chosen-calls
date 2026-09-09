@@ -262,6 +262,20 @@ repeat).
   step (buy her number, link in her GV via phone-call verification —
   never SMS, Twilio strips inbound verification codes — screen-calls
   OFF, forwarding ON, GV caller-ID toggle OFF).
+- **Parked from review pass 14 (2026-09-09, Tarik's triage):**
+  (14) `create:dashboard-user` silently adopts a pre-existing auth user
+  for the email — with public /signup a stranger could pre-register a
+  client's address; add a `--reuse` flag and print created_at /
+  email_confirmed_at. (15) The self-number guard in postCallProcessing
+  only knows the ElevenLabs line, not the client's Google Voice number —
+  needs a per-business public-number column. (16) The three repaired
+  SQL tests (retention_purge, storage_preference_purge,
+  concurrent_settings_race) still hash the old 5-field recording
+  fingerprint and seed businesses without phone numbers — fix alongside
+  the pending live DB test run. (18) Minor: `Number(raw)` in the kill
+  switch accepts `1e2`; the grant audit ignores `PUBLIC`;
+  update-agent-turn should compare all agents before patching any;
+  "12:30 UTC = 08:30 ET" is EDT-only.
 - Phase 2 of the multi-tenant gate: per-business live-agent checks —
   **runtime check DONE 2026-09-08** (review pass 13:
   AGENT_PROMPT_FILES registry in src/lib/liveAgentConsistency.ts,
