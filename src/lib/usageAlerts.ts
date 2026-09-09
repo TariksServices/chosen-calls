@@ -42,6 +42,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./supabase";
 import { boundSmsBody, type SmsProvider } from "./notificationProviders";
+import { killSwitchLabelForAgent } from "./agentLabels";
 
 export type UsageAlertThreshold = 80 | 100;
 export const USAGE_ALERT_THRESHOLDS: readonly UsageAlertThreshold[] = [80, 100];
@@ -56,6 +57,10 @@ export type CappedBusiness = {
   business_id: string;
   name: string;
   monthly_minute_cap: number;
+  // Which ElevenLabs agent answers this business — resolved to the
+  // kill-switch label in the 100% text (review pass 14). null = no
+  // agent provisioned.
+  agent_id: string | null;
 };
 
 export type ThresholdState = {
@@ -150,6 +155,11 @@ export function composeUsageAlertSms(args: {
   capMinutes: number;
   threshold: UsageAlertThreshold;
   monthKey: string;
+  // The `npm run agent:daily-limit -- 0 <label>` label for THIS
+  // business's agent (src/lib/agentLabels.ts). null = unregistered:
+  // the text must then say so rather than print a command whose
+  // default target is the demo agent (review pass 14, finding 2).
+  killSwitchLabel: string | null;
 }): string {
   const used = Math.round(args.usedMinutes);
   const percent = Math.floor((args.usedMinutes / args.capMinutes) * 100);
@@ -158,7 +168,9 @@ export function composeUsageAlertSms(args: {
   ];
   if (args.threshold === 100) {
     lines.push(
-      "Cap reached — the agent is STILL ANSWERING (alerts don't cut off calls). To stop it: npm run agent:daily-limit -- 0 (restore later with -- 50)."
+      args.killSwitchLabel !== null
+        ? `Cap reached — the agent is STILL ANSWERING (alerts don't cut off calls). To stop it: npm run agent:daily-limit -- 0 ${args.killSwitchLabel} (restore later with -- 50 ${args.killSwitchLabel}).`
+        : "Cap reached — the agent is STILL ANSWERING (alerts don't cut off calls). This business's agent has NO kill-switch label registered: add it to src/lib/agentLabels.ts, then npm run agent:daily-limit -- 0 <label>. Do NOT run the command without a label — that targets the demo agent."
     );
   } else {
     lines.push("Nothing stops at 100% — this is the heads-up so the cap never surprises you.");
@@ -175,7 +187,7 @@ export function createSupabaseUsageAlertStore(client: SupabaseClient<Database>):
     async listCappedBusinesses() {
       const { data, error } = await client
         .from("businesses")
-        .select("business_id, name, monthly_minute_cap")
+        .select("business_id, name, monthly_minute_cap, agent_id")
         .not("monthly_minute_cap", "is", null);
       if (error) throw new Error(`usage alerts: businesses read failed: ${error.message}`);
       return (data ?? []).filter(
@@ -389,6 +401,7 @@ export async function runUsageAlertPass(args: {
           capMinutes: business.monthly_minute_cap,
           threshold: send.threshold,
           monthKey,
+          killSwitchLabel: killSwitchLabelForAgent(business.agent_id),
         });
         const result = await args.sms.send({
           to: args.operatorPhone,

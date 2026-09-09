@@ -33,11 +33,15 @@
  *   - Missing TWILIO_AUTH_TOKEN, a failed lookup, or a business row
  *     with no usable ElevenLabs line all fail closed: the caller gets a
  *     rejection, not a bridge to somewhere half-configured.
- *   - The global onRequest gates in src/index.ts run before this route
- *     like every other: invalid config, unreachable Supabase, or a
- *     proven live-agent drift refuse the request (503) — during drift a
- *     front-door call fails rather than bridging to an unapproved agent.
- *     That is deliberate, same posture as the webhook pipeline.
+ *   - The config and Supabase gates in src/index.ts run before this
+ *     route like every other. The LIVE-AGENT DRIFT gate does NOT
+ *     (review pass 14, 2026-09-09): this route is in the path of a
+ *     ringing call and Twilio abandons it at 15 s, while the drift check
+ *     can spend 15 s per agent on a slow ElevenLabs API — a lost live
+ *     lead with no redelivery. Blocking here protected nothing: a
+ *     direct call to the same agent line is answered under drift
+ *     regardless, and this route touches no caller data — the webhook
+ *     pipeline behind it is where drift fail-closes.
  *
  * Approved-config signature: deliberately NOT checked here. This route
  * never reads or writes caller data — it only decides which wire a call

@@ -359,7 +359,19 @@ async function main(): Promise<void> {
     // LIVE-AGENT check (still single-agent until its own per-business
     // phase): a proven mismatch must stop processing, not just degrade
     // /health.
-    if (pathname !== "/health" && state.status === "ok" && supabaseReadiness.status === "ok") {
+    // Review pass 14 (2026-09-09): the Google Voice front door is EXEMPT
+    // from the live-agent drift gate. That route sits in the path of a
+    // ringing call (Twilio abandons the call at 15 s), and the check
+    // below can spend up to 15 s PER AGENT on a slow ElevenLabs API —
+    // a lost live lead, with no redelivery, exactly in the "transient
+    // error" case the gate itself promises to tolerate. Blocking it
+    // protected nothing anyway: a direct call to the same agent line is
+    // answered under drift regardless (ElevenLabs answers those without
+    // us), and the route reads/writes no caller data — the webhook
+    // pipeline behind it is where drift fail-closes. The config and
+    // Supabase gates above still apply to it.
+    const exemptFromLiveAgentGate = pathname === "/webhooks/twilio-frontdoor";
+    if (pathname !== "/health" && !exemptFromLiveAgentGate && state.status === "ok" && supabaseReadiness.status === "ok") {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { readinessGateRequired } = require("./config/config");

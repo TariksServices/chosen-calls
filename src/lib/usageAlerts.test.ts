@@ -70,23 +70,42 @@ describe("composeUsageAlertSms", () => {
       capMinutes: 100,
       threshold: 80,
       monthKey: "2026-09",
+      killSwitchLabel: "demo",
     });
     expect(body).toContain("Harborview Realty (demo) has used 82 of 100 included minutes (82%) for Sep 2026");
     expect(body).toContain("Nothing stops at 100%");
     expect(body.split("\n").at(-1)).toBe("Reply STOP to opt out.");
   });
 
-  it("100% text carries the kill-switch command", () => {
+  it("100% text carries the kill-switch command FOR THIS BUSINESS'S AGENT (review pass 14: a label-less command targets the demo agent)", () => {
     const body = composeUsageAlertSms({
       businessName: "Sabrina Realty",
       usedMinutes: 104,
       capMinutes: 100,
       threshold: 100,
       monthKey: "2026-09",
+      killSwitchLabel: "sabrina",
     });
     expect(body).toContain("Cap reached");
-    expect(body).toContain("npm run agent:daily-limit -- 0");
+    expect(body).toContain("npm run agent:daily-limit -- 0 sabrina");
+    expect(body).toContain("-- 50 sabrina");
+    expect(body).not.toMatch(/-- 0(?! sabrina)/);
     expect(body.split("\n").at(-1)).toBe("Reply STOP to opt out.");
+  });
+
+  it("100% text for an unregistered agent refuses to print a label-less command", () => {
+    const body = composeUsageAlertSms({
+      businessName: "New Client",
+      usedMinutes: 104,
+      capMinutes: 100,
+      threshold: 100,
+      monthKey: "2026-09",
+      killSwitchLabel: null,
+    });
+    expect(body).toContain("NO kill-switch label registered");
+    expect(body).toContain("src/lib/agentLabels.ts");
+    expect(body).not.toContain("-- 0 (");
+    expect(body).toContain("Do NOT run the command without a label");
   });
 
   it("floors the percent so 79.6% can never print as 80%", () => {
@@ -96,6 +115,7 @@ describe("composeUsageAlertSms", () => {
       capMinutes: 100,
       threshold: 80,
       monthKey: "2026-09",
+      killSwitchLabel: null,
     });
     expect(body).toContain("(79%)");
   });
@@ -199,6 +219,7 @@ const demoBusiness: CappedBusiness = {
   business_id: "biz-demo",
   name: "Harborview Realty (demo)",
   monthly_minute_cap: 100,
+  agent_id: "agent_3301kzecrhn3ea4rvtc06p89z10m",
 };
 
 const passArgs = { operatorPhone: "+15551230000", log: silentLog, now: NOW };
@@ -309,7 +330,7 @@ describe("runUsageAlertPass", () => {
   });
 
   it("one business erroring does not block the others", async () => {
-    const broken: CappedBusiness = { business_id: "biz-broken", name: "Broken", monthly_minute_cap: 100 };
+    const broken: CappedBusiness = { business_id: "biz-broken", name: "Broken", monthly_minute_cap: 100, agent_id: null };
     const store = makeStore({
       businesses: [broken, demoBusiness],
       minutes: { "biz-demo": 90 },
