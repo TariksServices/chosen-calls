@@ -49,19 +49,18 @@
  */
 
 import "dotenv/config";
-
-const AGENTS: Record<string, string> = {
-  demo: "agent_3301kzecrhn3ea4rvtc06p89z10m",
-  sabrina: "agent_client_redacted",
-};
+import { AGENT_KILL_SWITCH_LABELS, agentIdForKillSwitchLabel } from "../src/lib/agentLabels";
 
 async function main(): Promise<void> {
   const raw = process.argv[2]?.trim() ?? "";
   const limit = Number(raw);
   const agentLabel = process.argv[3]?.trim().toLowerCase() || "demo";
-  const AGENT_ID = AGENTS[agentLabel];
-  if (raw === "" || !Number.isInteger(limit) || limit < 0 || AGENT_ID === undefined) {
-    console.error("Usage: npm run agent:daily-limit -- <non-negative integer> [demo|sabrina]   (0 = kill switch; default agent: demo)");
+  // Labels come from the shared registry (src/lib/agentLabels.ts) so the
+  // 100% usage text and this script can never disagree about a name.
+  const AGENT_ID = agentIdForKillSwitchLabel(agentLabel);
+  if (raw === "" || !Number.isInteger(limit) || limit < 0 || AGENT_ID === null) {
+    const labels = Object.values(AGENT_KILL_SWITCH_LABELS).join("|");
+    console.error(`Usage: npm run agent:daily-limit -- <non-negative integer> [${labels}]   (0 = kill switch; default agent: demo)`);
     process.exit(1);
   }
   console.log(`target agent: ${agentLabel} (${AGENT_ID})`);

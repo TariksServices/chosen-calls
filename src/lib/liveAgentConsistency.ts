@@ -336,6 +336,11 @@ export function liveAgentStateBlocks(result: LiveAgentConsistencyResult, nowMs =
 // cycle or two.
 const LIVE_AGENT_CACHE_TTL_MS = 10 * 60_000;
 let liveAgentCache: { at: number; result: LiveAgentConsistencyResult } | null = null;
+// In-flight dedupe (review pass 14): concurrent callers past the TTL
+// (a Render health probe plus a real request) previously each ran their
+// own full check — each paying the sequential per-agent fetch latency.
+// One refresh now serves every caller that arrives while it runs.
+let liveAgentInFlight: Promise<LiveAgentConsistencyResult> | null = null;
 // Keyed by prompt-file path (one entry per registered agent). null =
 // the file was tried and is unavailable in this deployment.
 const cachedRepoPrompts = new Map<string, string | null>();
@@ -351,6 +356,7 @@ const STREAK_KEY = "live_agent_check_error_streak";
 
 export function resetLiveAgentConsistencyForTests(): void {
   liveAgentCache = null;
+  liveAgentInFlight = null;
   cachedRepoPrompts.clear();
   errorStreakSinceMs = null;
 }
@@ -462,9 +468,18 @@ export async function getCachedLiveAgentConsistency(params: {
   if (liveAgentCache !== null && now - liveAgentCache.at < LIVE_AGENT_CACHE_TTL_MS) {
     return liveAgentCache.result;
   }
-  const result = await checkLiveAgentConsistency(params);
-  liveAgentCache = { at: now, result };
-  return result;
+  if (liveAgentInFlight !== null) {
+    return liveAgentInFlight;
+  }
+  liveAgentInFlight = checkLiveAgentConsistency(params)
+    .then((result) => {
+      liveAgentCache = { at: now, result };
+      return result;
+    })
+    .finally(() => {
+      liveAgentInFlight = null;
+    });
+  return liveAgentInFlight;
 }
 
 // Exported (2026-09-09) for the daily drift-check cron
