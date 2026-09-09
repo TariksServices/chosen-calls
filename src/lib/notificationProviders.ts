@@ -196,10 +196,10 @@ export function createTwilioSmsProvider(
   // endpoint via Basic auth while being individually revocable and not
   // granting full account control the way the Auth Token does. The
   // Account SID stays — it addresses the account in the URL; only the
-  // AUTHENTICATING credential changed. The Auth Token is no longer read
-  // from the environment anywhere in this codebase; its one remaining
-  // use is ElevenLabs' number-import form, entered there directly from
-  // the Twilio console.
+  // AUTHENTICATING credential changed. The Auth Token is read by exactly
+  // ONE place — src/routes/twilioFrontdoor.ts (TWILIO_AUTH_TOKEN,
+  // 2026-09-08), because Twilio signs its webhooks with the Auth Token
+  // and nothing else — never by any API call in this codebase.
   const apiKeySid = requiredCredential(env, "TWILIO_API_KEY_SID", "Twilio SMS");
   const apiKeySecret = requiredCredential(env, "TWILIO_API_KEY_SECRET", "Twilio SMS");
   const fromNumber = requiredCredential(env, "TWILIO_PHONE_NUMBER", "Twilio SMS");

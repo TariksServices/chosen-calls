@@ -39,6 +39,15 @@ export const APPROVED_CONFIG_SIGNED_FIELDS = [
   "required_automated_disclosure_phrase",
   "calls_recorded",
   "recording_legal_review_confirmed",
+  // Routing fields (review pass 14, 2026-09-09): without these a
+  // database-only writer could re-point a tenant's agent_id — another
+  // tenant's calls landing in this row, texted to its still-validly-
+  // signed recipients — or bless any agent version without touching a
+  // signed column. Arming a version therefore re-signs
+  // (src/lib/armAgentVersion.ts is the only sanctioned writer).
+  "agent_id",
+  "approved_agent_version_id",
+  "approved_agent_environment",
 ] as const;
 
 export type SignableBusinessRow = {
@@ -55,6 +64,9 @@ export type SignableBusinessRow = {
   required_automated_disclosure_phrase: string | null;
   calls_recorded: boolean | null;
   recording_legal_review_confirmed: boolean | null;
+  agent_id: string | null;
+  approved_agent_version_id: string | null;
+  approved_agent_environment: string | null;
 };
 
 export type SignedBusinessRow = SignableBusinessRow & {
@@ -64,7 +76,7 @@ export type SignedBusinessRow = SignableBusinessRow & {
 // Exactly the columns verification needs — use in every .select() that
 // feeds verifyBusinessSignature so call sites can't drift.
 export const SIGNED_BUSINESS_SELECT =
-  "business_id, greeting, notification_recipient_phone, notification_recipient_email, notification_channels, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed, approved_config_signature";
+  "business_id, greeting, notification_recipient_phone, notification_recipient_email, notification_channels, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed, agent_id, approved_agent_version_id, approved_agent_environment, approved_config_signature";
 
 // JSON-encoded, deliberately: naive string concatenation would let a
 // crafted field VALUE containing "|field=" shift bytes across field

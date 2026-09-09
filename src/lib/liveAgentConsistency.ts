@@ -485,6 +485,25 @@ export async function getCachedLiveAgentConsistency(params: {
 // Exported (2026-09-09) for the daily drift-check cron
 // (scripts/check-agent-drift.ts via src/lib/agentDriftAlert.ts): a fresh
 // process wants a fresh verdict, never the 10-minute cache below.
+//
+// Verdict rules (review pass 14, 2026-09-09 — previously the loop
+// RETURNED on the first unfetchable agent, discarding any other
+// business's already-proven mismatch and reporting the whole check as
+// a "transient error" the gate tolerates for 6h; and a 404 — a deleted
+// or mistyped agent_id, which never self-heals — counted as transient):
+//   - EVERY business is evaluated before a verdict is chosen.
+//   - Any proven problem on any business => "mismatch" (blocks
+//     immediately); fetch failures on other businesses ride along as
+//     problems so nothing is hidden behind them.
+//   - No proven problem but at least one fetch failure => "error"
+//     (credential if any failure was 401/403, else transient) — the
+//     check could not reach a verdict for everyone.
+//   - A 404 on an agent is a PROBLEM, not a fetch failure.
+//   - The phone number each business answers on must be assigned to
+//     THAT business's agent in the ElevenLabs workspace (finding 5: a
+//     dashboard reassignment to an unapproved agent copy left every
+//     check green while callers were answered by the copy and their
+//     webhooks dropped as "unrecognized agent").
 export async function checkLiveAgentConsistency(params: {
   supabase: SupabaseClient<Database>;
   apiKey: string | null;
@@ -505,27 +524,74 @@ export async function checkLiveAgentConsistency(params: {
   const { data: businesses, error } = await supabase
     .from("businesses")
     .select(
-      "business_id, agent_id, approved_agent_version_id, required_automated_disclosure_phrase, greeting, calls_recorded, data_retention_days"
+      "business_id, agent_id, phone_number, approved_agent_version_id, required_automated_disclosure_phrase, greeting, calls_recorded, data_retention_days"
     )
     .not("agent_id", "is", null);
   if (error) {
     return errorResult(`businesses lookup failed: ${error.message}`, false);
   }
-  // Multi-business (review pass 13, 2026-09-08): EVERY business with an
-  // agent_id is verified against ITS OWN agent and registered prompt
-  // file — the previous exactly-one requirement would have permanently
-  // errored (and, in a gated environment, blocked all processing after
-  // the grace window) the moment the second tenant existed. Zero
-  // businesses remains an error: nothing is approved to answer calls.
   if (!businesses || businesses.length === 0) {
     return errorResult("no businesses with an agent_id found — nothing is approved to answer calls", false);
   }
 
   const allProblems: string[] = [];
+  const fetchFailures: { message: string; credential: boolean }[] = [];
+  const headers = { "xi-api-key": apiKey };
+
+  // Number -> assigned agent, from the workspace's phone-number list.
+  // null map = the list could not be fetched (recorded as a failure).
+  let assignedAgentByNumber: Map<string, string | null> | null = null;
+  try {
+    const response = await fetchImpl(`${ELEVENLABS_API_BASE}/v1/convai/phone-numbers`, {
+      headers,
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+      const credentialFailure = response.status === 401 || response.status === 403;
+      fetchFailures.push({
+        message: `ElevenLabs phone-number list fetch failed: HTTP ${response.status}${credentialFailure ? " — API key revoked/expired/underprivileged (operator credential error, no grace window)" : ""} — number-to-agent binding unverifiable`,
+        credential: credentialFailure,
+      });
+    } else {
+      const body = (await response.json()) as unknown;
+      const list = Array.isArray(body)
+        ? body
+        : Array.isArray((body as { phone_numbers?: unknown } | null)?.phone_numbers)
+          ? ((body as { phone_numbers: unknown[] }).phone_numbers)
+          : null;
+      if (list === null) {
+        fetchFailures.push({
+          message: "ElevenLabs phone-number list response was not a list — number-to-agent binding unverifiable",
+          credential: false,
+        });
+      } else {
+        assignedAgentByNumber = new Map();
+        for (const entry of list) {
+          if (typeof entry !== "object" || entry === null) continue;
+          const record = entry as Record<string, unknown>;
+          const number = typeof record.phone_number === "string" ? record.phone_number : null;
+          if (number === null) continue;
+          const assignedAgent = record.assigned_agent;
+          const assigned =
+            typeof assignedAgent === "object" && assignedAgent !== null
+              ? (assignedAgent as Record<string, unknown>).agent_id
+              : record.agent_id;
+          assignedAgentByNumber.set(number, typeof assigned === "string" ? assigned : null);
+        }
+      }
+    }
+  } catch (err) {
+    fetchFailures.push({
+      message: `ElevenLabs phone-number list fetch threw: ${err instanceof Error ? err.message : String(err)} — number-to-agent binding unverifiable`,
+      credential: false,
+    });
+  }
+
   for (const businessRaw of businesses) {
     const business = businessRaw as unknown as {
       business_id: string;
       agent_id: string | null;
+      phone_number: string | null;
       approved_agent_version_id: string | null;
       required_automated_disclosure_phrase: string | null;
       greeting: string | null;
@@ -540,29 +606,30 @@ export async function checkLiveAgentConsistency(params: {
     let agent: Record<string, unknown>;
     try {
       const response = await fetchImpl(`${ELEVENLABS_API_BASE}/v1/convai/agents/${business.agent_id}`, {
-        headers: { "xi-api-key": apiKey },
+        headers,
         signal: AbortSignal.timeout(15_000),
       });
-      if (!response.ok) {
-        // 401/403 are OPERATOR-CREDENTIAL failures (revoked/expired/wrong
-        // key) — they don't self-heal, so no grace window (sixth pass).
-        // Everything else (5xx, 429, weird statuses) is treated as
-        // transient. Any ONE agent being unfetchable makes the whole
-        // check unable to reach a verdict — the blind streak keeps
-        // running (a per-business partial verdict would let one broken
-        // agent hide behind another's PASS).
-        const credentialFailure = response.status === 401 || response.status === 403;
-        return errorResult(
-          `ElevenLabs agent fetch failed for business ${business.business_id} (${business.agent_id}): HTTP ${response.status}${credentialFailure ? " — API key revoked/expired/underprivileged (operator credential error, no grace window)" : ""}`,
-          credentialFailure
+      if (response.status === 404) {
+        allProblems.push(
+          `business ${business.business_id}: agent ${business.agent_id} does not exist on ElevenLabs (HTTP 404) — deleted, or the row's agent_id is wrong; this never self-heals`
         );
+        continue;
+      }
+      if (!response.ok) {
+        const credentialFailure = response.status === 401 || response.status === 403;
+        fetchFailures.push({
+          message: `ElevenLabs agent fetch failed for business ${business.business_id} (${business.agent_id}): HTTP ${response.status}${credentialFailure ? " — API key revoked/expired/underprivileged (operator credential error, no grace window)" : ""}`,
+          credential: credentialFailure,
+        });
+        continue;
       }
       agent = (await response.json()) as Record<string, unknown>;
     } catch (err) {
-      return errorResult(
-        `ElevenLabs agent fetch threw for business ${business.business_id} (${business.agent_id}): ${err instanceof Error ? err.message : String(err)}`,
-        false
-      );
+      fetchFailures.push({
+        message: `ElevenLabs agent fetch threw for business ${business.business_id} (${business.agent_id}): ${err instanceof Error ? err.message : String(err)}`,
+        credential: false,
+      });
+      continue;
     }
 
     const promptFile = AGENT_PROMPT_FILES[business.agent_id];
@@ -586,10 +653,38 @@ export async function checkLiveAgentConsistency(params: {
       repoSpokenPrompt: promptFile === undefined ? null : repoSpokenPrompt(promptFile),
     });
     allProblems.push(...problems.map((problem) => `business ${business.business_id}: ${problem}`));
+
+    const phoneNumber = typeof business.phone_number === "string" ? business.phone_number.trim() : "";
+    if (phoneNumber !== "" && assignedAgentByNumber !== null) {
+      const assigned = assignedAgentByNumber.get(phoneNumber);
+      if (assigned === undefined) {
+        allProblems.push(
+          `business ${business.business_id}: phone number ${phoneNumber} is not in the ElevenLabs workspace — callers to this business's line are not reaching its approved agent`
+        );
+      } else if (assigned !== business.agent_id) {
+        allProblems.push(
+          `business ${business.business_id}: phone number ${phoneNumber} is assigned to agent ${String(assigned)}, NOT this business's approved agent ${business.agent_id} — callers are being answered by an unapproved agent`
+        );
+      }
+    }
   }
 
-  // The check RAN to a real verdict for every business — the blind
-  // streak is over either way, in memory AND in the durable copy.
+  if (allProblems.length > 0) {
+    // A proven problem IS a verdict — the blind streak is over, in
+    // memory AND in the durable copy. Fetch failures are listed too so
+    // an unreachable agent can never hide behind the verdict.
+    await clearErrorStreak(supabase);
+    return {
+      status: "mismatch",
+      problems: [...allProblems, ...fetchFailures.map((failure) => `check incomplete: ${failure.message}`)],
+    };
+  }
+  if (fetchFailures.length > 0) {
+    return errorResult(
+      fetchFailures.map((failure) => failure.message).join("; "),
+      fetchFailures.some((failure) => failure.credential)
+    );
+  }
   await clearErrorStreak(supabase);
-  return allProblems.length === 0 ? { status: "ok" } : { status: "mismatch", problems: allProblems };
+  return { status: "ok" };
 }

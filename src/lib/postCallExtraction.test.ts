@@ -462,6 +462,28 @@ describe("resolveCallbackReason — fail safe to unclear", () => {
         }).wasValidExtraction
       ).toBe(false);
     });
+
+    it("a name ending in punctuation still matches — lookarounds, not \\b (review pass 14)", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "callback_from_bo" }));
+      for (const [teamLeadName, summary] of [
+        ["Bo Jr.", "Caller says Bo Jr. asked them to call back today."],
+        ["A.J.", "Caller is returning A.J.'s call from this morning."],
+        ["Sabrina", "Caller was told by Sabrina to call back."],
+      ] as const) {
+        expect(
+          resolveCallbackReason(results, "buyer", { ...noEvidence, teamLeadName, transcriptSummary: summary }).wasValidExtraction,
+          `${teamLeadName}: ${summary}`
+        ).toBe(true);
+      }
+      // Still not glued to a longer word: "Bo" must not match "Bob".
+      expect(
+        resolveCallbackReason(results, "buyer", {
+          ...noEvidence,
+          teamLeadName: "Bo",
+          transcriptSummary: "Caller says Bob asked them to call back.",
+        }).wasValidExtraction
+      ).toBe(false);
+    });
   });
 });
 

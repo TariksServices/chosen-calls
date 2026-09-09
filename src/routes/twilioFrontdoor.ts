@@ -117,7 +117,10 @@ export async function twilioFrontdoorRoutes(
         ({ verifyTwilioSignature } = require("../lib/twilioSignature"));
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         ({ supabase } = require("../lib/supabase"));
-        twilioAuthToken = process.env.TWILIO_AUTH_TOKEN ?? "";
+        // Trimmed (review pass 14): a trailing space/newline pasted into
+        // the env would otherwise fail EVERY real call closed as a
+        // "signature mismatch" that reads like an attack, not a typo.
+        twilioAuthToken = (process.env.TWILIO_AUTH_TOKEN ?? "").trim();
       }
     } catch (err) {
       log.error(

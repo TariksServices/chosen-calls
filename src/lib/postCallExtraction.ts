@@ -504,19 +504,24 @@ export function buildTeamLeadEvidenceRegex(teamLeadName: string | null): RegExp 
     return cached;
   }
   const n = escapeRegExp(name);
+  // The name is bounded with lookarounds, NOT \b (review pass 14): \b
+  // after a name ending in a non-word character ("Bo Jr.", "A.J.")
+  // demands a word character next, so "Bo Jr. asked me to call" could
+  // never match and the urgent-callback path was structurally dead for
+  // such a name. (?<!\w)…(?!\w) means "not glued to another word".
   const regex = new RegExp(
     [
       // The lead as the actor: "<name> asked/requested/told/called/left a message..."
-      String.raw`\b${n}\b[^.!?]{0,60}\b(asked|asking|requested|requesting|told|said to call|wants|wanted|left|calls?|called|calling|texted|messaged|instructed|reached out)\b`,
+      String.raw`(?<!\w)${n}(?!\w)[^.!?]{0,60}\b(asked|asking|requested|requesting|told|said to call|wants|wanted|left|calls?|called|calling|texted|messaged|instructed|reached out)\b`,
       // Returning their call: "returning <name>'s call", "returning a call from <name>"
-      String.raw`\breturn(?:s|ed|ing)?\b[^.!?]{0,40}\b${n}(?:'s)?\b`,
+      String.raw`\breturn(?:s|ed|ing)?\b[^.!?]{0,40}(?<!\w)${n}(?:'s)?(?!\w)`,
       // A call/callback/message/voicemail/request FROM the lead
-      String.raw`\b(calls?|callback|call back|message|voicemail|request)\b[^.!?]{0,40}\bfrom\b[^.!?]{0,20}\b${n}\b`,
+      String.raw`\b(calls?|callback|call back|message|voicemail|request)\b[^.!?]{0,40}\bfrom\b[^.!?]{0,20}(?<!\w)${n}(?!\w)`,
       // The lead's call/request/message/voicemail; on their behalf
-      String.raw`\b${n}'?s\b[^.!?]{0,20}\b(calls?|callback|request|message|voicemail|behalf|instructions?)\b`,
+      String.raw`(?<!\w)${n}'?s(?!\w)[^.!?]{0,20}\b(calls?|callback|request|message|voicemail|behalf|instructions?)\b`,
       // Passive: "was asked/told/requested/instructed by <name>"
-      String.raw`\b(asked|told|requested|instructed)\b[^.!?]{0,30}\bby\b[^.!?]{0,10}\b${n}\b`,
-      String.raw`\bon behalf of\b[^.!?]{0,10}\b${n}\b`,
+      String.raw`\b(asked|told|requested|instructed)\b[^.!?]{0,30}\bby\b[^.!?]{0,10}(?<!\w)${n}(?!\w)`,
+      String.raw`\bon behalf of\b[^.!?]{0,10}(?<!\w)${n}(?!\w)`,
     ].join("|"),
     "i"
   );

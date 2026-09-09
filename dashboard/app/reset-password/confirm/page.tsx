@@ -1,17 +1,23 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { createSupabaseBrowserClient } from "../../../lib/supabase/client";
 
-// Landed on from the emailed reset link. Two supported arrivals:
-//   1. token_hash + type=recovery in the query string (our customized
-//      email template): the token is redeemed ONLY inside the submit
-//      handler — an email scanner prefetching the link consumes
-//      nothing, which is the whole point (Gmail's link scanner was
-//      eating the default one-time links before the user could click).
-//   2. The Supabase default flow, where the visitor already arrives
-//      with a recovery session: updateUser alone suffices.
+// Landed on from the emailed reset link: token_hash + type=recovery in
+// the query string (our customized email template). The token is
+// redeemed ONLY inside the submit handler — an email scanner
+// prefetching the link consumes nothing (Gmail's link scanner was
+// eating the default one-time links before the user could click).
+//
+// Review pass 14 (2026-09-09): this page acts ONLY when it holds a
+// recovery token. It used to also accept "the visitor already has a
+// session" and call updateUser directly — which let anyone at an
+// unlocked laptop (or holding a stolen cookie) set a new password
+// without knowing the current one and then sign the real owner's other
+// devices out. The signed-in path is /settings, which re-authenticates
+// with the current password first.
 export default function ResetPasswordConfirmPage() {
   return (
     <Suspense>
@@ -23,9 +29,26 @@ export default function ResetPasswordConfirmPage() {
 function ResetPasswordConfirmForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const tokenHash = searchParams.get("token_hash");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  if (tokenHash === null || tokenHash.trim() === "") {
+    return (
+      <main>
+        <h1>Choose a new password</h1>
+        <p className="notice">
+          This page only works from the link in a password-reset email.
+        </p>
+        <p className="muted">
+          Signed in and want to change your password? Use <Link href="/settings">Settings</Link>{" "}
+          (it asks for your current password first). Forgot it?{" "}
+          <Link href="/reset-password">Request a reset link</Link>.
+        </p>
+      </main>
+    );
+  }
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -33,19 +56,16 @@ function ResetPasswordConfirmForm() {
     setError(null);
     const supabase = createSupabaseBrowserClient();
 
-    const tokenHash = searchParams.get("token_hash");
-    if (tokenHash !== null) {
-      const { error: verifyError } = await supabase.auth.verifyOtp({
-        type: "recovery",
-        token_hash: tokenHash,
-      });
-      if (verifyError) {
-        setError(
-          "This reset link is no longer valid — it may have been used or expired. Request a new one from the sign-in page."
-        );
-        setBusy(false);
-        return;
-      }
+    const { error: verifyError } = await supabase.auth.verifyOtp({
+      type: "recovery",
+      token_hash: tokenHash as string,
+    });
+    if (verifyError) {
+      setError(
+        "This reset link is no longer valid — it may have been used or expired. Request a new one from the sign-in page."
+      );
+      setBusy(false);
+      return;
     }
 
     const { error: updateError } = await supabase.auth.updateUser({ password });

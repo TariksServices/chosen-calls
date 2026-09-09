@@ -99,19 +99,20 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // Arming re-signs the row (approved_agent_version_id is a signed field
+  // since review pass 14) — src/lib/armAgentVersion.ts is the only writer.
+  const { armApprovedAgentVersion, manualArmRemedy } = await import("../src/lib/armAgentVersion");
+  const { getApprovedConfigHmacKey } = await import("../src/lib/approvedConfigSignature");
   const { supabase } = await import("../src/lib/supabase");
-  const { data, error } = await supabase
-    .from("businesses")
-    .update({ approved_agent_version_id: versionId })
-    .eq("agent_id", SABRINA_AGENT_ID)
-    .select("business_id");
-  if (error) throw new Error(`gate re-arm failed: ${error.message}`);
-  if ((data?.length ?? 0) !== 1) {
-    console.error(`gate re-arm matched ${data?.length ?? 0} business rows (expected exactly 1) — arm manually:`);
-    console.error(`  update businesses set approved_agent_version_id = '${versionId}' where agent_id = '${SABRINA_AGENT_ID}';`);
+  const hmacKey = getApprovedConfigHmacKey();
+  try {
+    const armed = await armApprovedAgentVersion({ supabase, agentId: SABRINA_AGENT_ID, versionId, hmacKey });
+    console.log(`gate re-armed (re-signed) on business ${armed.businessId} -> ${versionId}`);
+  } catch (err) {
+    console.error(`gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — the gate stays fail-closed on the previous version. Arm manually once verify:agent passes:`);
+    console.error(`  ${manualArmRemedy(SABRINA_AGENT_ID, versionId)}`);
     process.exit(1);
   }
-  console.log(`gate re-armed on 1 business row -> ${versionId}`);
   console.log("NEXT: npm run verify:agent (both must PASS), then delete the temp key.");
 }
 

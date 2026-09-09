@@ -11,7 +11,7 @@
 # no free tier (roughly $1/month minimum each, billed per second of
 # runtime).
 #
-# SECRETS ARE NEVER DECLARED HERE. All four services read the same
+# SECRETS ARE NEVER DECLARED HERE. All five services read the same
 # environment from the `checkmate-backend-env` environment group, created
 # once in the Render dashboard with the .env contents pasted directly
 # there (see README.md "Deploying").
@@ -38,7 +38,7 @@ services:
   - type: web
     name: checkmate-ai-receptionist
     runtime: node
-    plan: free
+    plan: starter
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm run start
     # /health returns 200 only when config is valid AND Supabase is
