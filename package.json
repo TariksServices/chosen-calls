@@ -15,6 +15,7 @@
     "notifications:send": "tsx scripts/send-notifications.ts",
     "reconcile:conversations": "tsx scripts/reconcile-conversations.ts",
     "drift:check": "tsx scripts/check-agent-drift.ts",
+    "arm:agent-version": "tsx scripts/arm-agent-version.ts",
     "test": "vitest run",
     "verify:dashboard-isolation": "tsx scripts/verify-dashboard-isolation.ts",
     "set:dashboard-password": "tsx scripts/set-dashboard-password.ts",

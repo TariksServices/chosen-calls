@@ -46,7 +46,11 @@ import type { LiveAgentConsistencyResult } from "./liveAgentConsistency";
 import { boundSmsBody, type SmsProvider } from "./notificationProviders";
 
 export const LAST_ALERT_KEY = "agent_drift_alert_last";
-export const REPEAT_WINDOW_MS = 24 * 60 * 60 * 1000;
+// 20h, deliberately SHORTER than the 24h cron interval (review pass 14):
+// an exactly-24h window plus a few seconds of container-start jitter
+// (run D at 12:30:05, run D+1 at 12:30:01) meant the daily reminder for
+// a still-unfixed drift was silently skipped every other day.
+export const REPEAT_WINDOW_MS = 20 * 60 * 60 * 1000;
 
 export type DriftAlertRecord = { fingerprint: string; sentAt: string };
 
@@ -198,7 +202,10 @@ export async function runDriftCheckPass(args: {
   }
   if (last !== null && last.fingerprint === fingerprint) {
     const sentAtMs = Date.parse(last.sentAt);
-    if (Number.isFinite(sentAtMs) && now.getTime() - sentAtMs < repeatWindowMs) {
+    const sinceLastMs = now.getTime() - sentAtMs;
+    // A negative age (future-dated proof: clock skew, corrupt row) must
+    // never suppress — that would be an unbounded quiet window.
+    if (Number.isFinite(sentAtMs) && sinceLastMs >= 0 && sinceLastMs < repeatWindowMs) {
       log.warn({ fingerprint, lastSentAt: last.sentAt }, "agent drift alert suppressed — identical problem list already texted within the repeat window");
       return { verdict: "drift", fingerprint, alert: "suppressed_repeat" };
     }

@@ -518,7 +518,7 @@ export async function webhookRoutes(
     const { data: business, error: businessLookupError } = await supabase
       .from("businesses")
       .select(
-        "business_id, phone_number, approved_agent_version_id, approved_agent_environment, greeting, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed, notification_channels, notification_recipient_phone, notification_recipient_email, approved_config_signature, team_lead_name"
+        "business_id, agent_id, phone_number, approved_agent_version_id, approved_agent_environment, greeting, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed, notification_channels, notification_recipient_phone, notification_recipient_email, approved_config_signature, team_lead_name"
       )
       .eq("agent_id", parsed.agentId)
       .maybeSingle();

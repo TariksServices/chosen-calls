@@ -50,6 +50,8 @@
 
 import "dotenv/config";
 import { AGENT_KILL_SWITCH_LABELS, agentIdForKillSwitchLabel } from "../src/lib/agentLabels";
+import { armApprovedAgentVersion, manualArmRemedy, readApprovedAgentVersion } from "../src/lib/armAgentVersion";
+import { getApprovedConfigHmacKey } from "../src/lib/approvedConfigSignature";
 
 async function main(): Promise<void> {
   const raw = process.argv[2]?.trim() ?? "";
@@ -91,13 +93,7 @@ async function main(): Promise<void> {
   let approvedVersionBefore: string | null | "unknown" = "unknown";
   try {
     const { supabase } = await import("../src/lib/supabase");
-    const { data, error } = await supabase
-      .from("businesses")
-      .select("approved_agent_version_id")
-      .eq("agent_id", AGENT_ID);
-    if (error) throw new Error(error.message);
-    if ((data?.length ?? 0) !== 1) throw new Error(`expected exactly 1 business row for this agent_id, found ${data?.length ?? 0}`);
-    approvedVersionBefore = data![0].approved_agent_version_id;
+    approvedVersionBefore = await readApprovedAgentVersion(supabase, AGENT_ID);
   } catch (err) {
     console.error(
       `WARNING: could not read the approved version before patching (${err instanceof Error ? err.message : String(err)}) — auto re-arm disabled for this run.`
@@ -116,7 +112,7 @@ async function main(): Promise<void> {
   const versionId = result.version_id;
   if (typeof versionId !== "string" || versionId === "") {
     console.error("WARNING: no version_id in the PATCH response — re-arm the webhook gate manually:");
-    console.error(`  update businesses set approved_agent_version_id = '<new version>' where agent_id = '${AGENT_ID}';`);
+    console.error(`  ${manualArmRemedy(AGENT_ID, "<new version>")}`);
     process.exitCode = 1;
     return;
   }
@@ -136,32 +132,22 @@ async function main(): Promise<void> {
       "The daily-limit change itself is applied. The gate stays fail-closed on the old version (webhook events for this agent will be rejected until re-armed)."
     );
     console.error("Review the drift (npm run verify:agent), then arm manually once the config is confirmed approved:");
-    console.error(`  update businesses set approved_agent_version_id = '${versionId}' where agent_id = '${AGENT_ID}';`);
+    console.error(`  ${manualArmRemedy(AGENT_ID, versionId)}`);
     process.exitCode = 1;
     return;
   }
 
-  // Re-arm the gate. Imported dynamically so a broken/missing Supabase
-  // env can never block the kill itself — the PATCH above already
-  // happened by the time this runs.
+  // Re-arm the gate — which RE-SIGNS the row (approved_agent_version_id
+  // is a signed field since review pass 14). Imported dynamically so a
+  // broken/missing Supabase env or signing key can never block the kill
+  // itself — the PATCH above already happened by the time this runs.
   try {
     const { supabase } = await import("../src/lib/supabase");
-    const { data, error } = await supabase
-      .from("businesses")
-      .update({ approved_agent_version_id: versionId })
-      .eq("agent_id", AGENT_ID)
-      .select("business_id");
-    if (error) throw new Error(error.message);
-    // Zero rows matched = the gate is still armed on the OLD version and
-    // every subsequent webhook fail-closes — that must never scroll past
-    // as success (review pass 13). agent_id is UNIQUE, so >1 is impossible.
-    if ((data?.length ?? 0) !== 1) {
-      throw new Error(`update matched ${data?.length ?? 0} business rows (expected exactly 1) — wrong agent_id constant or wrong database?`);
-    }
-    console.log(`webhook gate re-armed on 1 business row -> ${versionId}`);
+    const armed = await armApprovedAgentVersion({ supabase, agentId: AGENT_ID, versionId, hmacKey: getApprovedConfigHmacKey() });
+    console.log(`webhook gate re-armed (re-signed) on business ${armed.businessId} -> ${versionId}`);
   } catch (err) {
     console.error(`gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — run manually before the next real call:`);
-    console.error(`  update businesses set approved_agent_version_id = '${versionId}' where agent_id = '${AGENT_ID}';`);
+    console.error(`  ${manualArmRemedy(AGENT_ID, versionId)}`);
     process.exitCode = 1;
   }
 }

@@ -55,6 +55,7 @@ async function main(): Promise<void> {
   });
   if (!get.ok) throw new Error(`agent read failed: HTTP ${get.status}`);
   const agent = (await get.json()) as {
+    version_id?: string;
     conversation_config?: {
       agent?: Record<string, unknown> & { prompt?: Record<string, unknown> };
       conversation?: Record<string, unknown>;
@@ -62,6 +63,22 @@ async function main(): Promise<void> {
   };
   const prompt = agent.conversation_config?.agent?.prompt;
   if (!prompt) throw new Error("conversation_config.agent.prompt missing");
+
+  // Drift guard (review pass 14): this script reads the WHOLE live prompt
+  // object and PATCHes it back, then re-arms — so anything unapproved
+  // already on the live agent (a dashboard Publish) would be carried
+  // into the PATCH and then blessed. Refuse unless the live version IS
+  // the armed one. Nothing has been patched at this point.
+  const { readApprovedAgentVersion, armApprovedAgentVersion, manualArmRemedy } = await import("../src/lib/armAgentVersion");
+  const { getApprovedConfigHmacKey } = await import("../src/lib/approvedConfigSignature");
+  const { supabase } = await import("../src/lib/supabase");
+  const hmacKey = getApprovedConfigHmacKey(); // resolved BEFORE the PATCH: a missing key must refuse here, not after
+  const liveVersionBefore = typeof agent.version_id === "string" ? agent.version_id : null;
+  const approvedBefore = await readApprovedAgentVersion(supabase, AGENT_ID);
+  if (liveVersionBefore === null || liveVersionBefore !== approvedBefore) {
+    console.error(`REFUSED — live version ${String(liveVersionBefore)} is not the approved version ${String(approvedBefore)}: the live config contains unapproved changes (a dashboard Publish?). Run npm run verify:agent, resolve the drift, then re-run. Nothing was patched.`);
+    process.exit(1);
+  }
 
   // Abandoned-call bound (2026-09-07): the muted-phone test proved the
   // 15s silence backstop does not fire on every abandoned call (it
@@ -118,22 +135,12 @@ async function main(): Promise<void> {
   }
 
   try {
-    const { supabase } = await import("../src/lib/supabase");
-    const { data, error } = await supabase
-      .from("businesses")
-      .update({ approved_agent_version_id: versionId })
-      .eq("agent_id", AGENT_ID)
-      .select("business_id");
-    if (error) throw new Error(error.message);
-    // Zero rows = gate still armed on the OLD version; webhooks for this
-    // agent fail-close. Never report that as success (review pass 13).
-    if ((data?.length ?? 0) !== 1) {
-      throw new Error(`update matched ${data?.length ?? 0} business rows (expected exactly 1)`);
-    }
-    console.log(`gate re-armed on 1 business row -> ${versionId}`);
+    const armed = await armApprovedAgentVersion({ supabase, agentId: AGENT_ID, versionId, hmacKey });
+    console.log(`gate re-armed (re-signed) on business ${armed.businessId} -> ${versionId}`);
   } catch (err) {
-    console.error(`gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — update businesses.approved_agent_version_id manually.`);
-    process.exitCode = 1;
+    console.error(`gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — the gate stays fail-closed on the previous version. Arm manually once verify:agent passes:`);
+    console.error(`  ${manualArmRemedy(AGENT_ID, versionId)}`);
+    process.exit(1);
   }
   console.log("NEXT: npm run verify:agent, test call (hesitate AND let the goodbye play out), delete the temp key.");
 }

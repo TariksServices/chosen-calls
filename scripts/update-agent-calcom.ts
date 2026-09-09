@@ -136,7 +136,7 @@ async function main(): Promise<void> {
       // request body back, and the body contains the API key (learned the
       // hard way 2026-09-04: a missing-field error printed the key).
       throw new Error(
-        `secret create failed: HTTP ${create.status} — re-run with DEBUG_SECRET_CREATE=1 to see field names only`
+        `secret create failed: HTTP ${create.status} — response body deliberately NOT printed (it echoes the request, which contains the API key); compare the request shape against the current ElevenLabs secrets API docs`
       );
     }
     secretId = created.secret_id;

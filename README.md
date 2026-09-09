@@ -145,11 +145,14 @@ lives in [render.yaml](render.yaml); secrets never do.
 2. **New → Blueprint**, connect the
    `TariksServices/checkmate-ai-receptionist` GitHub repo, and accept the
    blueprint (`render.yaml`). This creates the web service
-   (`checkmate-ai-receptionist`, free plan) plus three cron-job workers —
+   (`checkmate-ai-receptionist`, Starter plan — always-on, required
+   because the Google Voice front-door route sits in the path of a live
+   call) plus four cron-job workers —
    `checkmate-notifications-send` (every 2 min),
-   `checkmate-reconcile-conversations` (every 20 min), and
-   `checkmate-purge-recordings` (daily 08:00 UTC) — all linked to the
-   same `checkmate-backend-env` group, so one paste configures all four.
+   `checkmate-reconcile-conversations` (every 20 min),
+   `checkmate-purge-recordings` (daily 08:00 UTC), and
+   `checkmate-agent-drift-check` (daily 12:30 UTC) — all linked to the
+   same `checkmate-backend-env` group, so one paste configures all five.
    Cron jobs have no free tier (~$1/month minimum each).
 3. First deploy runs automatically. It is healthy when the **Health
    Check** shows passing — `/health` returns 200 only when config is
@@ -166,7 +169,7 @@ lives in [render.yaml](render.yaml); secrets never do.
   switches traffic once `/health` passes on the new instance. Nothing
   else to do.
 - **Environment variable changes:** edit the `checkmate-backend-env`
-  environment group and save — all four services (web + three cron
+  environment group and save — all five services (web + four cron
   workers) pick up the change, and the web service redeploys
   automatically. Never put a real value in `render.yaml`,
   `.env.example`, or any committed file.
@@ -193,7 +196,7 @@ the Starter plan (always-on) in the dashboard.
 
 1. Upgrade the service to the **Starter** plan.
 2. Set `APP_MODE=production` in the `checkmate-backend-env` group — one
-   edit that applies to the web service and all three cron workers
+   edit that applies to the web service and all four cron workers
    simultaneously, so no worker can keep running in a mode the web
    service has left. Startup will now
    correctly REFUSE until the readiness gate passes — that's the launch

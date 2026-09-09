@@ -60,6 +60,22 @@ async function main(): Promise<void> {
   );
 
   const demo = await api(adminKey, "GET", `/v1/convai/agents/${DEMO_AGENT_ID}`);
+
+  // Drift guard (review pass 14): this script reads the WHOLE live prompt
+  // object and PATCHes it back, then re-arms — so anything unapproved
+  // already on the live agent (a dashboard Publish) would be carried
+  // into the PATCH and then blessed. Refuse unless the live version IS
+  // the armed one. Nothing has been patched at this point.
+  const { readApprovedAgentVersion, armApprovedAgentVersion, manualArmRemedy } = await import("../src/lib/armAgentVersion");
+  const { getApprovedConfigHmacKey } = await import("../src/lib/approvedConfigSignature");
+  const { supabase } = await import("../src/lib/supabase");
+  const hmacKey = getApprovedConfigHmacKey(); // resolved BEFORE the PATCH: a missing key must refuse here, not after
+  const liveVersionBefore = typeof demo.version_id === "string" ? demo.version_id : null;
+  const approvedBefore = await readApprovedAgentVersion(supabase, DEMO_AGENT_ID);
+  if (liveVersionBefore === null || liveVersionBefore !== approvedBefore) {
+    console.error(`REFUSED — live version ${String(liveVersionBefore)} is not the approved version ${String(approvedBefore)}: the live config contains unapproved changes (a dashboard Publish?). Run npm run verify:agent, resolve the drift, then re-run. Nothing was patched.`);
+    process.exit(1);
+  }
   const prompt = ((demo.conversation_config as Dict).agent as Dict).prompt as Dict;
   const llmBefore = prompt.llm;
   prompt.prompt = spokenPrompt;
@@ -95,21 +111,14 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const { supabase } = await import("../src/lib/supabase");
-  const { data, error } = await supabase
-    .from("businesses")
-    .update({ approved_agent_version_id: versionId })
-    .eq("agent_id", DEMO_AGENT_ID)
-    .select("business_id");
-  if (error) throw new Error(`gate re-arm failed: ${error.message}`);
-  // Zero rows = gate still armed on the OLD version; webhooks for this
-  // agent fail-close. Never report that as success (review pass 13).
-  if ((data?.length ?? 0) !== 1) {
-    console.error(`gate re-arm matched ${data?.length ?? 0} business rows (expected exactly 1) — arm manually:`);
-    console.error(`  update businesses set approved_agent_version_id = '${versionId}' where agent_id = '${DEMO_AGENT_ID}';`);
+  try {
+    const armed = await armApprovedAgentVersion({ supabase, agentId: DEMO_AGENT_ID, versionId, hmacKey });
+    console.log(`gate re-armed (re-signed) on business ${armed.businessId} -> ${versionId}`);
+  } catch (err) {
+    console.error(`gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — the gate stays fail-closed on the previous version. Arm manually once verify:agent passes:`);
+    console.error(`  ${manualArmRemedy(DEMO_AGENT_ID, versionId)}`);
     process.exit(1);
   }
-  console.log(`gate re-armed on 1 business row -> ${versionId}`);
 
   const numbers = await api(adminKey, "GET", "/v1/convai/phone-numbers");
   const list = (Array.isArray(numbers) ? numbers : (numbers.phone_numbers as Dict[])) ?? [];

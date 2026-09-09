@@ -59,6 +59,12 @@ async function main(): Promise<void> {
     .in("agent_id", AGENTS.map((a) => a.id));
   if (businessReadError) throw new Error(`approved-version read failed: ${businessReadError.message}`);
   const approvedByAgent = new Map((businessRows ?? []).map((r) => [r.agent_id, r.approved_agent_version_id]));
+  // Arming re-signs the row (approved_agent_version_id is a signed field
+  // since review pass 14); the key is resolved BEFORE any PATCH so a
+  // missing key refuses here, never after an agent has changed.
+  const { armApprovedAgentVersion, manualArmRemedy } = await import("../src/lib/armAgentVersion");
+  const { getApprovedConfigHmacKey } = await import("../src/lib/approvedConfigSignature");
+  const hmacKey = getApprovedConfigHmacKey();
 
   const armUpdates: { agentId: string; versionId: string }[] = [];
   for (const { id, label } of AGENTS) {
@@ -99,26 +105,16 @@ async function main(): Promise<void> {
     armUpdates.push({ agentId: id, versionId });
   }
 
-  // Re-arm the webhook gates.
-  try {
-    for (const { agentId, versionId } of armUpdates) {
-      const { data, error } = await supabase
-        .from("businesses")
-        .update({ approved_agent_version_id: versionId })
-        .eq("agent_id", agentId)
-        .select("business_id");
-      if (error) throw new Error(`${agentId}: ${error.message}`);
-      // Zero rows = gate still armed on the OLD version; every webhook
-      // for this agent fail-closes. Never report that as success
-      // (review pass 13). agent_id is UNIQUE, so >1 is impossible.
-      if ((data?.length ?? 0) !== 1) {
-        throw new Error(`${agentId}: update matched ${data?.length ?? 0} business rows (expected exactly 1)`);
-      }
-      console.log(`gate re-armed on 1 business row: ${agentId} -> ${versionId}`);
+  // Re-arm the webhook gates (re-signing each row).
+  for (const { agentId, versionId } of armUpdates) {
+    try {
+      const armed = await armApprovedAgentVersion({ supabase, agentId, versionId, hmacKey });
+      console.log(`gate re-armed (re-signed) on business ${armed.businessId}: ${agentId} -> ${versionId}`);
+    } catch (err) {
+      console.error(`gate re-arm FAILED for ${agentId} (${err instanceof Error ? err.message : String(err)}) — fail-closed on the previous version. Arm manually once verify:agent passes:`);
+      console.error(`  ${manualArmRemedy(agentId, versionId)}`);
+      process.exitCode = 1;
     }
-  } catch (err) {
-    console.error(`gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — update businesses.approved_agent_version_id manually before the next real call.`);
-    process.exitCode = 1;
   }
   console.log("NEXT: npm run verify:agent (both must PASS), then delete the temp key.");
 }

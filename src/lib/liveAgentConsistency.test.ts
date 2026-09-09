@@ -9,7 +9,9 @@ import {
   getCachedLiveAgentConsistency,
   resetLiveAgentConsistencyForTests,
   LIVE_AGENT_ERROR_GRACE_MS,
+  AGENT_PROMPT_FILES,
 } from "./liveAgentConsistency";
+import { readFileSync } from "node:fs";
 
 const APPROVED_VERSION = "agtvrsn_approved";
 const PROMPT = "## 1. Identity\nYou are the assistant.\n## 2. Rules\nBe honest.";
@@ -435,5 +437,169 @@ describe("extractSpokenPrompt", () => {
       "<!-- spoken-prompt:end -->",
     ].join("\n");
     expect(() => extractSpokenPrompt(md)).toThrow(/expected exactly one/);
+  });
+});
+
+describe("multi-business verdicts and number-to-agent binding (review pass 14)", () => {
+  const DEMO_ID = "agent_3301kzecrhn3ea4rvtc06p89z10m";
+  const repoPrompt = extractSpokenPrompt(readFileSync(AGENT_PROMPT_FILES[DEMO_ID], "utf8"));
+  const DEMO_NUMBER = "+15717081709";
+  const OTHER_NUMBER = "+15555550182";
+  const rowA = {
+    business_id: "b-a",
+    agent_id: DEMO_ID,
+    phone_number: DEMO_NUMBER,
+    approved_agent_version_id: APPROVED_VERSION,
+    required_automated_disclosure_phrase: "automated assistant",
+    greeting: null,
+    calls_recorded: false,
+    data_retention_days: 90,
+  };
+  const rowB = { ...rowA, business_id: "b-b", agent_id: "agent-b", phone_number: OTHER_NUMBER };
+
+  function supabaseWith(rows: Record<string, unknown>[]) {
+    const deletes: string[] = [];
+    const supabase = {
+      from: vi.fn((table: string) => {
+        if (table === "businesses") {
+          return { select: () => ({ not: async () => ({ data: rows, error: null }) }) };
+        }
+        return {
+          select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
+          upsert: async () => ({ error: null }),
+          delete: () => ({
+            eq: async (_col: string, key: string) => {
+              deletes.push(key);
+              return { error: null };
+            },
+          }),
+        };
+      }),
+    } as unknown as SupabaseClient<Database>;
+    return { supabase, deletes };
+  }
+
+  // Routes by URL suffix; anything unrouted is a 404.
+  function routedFetch(routes: Record<string, { status: number; body?: unknown }>) {
+    return vi.fn(async (url: string | URL) => {
+      const key = Object.keys(routes).find((suffix) => String(url).endsWith(suffix));
+      const route = key === undefined ? { status: 404 } : routes[key];
+      return {
+        ok: route.status >= 200 && route.status < 300,
+        status: route.status,
+        json: async () => route.body,
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
+
+  const numbersOk = [
+    { phone_number: DEMO_NUMBER, assigned_agent: { agent_id: DEMO_ID } },
+    { phone_number: OTHER_NUMBER, assigned_agent: { agent_id: "agent-b" } },
+  ];
+  const goodA = liveAgent({ prompt: repoPrompt });
+  const recordingA = liveAgent({ prompt: repoPrompt, privacy: { record_voice: true, retention_days: 90 } });
+
+  beforeEach(() => resetLiveAgentConsistencyForTests());
+
+  it("everything consistent, number bound to the approved agent -> ok", async () => {
+    const { supabase, deletes } = supabaseWith([rowA]);
+    const result = await getCachedLiveAgentConsistency({
+      supabase,
+      apiKey: "k",
+      fetchImpl: routedFetch({ "/v1/convai/phone-numbers": { status: 200, body: numbersOk }, [`/agents/${DEMO_ID}`]: { status: 200, body: goodA } }),
+    });
+    expect(result).toEqual({ status: "ok" });
+    expect(deletes).toContain("live_agent_check_error_streak");
+  });
+
+  it("a proven mismatch on one business is NOT masked by another business's fetch failure", async () => {
+    const { supabase } = supabaseWith([rowA, rowB]);
+    const result = await getCachedLiveAgentConsistency({
+      supabase,
+      apiKey: "k",
+      fetchImpl: routedFetch({
+        "/v1/convai/phone-numbers": { status: 200, body: numbersOk },
+        [`/agents/${DEMO_ID}`]: { status: 200, body: recordingA },
+        "/agents/agent-b": { status: 503 },
+      }),
+    });
+    expect(result.status).toBe("mismatch");
+    if (result.status === "mismatch") {
+      const joined = result.problems.join("\n");
+      expect(joined).toContain("business b-a: ElevenLabs record_voice is true");
+      expect(joined).toContain("check incomplete:");
+      expect(joined).toContain("business b-b");
+      expect(joined).toContain("HTTP 503");
+    }
+    expect(liveAgentStateBlocks(result)).toBe(true);
+  });
+
+  it("a 404 agent is a PROVEN problem, never a transient error", async () => {
+    const { supabase } = supabaseWith([rowA, rowB]);
+    const result = await getCachedLiveAgentConsistency({
+      supabase,
+      apiKey: "k",
+      fetchImpl: routedFetch({ "/v1/convai/phone-numbers": { status: 200, body: numbersOk }, [`/agents/${DEMO_ID}`]: { status: 200, body: goodA } }),
+    });
+    expect(result.status).toBe("mismatch");
+    if (result.status === "mismatch") {
+      expect(result.problems.join("\n")).toContain("agent agent-b does not exist on ElevenLabs (HTTP 404)");
+    }
+  });
+
+  it("no proven problem but one agent unreachable -> error (transient) naming that business", async () => {
+    const { supabase } = supabaseWith([rowA, { ...rowB, agent_id: "agent-c", phone_number: null }]);
+    const result = await getCachedLiveAgentConsistency({
+      supabase,
+      apiKey: "k",
+      fetchImpl: routedFetch({
+        "/v1/convai/phone-numbers": { status: 200, body: numbersOk },
+        [`/agents/${DEMO_ID}`]: { status: 200, body: goodA },
+        "/agents/agent-c": { status: 503 },
+      }),
+    });
+    expect(result.status).toBe("error");
+    if (result.status === "error") {
+      expect(result.notConfigured).toBe(false);
+      expect(result.message).toContain("business b-b");
+      expect(result.message).toContain("HTTP 503");
+    }
+  });
+
+  it("a business number assigned to a DIFFERENT agent is a mismatch", async () => {
+    const { supabase } = supabaseWith([rowA]);
+    const result = await getCachedLiveAgentConsistency({
+      supabase,
+      apiKey: "k",
+      fetchImpl: routedFetch({
+        "/v1/convai/phone-numbers": { status: 200, body: [{ phone_number: DEMO_NUMBER, assigned_agent: { agent_id: "agent-copy" } }] },
+        [`/agents/${DEMO_ID}`]: { status: 200, body: goodA },
+      }),
+    });
+    expect(result.status).toBe("mismatch");
+    if (result.status === "mismatch") {
+      expect(result.problems.join("\n")).toContain("assigned to agent agent-copy, NOT this business's approved agent");
+    }
+  });
+
+  it("a business number missing from the workspace is a mismatch; an unfetchable list is an error", async () => {
+    const missing = supabaseWith([rowA]);
+    const gone = await getCachedLiveAgentConsistency({
+      supabase: missing.supabase,
+      apiKey: "k",
+      fetchImpl: routedFetch({ "/v1/convai/phone-numbers": { status: 200, body: [] }, [`/agents/${DEMO_ID}`]: { status: 200, body: goodA } }),
+    });
+    expect(gone.status).toBe("mismatch");
+    if (gone.status === "mismatch") expect(gone.problems.join("\n")).toContain("is not in the ElevenLabs workspace");
+
+    resetLiveAgentConsistencyForTests();
+    const unfetchable = supabaseWith([rowA]);
+    const errored = await getCachedLiveAgentConsistency({
+      supabase: unfetchable.supabase,
+      apiKey: "k",
+      fetchImpl: routedFetch({ "/v1/convai/phone-numbers": { status: 502 }, [`/agents/${DEMO_ID}`]: { status: 200, body: goodA } }),
+    });
+    expect(errored.status).toBe("error");
+    if (errored.status === "error") expect(errored.message).toContain("phone-number list fetch failed: HTTP 502");
   });
 });

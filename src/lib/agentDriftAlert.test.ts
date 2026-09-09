@@ -174,6 +174,21 @@ describe("runDriftCheckPass", () => {
     expect(state.writes).toBe(0);
   });
 
+  it("re-sends the identical problem list 23h later — the window is shorter than the daily cron so jitter can't skip a day (review pass 14)", async () => {
+    const { store } = makeStore({ fingerprint: driftFingerprint(mismatch), sentAt: new Date(NOW.getTime() - 23 * 3600_000).toISOString() });
+    const sms = makeSms("ok");
+    const result = await runDriftCheckPass({ check: async () => mismatch, store, sms, operatorPhone: OPERATOR, businessNames: NAMES, log: quietLog, now: NOW });
+    expect(result).toMatchObject({ alert: "sent" });
+    expect(sms.sent).toHaveLength(1);
+  });
+
+  it("a FUTURE-DATED last alert never suppresses (review pass 14)", async () => {
+    const { store } = makeStore({ fingerprint: driftFingerprint(mismatch), sentAt: new Date(NOW.getTime() + 3600_000).toISOString() });
+    const sms = makeSms("ok");
+    const result = await runDriftCheckPass({ check: async () => mismatch, store, sms, operatorPhone: OPERATOR, businessNames: NAMES, log: quietLog, now: NOW });
+    expect(result).toMatchObject({ alert: "sent" });
+  });
+
   it("re-sends the identical problem list once the repeat window has passed", async () => {
     const { store } = makeStore({ fingerprint: driftFingerprint(mismatch), sentAt: new Date(NOW.getTime() - 25 * 3600_000).toISOString() });
     const sms = makeSms("ok");
