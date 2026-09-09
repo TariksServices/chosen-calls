@@ -38,7 +38,13 @@ services:
   - type: web
     name: checkmate-ai-receptionist
     runtime: node
-    plan: starter
+    # Instance type by Render's current id (Blueprint spec, 2026): the
+    # $7/mo always-on "Starter" instance is `0.5c-512mb`; `free`
+    # hibernates after 15 idle minutes and the Google Voice front-door
+    # route sits in the path of a ringing call. The plan name `starter`
+    # is NOT accepted any more — a sync with it silently fell back to
+    # `free` on 2026-09-09 (review pass 14, finding 8, second attempt).
+    plan: 0.5c-512mb
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm run start
     # /health returns 200 only when config is valid AND Supabase is
