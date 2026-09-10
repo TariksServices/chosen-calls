@@ -15,6 +15,7 @@
  */
 
 import type { CallerCategory, CallbackReason, LeadUrgency } from "./postCallExtraction";
+import { SMS_OPT_OUT_LINE } from "./notificationProviders";
 
 export type NotificationMessageInputs = {
   category: CallerCategory;
@@ -88,7 +89,18 @@ export type ComposedNotificationMessage = {
 // outbound SMS. The single frozen body serves both SMS and email, so the
 // line rides along on email too — accepted, per the SMS-first posture
 // documented in the header.
-const SMS_OPT_OUT_LINE = "Reply STOP to opt out.";
+// SMS_OPT_OUT_LINE is defined beside the SMS truncation in
+// notificationProviders.ts, which preserves it as the final line when a
+// body must be cut (review pass 15).
+
+// AI-derived lead fields are free text with no upstream length bound.
+// Clipped so one verbose extraction can neither balloon the stored body
+// nor push the SMS past the provider cap (the truncation keeps the
+// opt-out line either way; this keeps the rest readable).
+const MAX_LEAD_FIELD_CHARS = 160;
+function clipField(value: string): string {
+  return value.length > MAX_LEAD_FIELD_CHARS ? `${value.slice(0, MAX_LEAD_FIELD_CHARS)}…` : value;
+}
 
 const CATEGORY_LABELS: Record<CallerCategory, string> = {
   buyer: "Buyer",
@@ -200,18 +212,18 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
   // Timeline and Preapproval stay buyer-only — the rental path never
   // collects them field-by-field.
   if (inputs.category === "buyer" || inputs.category === "unclear") {
-    if (inputs.buyerPropertyRequirements != null) lines.push(`Looking for: ${inputs.buyerPropertyRequirements}`);
-    if (inputs.buyerArea !== null) lines.push(`Area: ${inputs.buyerArea}`);
-    if (inputs.buyerBudget !== null) lines.push(`Budget: ${inputs.buyerBudget}`);
+    if (inputs.buyerPropertyRequirements != null) lines.push(`Looking for: ${clipField(inputs.buyerPropertyRequirements)}`);
+    if (inputs.buyerArea !== null) lines.push(`Area: ${clipField(inputs.buyerArea)}`);
+    if (inputs.buyerBudget !== null) lines.push(`Budget: ${clipField(inputs.buyerBudget)}`);
   }
   if (inputs.category === "buyer") {
-    if (inputs.buyerTimeline !== null) lines.push(`Timeline: ${inputs.buyerTimeline}`);
-    if (inputs.buyerPreapproval !== null) lines.push(`Preapproval: ${inputs.buyerPreapproval}`);
+    if (inputs.buyerTimeline !== null) lines.push(`Timeline: ${clipField(inputs.buyerTimeline)}`);
+    if (inputs.buyerPreapproval !== null) lines.push(`Preapproval: ${clipField(inputs.buyerPreapproval)}`);
   }
   if (inputs.category === "seller") {
-    if (inputs.sellerPropertyAddress !== null) lines.push(`Property: ${inputs.sellerPropertyAddress}`);
-    if (inputs.sellerListingStatus !== null) lines.push(`Listing status: ${inputs.sellerListingStatus}`);
-    if (inputs.sellerReasonOrTimeline !== null) lines.push(`Reason/timeline: ${inputs.sellerReasonOrTimeline}`);
+    if (inputs.sellerPropertyAddress !== null) lines.push(`Property: ${clipField(inputs.sellerPropertyAddress)}`);
+    if (inputs.sellerListingStatus !== null) lines.push(`Listing status: ${clipField(inputs.sellerListingStatus)}`);
+    if (inputs.sellerReasonOrTimeline !== null) lines.push(`Reason/timeline: ${clipField(inputs.sellerReasonOrTimeline)}`);
   }
 
   // The appointment is a fact from the booking tool's own response — it

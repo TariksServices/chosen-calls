@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { boundSmsBody, MAX_SMS_BODY_CHARS } from "./notificationProviders";
 import {
   composeCallNotificationMessage,
   composeCallFailureNotificationMessage,
@@ -218,6 +219,32 @@ describe("A2P opt-out line", () => {
   // message — including edge branches, so a regression on any one path
   // fails here.
   const OPT_OUT = "Reply STOP to opt out.";
+
+  it("survives an over-long lead message: fields are clipped and the SMS cut keeps the line last (review pass 15)", () => {
+    const long = "very ".repeat(400);
+    const message = composeCallNotificationMessage({
+      ...baseInputs,
+      category: "buyer",
+      buyerPropertyRequirements: long,
+      buyerArea: long,
+      buyerBudget: long,
+      buyerTimeline: long,
+      buyerPreapproval: long,
+      reasonForCalling: long,
+      callerNotes: long,
+    });
+    expect(message.body.split("\n").at(-1)).toBe(OPT_OUT);
+    // Each lead field is clipped (160 chars + ellipsis), never printed whole.
+    for (const label of ["Looking for: ", "Area: ", "Budget: ", "Timeline: ", "Preapproval: "]) {
+      const line = message.body.split("\n").find((l) => l.startsWith(label));
+      expect(line, label).toBeDefined();
+      expect(line!.length).toBeLessThanOrEqual(label.length + 161);
+      expect(line!.endsWith("…")).toBe(true);
+    }
+    const bounded = boundSmsBody(message.body);
+    expect(bounded.length).toBeLessThanOrEqual(MAX_SMS_BODY_CHARS);
+    expect(bounded.split("\n").at(-1)).toBe(OPT_OUT);
+  });
 
   it("is the last line of a plain call notification", () => {
     const message = composeCallNotificationMessage({ ...baseInputs });

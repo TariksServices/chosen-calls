@@ -178,9 +178,22 @@ function extractTwilioErrorCode(errorText: string): number | null {
 // reason can never turn a real notification into a permanent 400 — the
 // frozen full body stays intact in the outbox row and in the email copy.
 export const MAX_SMS_BODY_CHARS = 1500;
+
+// Carrier requirement (A2P 10DLC): every outbound SMS carries opt-out
+// language. Lives here, next to the truncation, because truncation is
+// the one place it could be lost — the composers put it LAST, and a
+// tail cut used to remove it first (review pass 15).
+export const SMS_OPT_OUT_LINE = "Reply STOP to opt out.";
+
 export function boundSmsBody(body: string): string {
   if (body.length <= MAX_SMS_BODY_CHARS) return body;
   const marker = "… [truncated]";
+  const optOutTail = `\n${SMS_OPT_OUT_LINE}`;
+  if (body.endsWith(optOutTail)) {
+    // Cut the middle, keep the compliance line as the final line.
+    const head = body.slice(0, body.length - optOutTail.length);
+    return `${head.slice(0, MAX_SMS_BODY_CHARS - marker.length - optOutTail.length)}${marker}${optOutTail}`;
+  }
   return `${body.slice(0, MAX_SMS_BODY_CHARS - marker.length)}${marker}`;
 }
 

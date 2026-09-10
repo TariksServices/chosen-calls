@@ -53,18 +53,25 @@ async function main(): Promise<void> {
   // is unreachable, this script refuses to run at all (unlike the
   // emergency kill switch, nothing here is urgent enough to fly blind).
   const { supabase } = await import("../src/lib/supabase");
-  const { data: businessRows, error: businessReadError } = await supabase
-    .from("businesses")
-    .select("agent_id, approved_agent_version_id")
-    .in("agent_id", AGENTS.map((a) => a.id));
-  if (businessReadError) throw new Error(`approved-version read failed: ${businessReadError.message}`);
-  const approvedByAgent = new Map((businessRows ?? []).map((r) => [r.agent_id, r.approved_agent_version_id]));
   // Arming re-signs the row (approved_agent_version_id is a signed field
   // since review pass 14); the key is resolved BEFORE any PATCH so a
-  // missing key refuses here, never after an agent has changed.
-  const { armApprovedAgentVersion, manualArmRemedy } = await import("../src/lib/armAgentVersion");
+  // missing key refuses here, never after an agent has changed. Review
+  // pass 15: EVERY agent's row must also carry a valid signature before
+  // ANY agent is patched — an unsigned/invalid row would make its
+  // post-PATCH arm refuse, stranding that live agent on a new version
+  // with the gate stuck on the old one.
+  const { assertArmable, armApprovedAgentVersion, describeArmResult, manualArmRemedy } = await import("../src/lib/armAgentVersion");
   const { getApprovedConfigHmacKey } = await import("../src/lib/approvedConfigSignature");
   const hmacKey = getApprovedConfigHmacKey();
+  const approvedByAgent = new Map<string, string | null>();
+  for (const { id, label } of AGENTS) {
+    try {
+      const { approvedVersionId } = await assertArmable({ supabase, agentId: id, hmacKey });
+      approvedByAgent.set(id, approvedVersionId);
+    } catch (err) {
+      throw new Error(`${label}: REFUSED before any PATCH — ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    }
+  }
 
   const armUpdates: { agentId: string; versionId: string }[] = [];
   for (const { id, label } of AGENTS) {
@@ -109,7 +116,7 @@ async function main(): Promise<void> {
   for (const { agentId, versionId } of armUpdates) {
     try {
       const armed = await armApprovedAgentVersion({ supabase, agentId, versionId, hmacKey });
-      console.log(`gate re-armed (re-signed) on business ${armed.businessId}: ${agentId} -> ${versionId}`);
+      console.log(describeArmResult(armed, agentId, versionId));
     } catch (err) {
       console.error(`gate re-arm FAILED for ${agentId} (${err instanceof Error ? err.message : String(err)}) — fail-closed on the previous version. Arm manually once verify:agent passes:`);
       console.error(`  ${manualArmRemedy(agentId, versionId)}`);

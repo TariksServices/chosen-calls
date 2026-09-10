@@ -274,8 +274,23 @@ repeat).
   fingerprint and seed businesses without phone numbers — fix alongside
   the pending live DB test run. (18) Minor: `Number(raw)` in the kill
   switch accepts `1e2`; the grant audit ignores `PUBLIC`;
-  update-agent-turn should compare all agents before patching any;
-  "12:30 UTC = 08:30 ET" is EDT-only.
+  update-agent-turn should compare all agents before patching any
+  (pass 15 made it check every agent's SIGNATURE before any PATCH; the
+  live-version comparison is still per agent inside the loop);
+  "12:30 UTC = 08:30 ET" is EDT-only. Pass 15 added to (14): a reused
+  self-signed-up user may be email-unconfirmed, so the client cannot
+  sign in even after set:dashboard-password — warn on reuse.
+- **Parked from review pass 15 (2026-09-10, Tarik's triage):**
+  (6) `normalizePhoneNumber` returns null for a phone delivered as a
+  JSON number (the budget field already tolerates numeric values) — a
+  lead would be stored "incomplete, no contact" with no flag; never
+  observed from ElevenLabs, guard only. (7) reset-password/confirm
+  leaves the visitor signed in if updateUser fails after verifyOtp
+  succeeded — not a hole (the token proves inbox control), just an odd
+  state. (8) /health shows valid/not-valid signature counts and the
+  drift verdict to anyone and runs an uncached businesses select per
+  hit — the counts were a deliberate choice (ids stay behind
+  detailedErrorsAllowed); re-decide if the endpoint ever gets scraped.
 - Phase 2 of the multi-tenant gate: per-business live-agent checks —
   **runtime check DONE 2026-09-08** (review pass 13:
   AGENT_PROMPT_FILES registry in src/lib/liveAgentConsistency.ts,

@@ -66,12 +66,15 @@ async function main(): Promise<void> {
   // already on the live agent (a dashboard Publish) would be carried
   // into the PATCH and then blessed. Refuse unless the live version IS
   // the armed one. Nothing has been patched at this point.
-  const { readApprovedAgentVersion, armApprovedAgentVersion, manualArmRemedy } = await import("../src/lib/armAgentVersion");
+  const { assertArmable, armApprovedAgentVersion, describeArmResult, manualArmRemedy } = await import("../src/lib/armAgentVersion");
   const { getApprovedConfigHmacKey } = await import("../src/lib/approvedConfigSignature");
   const { supabase } = await import("../src/lib/supabase");
   const hmacKey = getApprovedConfigHmacKey(); // resolved BEFORE the PATCH: a missing key must refuse here, not after
   const liveVersionBefore = typeof demo.version_id === "string" ? demo.version_id : null;
-  const approvedBefore = await readApprovedAgentVersion(supabase, DEMO_AGENT_ID);
+  // Signature checked BEFORE the PATCH too (review pass 15): an unsigned/
+  // invalid row would make the post-PATCH arm refuse, stranding the
+  // live agent on a new version with the gate stuck on the old one.
+  const { approvedVersionId: approvedBefore } = await assertArmable({ supabase, agentId: DEMO_AGENT_ID, hmacKey });
   if (liveVersionBefore === null || liveVersionBefore !== approvedBefore) {
     console.error(`REFUSED — live version ${String(liveVersionBefore)} is not the approved version ${String(approvedBefore)}: the live config contains unapproved changes (a dashboard Publish?). Run npm run verify:agent, resolve the drift, then re-run. Nothing was patched.`);
     process.exit(1);
@@ -113,7 +116,7 @@ async function main(): Promise<void> {
 
   try {
     const armed = await armApprovedAgentVersion({ supabase, agentId: DEMO_AGENT_ID, versionId, hmacKey });
-    console.log(`gate re-armed (re-signed) on business ${armed.businessId} -> ${versionId}`);
+    console.log(describeArmResult(armed, DEMO_AGENT_ID, versionId));
   } catch (err) {
     console.error(`gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — the gate stays fail-closed on the previous version. Arm manually once verify:agent passes:`);
     console.error(`  ${manualArmRemedy(DEMO_AGENT_ID, versionId)}`);
