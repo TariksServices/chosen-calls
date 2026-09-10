@@ -6,6 +6,7 @@ import {
   hashIdempotencyKey,
   boundSmsBody,
   MAX_SMS_BODY_CHARS,
+  SMS_OPT_OUT_LINE,
 } from "./notificationProviders";
 
 const TWILIO_ENV = {
@@ -227,6 +228,16 @@ describe("hardening details", () => {
     });
     // 400 stays permanent — the unreadable body must not flip it retryable.
     expect(result).toMatchObject({ ok: false, retryable: false });
+  });
+
+  it("keeps the opt-out line as the LAST line when it must truncate (review pass 15)", () => {
+    const body = `${"y".repeat(5000)}\nNext: call back.\n${SMS_OPT_OUT_LINE}`;
+    const bounded = boundSmsBody(body);
+    expect(bounded.length).toBeLessThanOrEqual(MAX_SMS_BODY_CHARS);
+    expect(bounded).toContain("[truncated]");
+    expect(bounded.split("\n").at(-1)).toBe(SMS_OPT_OUT_LINE);
+    // A body without the line is cut from the tail exactly as before.
+    expect(boundSmsBody("z".repeat(5000)).split("\n").at(-1)).not.toBe(SMS_OPT_OUT_LINE);
   });
 
   it("bounds an oversized SMS body under the provider limit with a truncation marker", async () => {

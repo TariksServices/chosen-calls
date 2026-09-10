@@ -67,6 +67,15 @@ async function main(): Promise<void> {
     );
     process.exit(1);
   }
+  // Arming re-signs the row (approved_agent_version_id is a signed field
+  // since review pass 14) — src/lib/armAgentVersion.ts is the only writer.
+  // Key and signature are checked BEFORE the PATCH (review pass 15) so a
+  // refusal never lands after the live agent has already changed.
+  const { assertArmable, armApprovedAgentVersion, describeArmResult, manualArmRemedy } = await import("../src/lib/armAgentVersion");
+  const { getApprovedConfigHmacKey } = await import("../src/lib/approvedConfigSignature");
+  const { supabase } = await import("../src/lib/supabase");
+  const hmacKey = getApprovedConfigHmacKey();
+  await assertArmable({ supabase, agentId: SABRINA_AGENT_ID, hmacKey });
   const prompt = ((agent.conversation_config as Dict).agent as Dict).prompt as Dict;
   const backupBefore = JSON.stringify(prompt.backup_llm_config);
   prompt.backup_llm_config = { preference: "default" };
@@ -99,15 +108,9 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // Arming re-signs the row (approved_agent_version_id is a signed field
-  // since review pass 14) — src/lib/armAgentVersion.ts is the only writer.
-  const { armApprovedAgentVersion, manualArmRemedy } = await import("../src/lib/armAgentVersion");
-  const { getApprovedConfigHmacKey } = await import("../src/lib/approvedConfigSignature");
-  const { supabase } = await import("../src/lib/supabase");
-  const hmacKey = getApprovedConfigHmacKey();
   try {
     const armed = await armApprovedAgentVersion({ supabase, agentId: SABRINA_AGENT_ID, versionId, hmacKey });
-    console.log(`gate re-armed (re-signed) on business ${armed.businessId} -> ${versionId}`);
+    console.log(describeArmResult(armed, SABRINA_AGENT_ID, versionId));
   } catch (err) {
     console.error(`gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — the gate stays fail-closed on the previous version. Arm manually once verify:agent passes:`);
     console.error(`  ${manualArmRemedy(SABRINA_AGENT_ID, versionId)}`);
