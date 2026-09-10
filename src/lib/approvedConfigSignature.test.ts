@@ -89,6 +89,10 @@ describe("getApprovedConfigHmacKey", () => {
 
   it("requires the key in gated environments and falls back only in dev/test", () => {
     expect(() => getApprovedConfigHmacKey({ APP_MODE: "production" } as NodeJS.ProcessEnv)).toThrow(/required/);
+    // Review pass 15: config.ts lower-cases APP_MODE, so "Production"
+    // is fully gated there — the key gate must agree, never fall back.
+    expect(() => getApprovedConfigHmacKey({ APP_MODE: "Production" } as NodeJS.ProcessEnv)).toThrow(/required/);
+    expect(() => getApprovedConfigHmacKey({ APP_MODE: " STAGING " } as NodeJS.ProcessEnv)).toThrow(/required/);
     expect(getApprovedConfigHmacKey({ APP_MODE: "development" } as NodeJS.ProcessEnv)).toBe(
       "development-only-approved-config-key"
     );

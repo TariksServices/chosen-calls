@@ -11,7 +11,9 @@
  *
  * Run it only after `npm run verify:agent` shows the version's config
  * is what was approved — arming blesses the whole live config at that
- * version.
+ * version. Re-running it with the version that is already armed writes
+ * nothing (review pass 15: writing the identical signature again would
+ * trip the covered-change trigger and UNSIGN the business).
  *
  * Usage: npm run arm:agent-version -- <agent_id | kill-switch label> <version_id>
  * Requires SUPABASE_SERVICE_ROLE_KEY and APPROVED_CONFIG_HMAC_KEY.
@@ -20,7 +22,7 @@
 import "dotenv/config";
 import { supabase } from "../src/lib/supabase";
 import { getApprovedConfigHmacKey } from "../src/lib/approvedConfigSignature";
-import { armApprovedAgentVersion } from "../src/lib/armAgentVersion";
+import { armApprovedAgentVersion, describeArmResult } from "../src/lib/armAgentVersion";
 import { agentIdForKillSwitchLabel } from "../src/lib/agentLabels";
 
 async function main(): Promise<void> {
@@ -37,7 +39,7 @@ async function main(): Promise<void> {
   }
   const hmacKey = getApprovedConfigHmacKey();
   const result = await armApprovedAgentVersion({ supabase, agentId, versionId, hmacKey });
-  console.log(`ARMED business ${result.businessId}: ${agentId} -> ${versionId} (re-signed at ${result.signedAt})`);
+  console.log(describeArmResult(result, agentId, versionId));
   console.log("NEXT: npm run verify:agent (must PASS for this business).");
 }
 
