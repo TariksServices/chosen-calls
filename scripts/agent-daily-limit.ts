@@ -50,7 +50,7 @@
 
 import "dotenv/config";
 import { AGENT_KILL_SWITCH_LABELS, agentIdForKillSwitchLabel } from "../src/lib/agentLabels";
-import { armApprovedAgentVersion, manualArmRemedy, readApprovedAgentVersion } from "../src/lib/armAgentVersion";
+import { armApprovedAgentVersion, describeArmResult, manualArmRemedy, readApprovedAgentVersion } from "../src/lib/armAgentVersion";
 import { getApprovedConfigHmacKey } from "../src/lib/approvedConfigSignature";
 
 async function main(): Promise<void> {
@@ -144,7 +144,7 @@ async function main(): Promise<void> {
   try {
     const { supabase } = await import("../src/lib/supabase");
     const armed = await armApprovedAgentVersion({ supabase, agentId: AGENT_ID, versionId, hmacKey: getApprovedConfigHmacKey() });
-    console.log(`webhook gate re-armed (re-signed) on business ${armed.businessId} -> ${versionId}`);
+    console.log(describeArmResult(armed, AGENT_ID, versionId));
   } catch (err) {
     console.error(`gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — run manually before the next real call:`);
     console.error(`  ${manualArmRemedy(AGENT_ID, versionId)}`);

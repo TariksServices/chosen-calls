@@ -141,7 +141,10 @@ function looksObviouslyWeak(raw: string): boolean {
 
 export function getApprovedConfigHmacKey(env: NodeJS.ProcessEnv = process.env): string {
   const raw = (env.APPROVED_CONFIG_HMAC_KEY ?? "").trim();
-  const appMode = (env.APP_MODE ?? "").trim();
+  // Lower-cased exactly like src/config/config.ts and src/index.ts
+  // (review pass 15): "Production" must gate here too, or a capitalised
+  // APP_MODE would run the fully gated app on the public dev key below.
+  const appMode = (env.APP_MODE ?? "").trim().toLowerCase();
   const gated = appMode === "staging" || appMode === "production";
   if (raw === "") {
     if (!gated) {

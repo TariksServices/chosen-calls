@@ -14,7 +14,7 @@ import { describe, it, expect } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./supabase";
 import { computeApprovedConfigSignature, verifyBusinessSignature, type SignedBusinessRow } from "./approvedConfigSignature";
-import { armApprovedAgentVersion, readApprovedAgentVersion } from "./armAgentVersion";
+import { armApprovedAgentVersion, assertArmable, readApprovedAgentVersion } from "./armAgentVersion";
 
 const KEY = "3f7a1c9e5b2d8460fa1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e0f2a4b6c8d0e1f";
 const AGENT = "agent_test";
@@ -46,7 +46,11 @@ function signedRow(overrides: Partial<SignedBusinessRow> = {}): SignedBusinessRo
   return row;
 }
 
-function fakeSupabase(rows: SignedBusinessRow[], opts: { updateMatches?: number } = {}) {
+// The fake mirrors the covered-change trigger (20260825100000 +
+// 20260909100000): any write to a covered column whose statement does
+// NOT change the signature clears signature + signed_at. forceClear
+// simulates any other DB-side rewrite of the signature after the update.
+function fakeSupabase(rows: SignedBusinessRow[], opts: { updateMatches?: number; forceClear?: boolean } = {}) {
   const updates: Record<string, unknown>[] = [];
   const supabase = {
     from: (table: string) => {
@@ -64,8 +68,18 @@ function fakeSupabase(rows: SignedBusinessRow[], opts: { updateMatches?: number 
               updates.push(payload);
               const matched = rows.filter((r) => r.agent_id === agentId);
               const n = opts.updateMatches ?? matched.length;
-              for (const r of matched.slice(0, n)) Object.assign(r, payload);
-              return { data: matched.slice(0, n).map((r) => ({ business_id: r.business_id })), error: null };
+              for (const r of matched.slice(0, n)) {
+                const touchesCovered = "approved_agent_version_id" in payload;
+                const signatureUnchanged = payload.approved_config_signature === r.approved_config_signature;
+                Object.assign(r, payload);
+                if ((touchesCovered && signatureUnchanged) || opts.forceClear === true) {
+                  r.approved_config_signature = null;
+                }
+              }
+              return {
+                data: matched.slice(0, n).map((r) => ({ business_id: r.business_id, approved_config_signature: r.approved_config_signature })),
+                error: null,
+              };
             },
           }),
         }),
@@ -80,7 +94,7 @@ describe("armApprovedAgentVersion", () => {
     const row = signedRow();
     const { supabase, updates, rows } = fakeSupabase([row]);
     const result = await armApprovedAgentVersion({ supabase, agentId: AGENT, versionId: "agtvrsn_new", hmacKey: KEY });
-    expect(result.businessId).toBe(row.business_id);
+    expect(result).toMatchObject({ outcome: "armed", businessId: row.business_id });
     expect(updates).toHaveLength(1);
     expect(updates[0]).toMatchObject({ approved_agent_version_id: "agtvrsn_new" });
     expect(typeof updates[0].approved_config_signature).toBe("string");
@@ -124,6 +138,64 @@ describe("armApprovedAgentVersion", () => {
     await expect(armApprovedAgentVersion({ supabase, agentId: AGENT, versionId: "  ", hmacKey: KEY })).rejects.toThrow(/empty version_id/);
     const zero = fakeSupabase([signedRow()], { updateMatches: 0 });
     await expect(armApprovedAgentVersion({ supabase: zero.supabase, agentId: AGENT, versionId: "v", hmacKey: KEY })).rejects.toThrow(/matched 0/);
+  });
+});
+
+describe("armApprovedAgentVersion — same-version re-arm (review pass 15)", () => {
+  it("arming the version that is ALREADY armed writes nothing and reports already_armed — the row stays signed", async () => {
+    const row = signedRow();
+    const { supabase, updates, rows } = fakeSupabase([row]);
+    const result = await armApprovedAgentVersion({ supabase, agentId: AGENT, versionId: "agtvrsn_old", hmacKey: KEY });
+    expect(result).toEqual({ outcome: "already_armed", businessId: row.business_id });
+    expect(updates).toHaveLength(0);
+    expect(verifyBusinessSignature(rows[0], KEY)).toEqual({ ok: true });
+  });
+
+  it("proves the trap the no-op guards against: the fake trigger clears an identical re-signed signature", async () => {
+    // Bypass the guard by writing through the fake directly, the way a
+    // pre-pass-15 helper did: same version, same signature, one update.
+    const row = signedRow();
+    const { supabase, rows } = fakeSupabase([row]);
+    await supabase
+      .from("businesses")
+      .update({ approved_agent_version_id: "agtvrsn_old", approved_config_signature: row.approved_config_signature, approved_config_signed_at: "x" })
+      .eq("agent_id", AGENT)
+      .select("business_id, approved_config_signature");
+    expect(rows[0].approved_config_signature).toBeNull();
+  });
+
+  it("still refuses a same-version arm when the current signature is invalid (arming never creates approval)", async () => {
+    const { supabase, updates } = fakeSupabase([signedRow({ approved_config_signature: "deadbeef" })]);
+    await expect(armApprovedAgentVersion({ supabase, agentId: AGENT, versionId: "agtvrsn_old", hmacKey: KEY })).rejects.toThrow(/invalid/);
+    expect(updates).toHaveLength(0);
+  });
+
+  it("refuses to report success when the row did not keep the signature it wrote — says the business is now UNSIGNED", async () => {
+    const { supabase } = fakeSupabase([signedRow()], { forceClear: true });
+    await expect(armApprovedAgentVersion({ supabase, agentId: AGENT, versionId: "agtvrsn_new", hmacKey: KEY })).rejects.toThrow(
+      /UNSIGNED.*approve:business/s
+    );
+  });
+});
+
+describe("assertArmable (pre-PATCH check for the agent scripts, review pass 15)", () => {
+  it("returns the approved version for a validly signed row", async () => {
+    const row = signedRow();
+    const { supabase } = fakeSupabase([row]);
+    expect(await assertArmable({ supabase, agentId: AGENT, hmacKey: KEY })).toEqual({
+      businessId: row.business_id,
+      approvedVersionId: "agtvrsn_old",
+    });
+  });
+
+  it("refuses unsigned and invalid rows with the same message the arm itself would give, and refuses a missing row", async () => {
+    await expect(
+      assertArmable({ supabase: fakeSupabase([signedRow({ approved_config_signature: null })]).supabase, agentId: AGENT, hmacKey: KEY })
+    ).rejects.toThrow(/unsigned.*approve:business/s);
+    await expect(
+      assertArmable({ supabase: fakeSupabase([signedRow({ approved_config_signature: "deadbeef" })]).supabase, agentId: AGENT, hmacKey: KEY })
+    ).rejects.toThrow(/invalid/);
+    await expect(assertArmable({ supabase: fakeSupabase([]).supabase, agentId: AGENT, hmacKey: KEY })).rejects.toThrow(/found 0/);
   });
 });
 
