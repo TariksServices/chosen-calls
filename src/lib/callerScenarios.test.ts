@@ -629,11 +629,16 @@ describe("self-number callback guard", () => {
     // was said), but the call is flagged for a human look.
     expect((args.p_caller as Record<string, unknown>).phone).toBe("+15555550100");
     expect((args.p_call as Record<string, unknown>).review_status).toBe("flagged");
-    const notifications = args.p_notifications as { message_body: string }[];
+    const notifications = args.p_notifications as { type: string; message_body: string }[];
     expect(notifications.length).toBeGreaterThan(0);
-    expect(notifications[0].message_body).toContain("business's own line");
-    // Must NOT tell the owner to call the business's own number back.
-    expect(notifications[0].message_body).not.toContain("call back at");
+    for (const n of notifications) {
+      // Full body says "business's own line"; the short SMS form says
+      // "your own line" — both warn, neither recommends the callback.
+      expect(n.message_body).toMatch(/own line/);
+      // Must NOT tell the owner to call the business's own number back.
+      expect(n.message_body).not.toContain("call back at");
+      expect(n.message_body).not.toMatch(/Next: .*call back\./);
+    }
   });
 
   it("does not flag a normal distinct callback number", async () => {
@@ -696,11 +701,15 @@ describe("rental three-column reuse (2026-09-02)", () => {
     expect(lead.preapproval_status).toBeNull();
     expect((args.p_call as Record<string, unknown>).caller_category).toBe("unclear");
     expect((args.p_call as Record<string, unknown>).review_status).toBe("unreviewed");
-    const notifications = args.p_notifications as { message_body: string; message_subject: string }[];
+    const notifications = args.p_notifications as { type: string; message_body: string; message_subject: string }[];
     expect(notifications.length).toBeGreaterThan(0);
-    expect(notifications[0].message_body).toContain("Looking for: an apartment or house to rent");
-    expect(notifications[0].message_body).toContain("Area: Severn");
-    expect(notifications[0].message_body).toContain("Budget: 2,000 a month");
+    // Every channel carries the area; the three generic detail lines ride
+    // the FULL body (email/dashboard), not the short SMS alert (2026-09-11).
+    for (const n of notifications) expect(n.message_body).toContain("Area: Severn");
+    const email = notifications.find((n) => n.type === "email");
+    expect(email).toBeDefined();
+    expect(email!.message_body).toContain("Looking for: an apartment or house to rent");
+    expect(email!.message_body).toContain("Budget: 2,000 a month");
     expect(notifications[0].message_subject).not.toContain("Buyer");
   });
 

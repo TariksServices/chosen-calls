@@ -7,6 +7,8 @@ import {
   boundSmsBody,
   MAX_SMS_BODY_CHARS,
   SMS_OPT_OUT_LINE,
+  smsStatusCallbackUrl,
+  toGsmSafePunctuation,
 } from "./notificationProviders";
 
 const TWILIO_ENV = {
@@ -50,6 +52,32 @@ describe("createTwilioSmsProvider", () => {
     expect(String(init.body)).toContain("From=%2B15550009999");
     expect(String(init.body)).toContain("To=%2B15555550100");
     expect(init.signal).toBe(signal);
+  });
+
+  it("requests a delivery receipt at PUBLIC_BASE_URL + the receiver path, and none when unset (2026-09-11)", async () => {
+    const withUrl = mockFetch(201, { sid: "SMabc" });
+    await createTwilioSmsProvider({ ...TWILIO_ENV, PUBLIC_BASE_URL: "https://example.onrender.com" } as NodeJS.ProcessEnv, withUrl).send({ to: "+15555550100", body: "hello", idempotencyKey: "k", signal });
+    const [, init] = (withUrl as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
+    expect(new URLSearchParams(String(init.body)).get("StatusCallback")).toBe("https://example.onrender.com/webhooks/twilio-sms-status");
+
+    const without = mockFetch(201, { sid: "SMabc" });
+    await createTwilioSmsProvider(TWILIO_ENV, without).send({ to: "+15555550100", body: "hello", idempotencyKey: "k", signal });
+    const [, init2] = (without as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
+    expect(new URLSearchParams(String(init2.body)).has("StatusCallback")).toBe(false);
+
+    // A value Twilio would sign differently is refused at construction.
+    expect(() => smsStatusCallbackUrl({ PUBLIC_BASE_URL: "https://example.onrender.com/" } as NodeJS.ProcessEnv)).toThrow(/bare https origin/);
+    expect(() => smsStatusCallbackUrl({ PUBLIC_BASE_URL: "http://example.onrender.com" } as NodeJS.ProcessEnv)).toThrow(/bare https origin/);
+    expect(smsStatusCallbackUrl({} as NodeJS.ProcessEnv)).toBeNull();
+  });
+
+  it("maps our non-GSM punctuation so a text is not forced into UCS-2 (2026-09-11)", () => {
+    expect(toGsmSafePunctuation("Next: call — now… \u201Cquoted\u201D \u2018x\u2019 \u26A0\uFE0F Caller WITHDREW")).toBe(
+      "Next: call - now... \"quoted\" 'x' WARNING: Caller WITHDREW"
+    );
+    // A caller's accented name is left alone.
+    expect(toGsmSafePunctuation("Caller: José Muñoz")).toBe("Caller: José Muñoz");
+    expect(boundSmsBody("a — b")).toBe("a - b");
   });
 
   it("classifies 429/5xx as retryable and other 4xx as permanent", async () => {

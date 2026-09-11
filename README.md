@@ -123,6 +123,27 @@ See [.env.example](.env.example) for the full list, including which
 variables are actively validated by `config.ts` today versus which are
 placeholders reserved for integrations not yet built.
 
+### SMS delivery receipts (2026-09-11)
+
+"sent" on a notifications row only ever meant "Twilio accepted it". On
+2026-09-11 a lead text was accepted and then refused by the recipient's
+carrier as spam (Twilio error 30007) and nothing noticed. Now:
+
+- With `PUBLIC_BASE_URL` set (render.yaml sets it on the web service and
+  the notifications cron), every SMS carries a Twilio `StatusCallback`
+  of `PUBLIC_BASE_URL/webhooks/twilio-sms-status`.
+- The web service verifies each receipt's Twilio signature and applies
+  it through `apply_sms_delivery_receipt()`: `delivered` fills
+  `delivered_at`; `undelivered`/`failed` moves the row to the new
+  `undelivered` status with Twilio's error in `failure_reason` and texts
+  `OPERATOR_ALERT_PHONE`. Undelivered rows are deliberately NOT
+  re-queued (the same text into the same carrier filter bounces again);
+  the operator reaches the client another way.
+- The SMS body is now a short, GSM-7-safe alert (who called, where, the
+  one next step, "details in your dashboard"); the full message rides
+  the email copy and the dashboard. Long texts stacking dollar amounts,
+  "preapproved" and urgency wording are what carrier filters score.
+
 ## Deploying (Render)
 
 Hosting decision (2026-08-09): **Render** — free plan pre-launch,
