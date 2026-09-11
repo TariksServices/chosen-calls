@@ -188,7 +188,13 @@ export async function twilioSmsStatusRoutes(
       "twilio-sms-status: LEAD TEXT NOT DELIVERED — row marked undelivered; operator alert follows"
     );
     if (deps.alertSms === null || deps.operatorPhone === null) {
-      log.error({ notificationId: row.notification_id }, "twilio-sms-status: operator alert NOT sent — no SMS channel or OPERATOR_ALERT_PHONE");
+      // Says WHICH half is missing (found by the 2026-09-11 drill: the
+      // web service had no valid OPERATOR_ALERT_PHONE while the crons
+      // did, and this line could not tell them apart).
+      log.error(
+        { notificationId: row.notification_id, smsChannelConfigured: deps.alertSms !== null, operatorPhoneValid: deps.operatorPhone !== null },
+        "twilio-sms-status: operator alert NOT sent — needs NOTIFICATION_SMS_PROVIDER=twilio (with Twilio credentials) AND a valid E.164 OPERATOR_ALERT_PHONE on the WEB service"
+      );
       return reply.code(204).send();
     }
     let businessName = "a client";
