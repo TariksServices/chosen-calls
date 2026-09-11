@@ -704,7 +704,9 @@ export async function processPostCallTranscription(
           type: channel,
           recipient:
             channel === "sms" ? business.notification_recipient_phone : business.notification_recipient_email,
-          message_body: composedMessage.body,
+          // SMS gets the short GSM-safe alert; email keeps the full body
+          // (2026-09-11 carrier-filter incident — see the composer).
+          message_body: channel === "sms" ? composedMessage.smsBody : composedMessage.body,
           message_subject: composedMessage.subject,
         }))
       : [];
@@ -804,7 +806,7 @@ export async function processCallInitiationFailure(
   const notifications: NotificationForRpc[] = business.notification_channels.map((channel) => ({
     type: channel,
     recipient: channel === "sms" ? business.notification_recipient_phone : business.notification_recipient_email,
-    message_body: failureMessage.body,
+    message_body: channel === "sms" ? failureMessage.smsBody : failureMessage.body,
     message_subject: failureMessage.subject,
   }));
 

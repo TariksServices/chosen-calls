@@ -56,6 +56,12 @@ services:
       - fromGroup: checkmate-backend-env
       - key: NODE_ENV
         value: production
+      # Public origin of this service — the SMS sender puts
+      # PUBLIC_BASE_URL + /webhooks/twilio-sms-status on every Twilio
+      # message as its StatusCallback, and this service receives the
+      # delivery receipts (2026-09-11). Bare https origin, no path.
+      - key: PUBLIC_BASE_URL
+        value: https://checkmate-ai-receptionist.onrender.com
 
   # Drains the notifications outbox: claims pending rows per channel and
   # delivers via the configured Twilio/SendGrid providers, with the
@@ -72,6 +78,10 @@ services:
       - fromGroup: checkmate-backend-env
       - key: NODE_ENV
         value: production
+      # Same value as the web service: this cron is what actually posts
+      # the SMS, so it is the one that must request the delivery receipt.
+      - key: PUBLIC_BASE_URL
+        value: https://checkmate-ai-receptionist.onrender.com
 
   # Backstop for dropped/never-delivered webhooks: lists recently-done
   # ElevenLabs conversations per business and replays any that never made

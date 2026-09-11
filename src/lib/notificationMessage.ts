@@ -15,7 +15,7 @@
  */
 
 import type { CallerCategory, CallbackReason, LeadUrgency } from "./postCallExtraction";
-import { SMS_OPT_OUT_LINE } from "./notificationProviders";
+import { SMS_OPT_OUT_LINE, toGsmSafePunctuation } from "./notificationProviders";
 
 export type NotificationMessageInputs = {
   category: CallerCategory;
@@ -82,7 +82,17 @@ export type NotificationMessageInputs = {
 
 export type ComposedNotificationMessage = {
   subject: string;
+  // The full message: email body and the dashboard's record.
   body: string;
+  // The SMS body (2026-09-11): a short, GSM-7-safe alert — category,
+  // urgency, who called and how to reach them, the one next step, and a
+  // pointer to the dashboard for the rest. The full body used to ride
+  // the SMS too, and a carrier refused one as spam (Twilio 30007): eight
+  // segments of "$400K", "preapproved" and "urgent" in one text reads
+  // as loan spam to a carrier filter, while any one of those alone was
+  // delivered in the same test. Everything the SMS omits is in the
+  // dashboard and the email copy.
+  smsBody: string;
 };
 
 // Carrier-required opt-out language (A2P 10DLC): must appear on every
@@ -271,19 +281,114 @@ export function composeCallNotificationMessage(inputs: NotificationMessageInputs
   lines.push(`Next: ${recommendNextAction(inputs)}`);
   lines.push(SMS_OPT_OUT_LINE);
 
-  return { subject, body: lines.join("\n") };
+  return { subject, body: lines.join("\n"), smsBody: composeSmsBody(inputs) };
+}
+
+// One short line per branch, mirroring recommendNextAction's precedence
+// exactly (withdrawal > self-number > flagged > relates-to-owner >
+// urgent > booked > no contact > qualified > default) — but without
+// repeating the contact (the Caller line already has it) and without
+// the money/urgency stacking that trips carrier spam scoring.
+function recommendNextActionSms(inputs: NotificationMessageInputs): string {
+  if (inputs.callbackPermissionWithdrawn === true) {
+    return "Caller WITHDREW callback permission - do NOT contact them. Review the call record.";
+  }
+  if (inputs.selfNumberCallback === true) {
+    return "The callback number given is your own line - review the call record.";
+  }
+  if (inputs.flaggedForReview) {
+    return "Review this call - possibly misclassified; if it is a real lead, call back.";
+  }
+  if (inputs.callbackReason === "callback_from_bo" || inputs.callbackReason === "bo_requested_transfer") {
+    return "This call relates to you directly - call back as soon as possible.";
+  }
+  if (inputs.urgency === "high") {
+    return "Call back as soon as possible.";
+  }
+  if (inputs.bookedConsultationAt != null) {
+    return `Consultation booked for ${formatBookedConsultation(inputs.bookedConsultationAt)} - no call needed before then.`;
+  }
+  if (inputs.callerPhone === null && inputs.callerEmail === null) {
+    return "No callback contact was collected - review the call record.";
+  }
+  if ((inputs.category === "buyer" || inputs.category === "seller") && inputs.qualified) {
+    return `Qualified ${inputs.category} - call back to follow up.`;
+  }
+  return "A callback was promised - call back.";
+}
+
+const MAX_SMS_LOCATION_CHARS = 60;
+
+export function composeSmsBody(inputs: NotificationMessageInputs): string {
+  const label = CATEGORY_LABELS[inputs.category];
+  const qualifiedPrefix =
+    (inputs.category === "buyer" || inputs.category === "seller") && inputs.qualified ? "Qualified " : "";
+  const lines: string[] = [];
+  lines.push(`${qualifiedPrefix}${label} (${urgencyLabel(inputs.urgency)})`);
+  lines.push(
+    `Caller: ${inputs.callerName ?? "name not given"}${
+      inputs.callerPhone !== null
+        ? `, ${inputs.callerPhone}`
+        : inputs.callerEmail !== null
+          ? `, ${inputs.callerEmail}`
+          : ", no contact collected"
+    }`
+  );
+  // One location line: the buyer's area or the seller's property. Never
+  // budget, preapproval, timeline, reason or notes — those are what the
+  // filter scored, and they are one tap away in the dashboard.
+  const location =
+    inputs.category === "seller"
+      ? inputs.sellerPropertyAddress
+      : inputs.category === "buyer" || inputs.category === "unclear"
+        ? inputs.buyerArea
+        : null;
+  if (location !== null && location !== undefined && location.trim() !== "") {
+    const clipped = location.length > MAX_SMS_LOCATION_CHARS ? `${location.slice(0, MAX_SMS_LOCATION_CHARS)}...` : location;
+    lines.push(`${inputs.category === "seller" ? "Property" : "Area"}: ${clipped}`);
+  }
+  if (inputs.bookedConsultationAt != null) {
+    lines.push(`Appointment: ${formatBookedConsultation(inputs.bookedConsultationAt)}`);
+  }
+  // Safety flags are never dropped from the short form.
+  if (inputs.callbackPermissionWithdrawn === true) {
+    lines.push("WARNING: caller WITHDREW callback permission - do not call this person.");
+  }
+  if (inputs.selfNumberCallback === true) {
+    lines.push("WARNING: the callback number given is your own line - it cannot reach this caller.");
+  }
+  if (inputs.flaggedForReview) {
+    lines.push("Flagged for review: classification may be wrong - treat as a possible real lead.");
+    if (inputs.callbackPermissionWithdrawn !== true) {
+      const recovered: string[] = [];
+      if (inputs.misclassifiedExtractedPhone != null) recovered.push(inputs.misclassifiedExtractedPhone);
+      if (inputs.misclassifiedExtractedEmail != null) recovered.push(inputs.misclassifiedExtractedEmail);
+      if (recovered.length > 0) lines.push(`Extracted contact (unverified): ${recovered.join(", ")}`);
+    }
+  }
+  lines.push(`Next: ${recommendNextActionSms(inputs)}`);
+  lines.push("Full details (budget, timeline, notes) are in your Chosen Calls dashboard.");
+  lines.push(SMS_OPT_OUT_LINE);
+  return toGsmSafePunctuation(lines.join("\n"));
 }
 
 // call_initiation_failure notifications carry an operational message, not
 // a lead message — composed here so it is frozen the same way.
 export function composeCallFailureNotificationMessage(failureReason: string): ComposedNotificationMessage {
-  return {
-    subject: "Call failure: an incoming call could not be connected",
-    body: [
+  const body = [
+    "An incoming call to your line failed before it could be answered.",
+    `Reported reason: ${failureReason}`,
+    "Next: if this repeats, your phone line/agent configuration needs attention — the caller was not helped and no callback information exists.",
+    SMS_OPT_OUT_LINE,
+  ].join("\n");
+  const reasonShort = failureReason.length > 120 ? `${failureReason.slice(0, 120)}...` : failureReason;
+  const smsBody = toGsmSafePunctuation(
+    [
       "An incoming call to your line failed before it could be answered.",
-      `Reported reason: ${failureReason}`,
-      "Next: if this repeats, your phone line/agent configuration needs attention — the caller was not helped and no callback information exists.",
+      `Reported reason: ${reasonShort}`,
+      "Next: if this repeats, your phone line/agent setup needs attention. Details in your Chosen Calls dashboard.",
       SMS_OPT_OUT_LINE,
-    ].join("\n"),
-  };
+    ].join("\n")
+  );
+  return { subject: "Call failure: an incoming call could not be connected", body, smsBody };
 }

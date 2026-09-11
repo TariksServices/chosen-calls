@@ -257,19 +257,27 @@ describe("processPostCallTranscription", () => {
       { type: "email", recipient: "bo@example.com" },
     ]);
     // The message content is FROZEN into the outbox at queue time (same
-    // transaction as the call/lead insert) — both channels carry the
-    // identical, correctly-formatted body: caller name, phone, category,
-    // buyer details, reason, and a recommended next action.
-    expect(notifications[0].message_body).toBe(notifications[1].message_body);
-    const body = notifications[0].message_body;
-    expect(body).toContain("Buyer");
-    expect(body).toContain("Caller: Tyrone, +15551234567");
-    expect(body).toContain("Preapproval: preapproved");
-    expect(body).toContain("Area: Fairfax");
-    expect(body).toContain("Budget: ~$1M");
-    expect(body).toContain("Reason: wants to buy");
-    expect(body).toContain("Next: ");
-    expect(body).toContain("call back at +15551234567");
+    // transaction as the call/lead insert). Since 2026-09-11 the two
+    // channels carry DIFFERENT frozen bodies: email gets the full
+    // message (details, reason, next action); SMS gets the short
+    // GSM-safe alert (who, where, next, dashboard pointer) — a carrier
+    // refused the full text as spam.
+    const sms = notifications[0].message_body;
+    const email = notifications[1].message_body;
+    expect(sms).not.toBe(email);
+    for (const body of [sms, email]) {
+      expect(body).toContain("Buyer");
+      expect(body).toContain("Caller: Tyrone, +15551234567");
+      expect(body).toContain("Area: Fairfax");
+      expect(body).toContain("Next: ");
+    }
+    expect(email).toContain("Preapproval: preapproved");
+    expect(email).toContain("Budget: ~$1M");
+    expect(email).toContain("Reason: wants to buy");
+    expect(email).toContain("call back at +15551234567");
+    expect(sms).not.toContain("Budget:");
+    expect(sms).not.toContain("Preapproval:");
+    expect(sms).toContain("Full details (budget, timeline, notes) are in your Chosen Calls dashboard.");
     expect(notifications[0].message_subject).toContain("New call: Qualified Buyer");
   });
 

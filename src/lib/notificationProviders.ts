@@ -185,9 +185,31 @@ export const MAX_SMS_BODY_CHARS = 1500;
 // tail cut used to remove it first (review pass 15).
 export const SMS_OPT_OUT_LINE = "Reply STOP to opt out.";
 
-export function boundSmsBody(body: string): string {
+// Punctuation we write ourselves that is NOT in the GSM-7 alphabet
+// (em/en dashes, ellipsis, curly quotes, the warning emoji). One such
+// character switches the whole message to UCS-2 encoding — 70-character
+// segments instead of 160 — so a 480-character text becomes 8 segments
+// instead of 4 (2026-09-11: an 8-segment lead text was refused by the
+// recipient's carrier as spam, error 30007). Only OUR punctuation is
+// mapped; a caller's name with an accented letter is left alone.
+const GSM_PUNCTUATION: [RegExp, string][] = [
+  [/[\u2014\u2013\u2012\u2015]/g, "-"],
+  [/\u2026/g, "..."],
+  [/[\u2018\u2019\u201A]/g, "'"],
+  [/[\u201C\u201D\u201E]/g, '"'],
+  [/\u26A0\uFE0F?\s*/g, "WARNING: "],
+  [/\u00A0/g, " "],
+];
+export function toGsmSafePunctuation(text: string): string {
+  let out = text;
+  for (const [pattern, replacement] of GSM_PUNCTUATION) out = out.replace(pattern, replacement);
+  return out;
+}
+
+export function boundSmsBody(rawBody: string): string {
+  const body = toGsmSafePunctuation(rawBody);
   if (body.length <= MAX_SMS_BODY_CHARS) return body;
-  const marker = "… [truncated]";
+  const marker = "... [truncated]";
   const optOutTail = `\n${SMS_OPT_OUT_LINE}`;
   if (body.endsWith(optOutTail)) {
     // Cut the middle, keep the compliance line as the final line.
@@ -195,6 +217,27 @@ export function boundSmsBody(body: string): string {
     return `${head.slice(0, MAX_SMS_BODY_CHARS - marker.length - optOutTail.length)}${marker}${optOutTail}`;
   }
   return `${body.slice(0, MAX_SMS_BODY_CHARS - marker.length)}${marker}`;
+}
+
+// Where Twilio should POST delivery receipts (delivered / undelivered /
+// failed) for every SMS we send: PUBLIC_BASE_URL + the receiver route in
+// src/routes/twilioSmsStatus.ts. Without PUBLIC_BASE_URL no callback is
+// requested and "sent" keeps meaning only "the provider accepted it" —
+// the silent-failure gap this closes (2026-09-11: a lead text was
+// carrier-rejected and nothing noticed). The value must be the exact
+// public origin, https, no path, no trailing slash — Twilio signs the
+// callback with precisely this URL and the receiver rebuilds it from the
+// request to verify.
+export const SMS_STATUS_CALLBACK_PATH = "/webhooks/twilio-sms-status";
+export function smsStatusCallbackUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  const raw = (env.PUBLIC_BASE_URL ?? "").trim();
+  if (raw === "") return null;
+  if (!/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(raw)) {
+    throw new Error(
+      `PUBLIC_BASE_URL must be the bare https origin of this service (e.g. https://checkmate-ai-receptionist.onrender.com — no path, no trailing slash); refusing to request SMS delivery receipts at a URL Twilio would sign differently.`
+    );
+  }
+  return `${raw}${SMS_STATUS_CALLBACK_PATH}`;
 }
 
 // fetchImpl injectable for tests; both adapters pass the AbortSignal
@@ -228,11 +271,16 @@ export function createTwilioSmsProvider(
     );
   }
   const basicAuth = Buffer.from(`${apiKeySid}:${apiKeySecret}`).toString("base64");
+  // Resolved once, at provider construction (fail loud at startup on a
+  // malformed value, same as the From number above).
+  const statusCallback = smsStatusCallbackUrl(env);
 
   return {
     name: "twilio",
     send: async (args: SmsSendArgs): Promise<ProviderSendResult> => {
       try {
+        const form = new URLSearchParams({ To: args.to, From: fromNumber, Body: boundSmsBody(args.body) });
+        if (statusCallback !== null) form.set("StatusCallback", statusCallback);
         const response = await fetchImpl(
           `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages.json`,
           {
@@ -241,7 +289,7 @@ export function createTwilioSmsProvider(
               Authorization: `Basic ${basicAuth}`,
               "Content-Type": "application/x-www-form-urlencoded",
             },
-            body: new URLSearchParams({ To: args.to, From: fromNumber, Body: boundSmsBody(args.body) }).toString(),
+            body: form.toString(),
             signal: args.signal,
           }
         );

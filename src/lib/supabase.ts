@@ -52,7 +52,7 @@ export type CallbackReason =
   | "unclear";
 
 export type NotificationType = "sms" | "email";
-export type DeliveryStatus = "pending" | "sent" | "failed";
+export type DeliveryStatus = "pending" | "sent" | "failed" | "undelivered";
 
 export type WebhookEventType =
   "post_call_transcription" | "post_call_audio" | "call_initiation_failure";
@@ -196,6 +196,12 @@ export type NotificationsRow = {
   // SID / SendGrid X-Message-Id, 20260808190000) — the hook for future
   // delivery-status reconciliation; acceptance is not confirmed delivery.
   provider_message_id: string | null;
+  // Provider delivery receipt (20260911100000): delivered_at is the
+  // carrier's confirmation time; provider_status the last reported
+  // status verbatim. 'undelivered' delivery_status = accepted by the
+  // provider, then reported not delivered (sent_time stays).
+  delivered_at: string | null;
+  provider_status: string | null;
   created_at: string;
 };
 // business_id required — see the comment on CallsInsert above, and the
@@ -212,6 +218,8 @@ export type NotificationsInsert = Omit<
   | "claimed_by"
   | "provider_message_id"
   | "next_attempt_at"
+  | "delivered_at"
+  | "provider_status"
 > &
   Partial<
     Pick<
@@ -225,6 +233,8 @@ export type NotificationsInsert = Omit<
       | "claimed_by"
       | "provider_message_id"
       | "next_attempt_at"
+      | "delivered_at"
+      | "provider_status"
     >
   >;
 export type NotificationsUpdate = Partial<NotificationsInsert>;
@@ -627,6 +637,22 @@ export type ClaimPendingNotificationsArgs = {
   p_types: NotificationType[];
 };
 
+// Args/result for apply_sms_delivery_receipt (20260911100000) — the
+// Twilio StatusCallback receiver (src/routes/twilioSmsStatus.ts).
+export type ApplySmsDeliveryReceiptArgs = {
+  p_provider_message_id: string;
+  p_provider_status: string;
+  p_error_code: string | null;
+  p_error_message: string | null;
+};
+export type ApplySmsDeliveryReceiptRow = {
+  notification_id: string;
+  business_id: string;
+  call_id: string;
+  sent_time: string | null;
+  transition: "delivered" | "undelivered" | "noop";
+};
+
 // Args for renew_notification_claim (20260808180000) — pre-send lease
 // renewal in DATABASE time (never the worker host's clock), doubling as
 // the ownership check.
@@ -803,6 +829,11 @@ export interface Database {
       release_notification_for_retry: {
         Args: ReleaseNotificationForRetryArgs;
         Returns: boolean;
+      };
+      apply_sms_delivery_receipt: {
+        Args: ApplySmsDeliveryReceiptArgs;
+        // Empty set = no SMS row carries that provider_message_id.
+        Returns: ApplySmsDeliveryReceiptRow[];
       };
     };
   };

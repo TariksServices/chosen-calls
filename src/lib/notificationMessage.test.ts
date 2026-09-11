@@ -213,6 +213,80 @@ describe("composeCallFailureNotificationMessage", () => {
   });
 });
 
+describe("smsBody — the short, GSM-safe alert (2026-09-11 carrier-filter incident)", () => {
+  const full: NotificationMessageInputs = {
+    ...baseInputs,
+    urgency: "high",
+    callbackReason: "qualified_buyer",
+    qualified: true,
+    callerName: "James",
+    callerPhone: "+15555550142",
+    buyerArea: "Fairfax, Virginia",
+    buyerBudget: "around $400K",
+    buyerTimeline: "as soon as possible",
+    buyerPreapproval: "preapproved by Philip",
+    buyerPropertyRequirements: "a 4-bedroom house, 3 bathrooms",
+    reasonForCalling: "interested in buying a home as soon as possible",
+    callerNotes: "Caller knows the name of the person who preapproved them (Philip) but not the lender's name.",
+  };
+
+  it("carries who/where/next and points to the dashboard — never budget, preapproval, timeline, reason or notes", () => {
+    const message = composeCallNotificationMessage(full);
+    expect(message.smsBody).toBe(
+      [
+        "Qualified Buyer (HIGH urgency)",
+        "Caller: James, +15555550142",
+        "Area: Fairfax, Virginia",
+        "Next: Call back as soon as possible.",
+        "Full details (budget, timeline, notes) are in your Chosen Calls dashboard.",
+        "Reply STOP to opt out.",
+      ].join("\n")
+    );
+    // The full body (email + dashboard) still has everything.
+    expect(message.body).toContain("Budget: around $400K");
+    expect(message.body).toContain("Preapproval: preapproved by Philip");
+    expect(message.body).toContain("Notes: Caller knows");
+  });
+
+  it("is GSM-7 safe, short, and the phone number appears once", () => {
+    const sms = composeCallNotificationMessage(full).smsBody;
+    expect(sms).not.toMatch(/[\u2014\u2013\u2026\u201C\u201D\u2018\u2019\u26A0]/);
+    expect(sms.length).toBeLessThanOrEqual(306); // two GSM-7 segments
+    expect(sms.match(/\+15555550142/g)).toHaveLength(1);
+  });
+
+  it("keeps the safety flags in the short form: withdrawn consent, self-number, flagged-for-review with recovered contact", () => {
+    const withdrawn = composeCallNotificationMessage({ ...full, callbackPermissionWithdrawn: true, callerPhone: null }).smsBody;
+    expect(withdrawn).toContain("WARNING: caller WITHDREW callback permission");
+    expect(withdrawn).toContain("Next: Caller WITHDREW callback permission - do NOT contact them.");
+    const self = composeCallNotificationMessage({ ...full, selfNumberCallback: true }).smsBody;
+    expect(self).toContain("WARNING: the callback number given is your own line");
+    const flagged = composeCallNotificationMessage({ ...full, category: "spam", callerPhone: null, flaggedForReview: true, misclassifiedExtractedPhone: "+15550001111" }).smsBody;
+    expect(flagged).toContain("Flagged for review");
+    expect(flagged).toContain("Extracted contact (unverified): +15550001111");
+    expect(flagged).toContain("Next: Review this call - possibly misclassified");
+  });
+
+  it("seller gets the property line; a caller with no contact says so; opt-out is always last", () => {
+    const seller = composeCallNotificationMessage({ ...baseInputs, category: "seller", qualified: true, callerName: "Dana", callerEmail: "dana@example.com", sellerPropertyAddress: "12 Oak St, Bethesda" }).smsBody;
+    expect(seller).toContain("Caller: Dana, dana@example.com");
+    expect(seller).toContain("Property: 12 Oak St, Bethesda");
+    expect(seller).toContain("Next: Qualified seller - call back to follow up.");
+    const none = composeCallNotificationMessage({ ...baseInputs }).smsBody;
+    expect(none).toContain("Caller: name not given, no contact collected");
+    expect(none).toContain("Next: No callback contact was collected - review the call record.");
+    for (const body of [seller, none]) expect(body.split("\n").at(-1)).toBe("Reply STOP to opt out.");
+  });
+
+  it("the call-failure message has a short GSM-safe SMS form too", () => {
+    const m = composeCallFailureNotificationMessage("no available capacity — line busy");
+    expect(m.smsBody).not.toContain("\u2014");
+    expect(m.smsBody).toContain("Reported reason: no available capacity - line busy");
+    expect(m.smsBody.split("\n").at(-1)).toBe("Reply STOP to opt out.");
+    expect(m.body).toContain("no available capacity — line busy");
+  });
+});
+
 describe("A2P opt-out line", () => {
   // Carrier requirement (A2P 10DLC): every outbound SMS must carry
   // opt-out language. The composers append it as the final line of every
