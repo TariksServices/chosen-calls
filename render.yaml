@@ -56,6 +56,13 @@ services:
       - fromGroup: checkmate-backend-env
       - key: NODE_ENV
         value: production
+      # Operator alert destination (drift, usage cap, undelivered lead
+      # text). Was only ever in the local .env — the 2026-09-11 receipt
+      # drill found production had no value, so no operator alert had
+      # ever been deliverable. Lives here, per service, on purpose:
+      # visible in the repo and applied by every Blueprint sync.
+      - key: OPERATOR_ALERT_PHONE
+        value: "+15555550142"
       # Public origin of this service — the SMS sender puts
       # PUBLIC_BASE_URL + /webhooks/twilio-sms-status on every Twilio
       # message as its StatusCallback, and this service receives the
@@ -78,6 +85,13 @@ services:
       - fromGroup: checkmate-backend-env
       - key: NODE_ENV
         value: production
+      # Operator alert destination (drift, usage cap, undelivered lead
+      # text). Was only ever in the local .env — the 2026-09-11 receipt
+      # drill found production had no value, so no operator alert had
+      # ever been deliverable. Lives here, per service, on purpose:
+      # visible in the repo and applied by every Blueprint sync.
+      - key: OPERATOR_ALERT_PHONE
+        value: "+15555550142"
       # Same value as the web service: this cron is what actually posts
       # the SMS, so it is the one that must request the delivery receipt.
       - key: PUBLIC_BASE_URL
@@ -97,6 +111,13 @@ services:
       - fromGroup: checkmate-backend-env
       - key: NODE_ENV
         value: production
+      # Operator alert destination (drift, usage cap, undelivered lead
+      # text). Was only ever in the local .env — the 2026-09-11 receipt
+      # drill found production had no value, so no operator alert had
+      # ever been deliverable. Lives here, per service, on purpose:
+      # visible in the repo and applied by every Blueprint sync.
+      - key: OPERATOR_ALERT_PHONE
+        value: "+15555550142"
 
   # Drains the pending recording-deletion queue (retention/storage-
   # preference purges enqueue; this actually deletes from Supabase
@@ -112,6 +133,13 @@ services:
       - fromGroup: checkmate-backend-env
       - key: NODE_ENV
         value: production
+      # Operator alert destination (drift, usage cap, undelivered lead
+      # text). Was only ever in the local .env — the 2026-09-11 receipt
+      # drill found production had no value, so no operator alert had
+      # ever been deliverable. Lives here, per service, on purpose:
+      # visible in the repo and applied by every Blueprint sync.
+      - key: OPERATOR_ALERT_PHONE
+        value: "+15555550142"
 
   # Daily live-agent drift check with operator SMS alert (approved
   # 2026-09-08 after the dashboard-Publish drift incident). Runs the same
@@ -129,3 +157,10 @@ services:
       - fromGroup: checkmate-backend-env
       - key: NODE_ENV
         value: production
+      # Operator alert destination (drift, usage cap, undelivered lead
+      # text). Was only ever in the local .env — the 2026-09-11 receipt
+      # drill found production had no value, so no operator alert had
+      # ever been deliverable. Lives here, per service, on purpose:
+      # visible in the repo and applied by every Blueprint sync.
+      - key: OPERATOR_ALERT_PHONE
+        value: "+15555550142"
