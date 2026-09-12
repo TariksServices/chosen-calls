@@ -139,6 +139,28 @@ function looksObviouslyWeak(raw: string): boolean {
   return false;
 }
 
+export const DEVELOPMENT_FALLBACK_HMAC_KEY = "development-only-approved-config-key";
+
+// For OPERATOR SCRIPTS (approve, arm, every update-agent-*): the same
+// key resolution, plus a refusal to use the development fallback against
+// any database that is not local (review pass 16, #5). The scripts run
+// from a laptop whose .env says APP_MODE=development; with the key line
+// blank or stale they would otherwise sign the LIVE businesses row with
+// the public constant, print SIGNED, and Render (real key) would then
+// fail-close that tenant — with nothing in the output telling the two
+// keys apart.
+export function getOperatorScriptHmacKey(env: NodeJS.ProcessEnv = process.env): string {
+  const key = getApprovedConfigHmacKey(env);
+  const supabaseUrl = (env.SUPABASE_URL ?? "").trim().toLowerCase();
+  const local = /^https?:\/\/(localhost|127\.0\.0\.1|host\.docker\.internal)(:|\/|$)/.test(supabaseUrl);
+  if (key === DEVELOPMENT_FALLBACK_HMAC_KEY && !local) {
+    throw new Error(
+      "APPROVED_CONFIG_HMAC_KEY is blank and SUPABASE_URL is not a local database — refusing to sign a real businesses row with the development fallback key (it would print SIGNED and the deployed service would then reject that business as invalid). Put the real key in .env."
+    );
+  }
+  return key;
+}
+
 export function getApprovedConfigHmacKey(env: NodeJS.ProcessEnv = process.env): string {
   const raw = (env.APPROVED_CONFIG_HMAC_KEY ?? "").trim();
   // Lower-cased exactly like src/config/config.ts and src/index.ts
@@ -148,7 +170,7 @@ export function getApprovedConfigHmacKey(env: NodeJS.ProcessEnv = process.env): 
   const gated = appMode === "staging" || appMode === "production";
   if (raw === "") {
     if (!gated) {
-      return "development-only-approved-config-key";
+      return DEVELOPMENT_FALLBACK_HMAC_KEY;
     }
     throw new Error(
       "APPROVED_CONFIG_HMAC_KEY is required in staging/production — generate with `openssl rand -hex 32`. Without it no business signature can be verified, so nothing may process."

@@ -72,9 +72,9 @@ async function main(): Promise<void> {
   // Key and signature are checked BEFORE the PATCH (review pass 15) so a
   // refusal never lands after the live agent has already changed.
   const { assertArmable, armApprovedAgentVersion, describeArmResult, manualArmRemedy } = await import("../src/lib/armAgentVersion");
-  const { getApprovedConfigHmacKey } = await import("../src/lib/approvedConfigSignature");
+  const { getOperatorScriptHmacKey } = await import("../src/lib/approvedConfigSignature");
   const { supabase } = await import("../src/lib/supabase");
-  const hmacKey = getApprovedConfigHmacKey();
+  const hmacKey = getOperatorScriptHmacKey();
   await assertArmable({ supabase, agentId: SABRINA_AGENT_ID, hmacKey });
   const prompt = ((agent.conversation_config as Dict).agent as Dict).prompt as Dict;
   const backupBefore = JSON.stringify(prompt.backup_llm_config);

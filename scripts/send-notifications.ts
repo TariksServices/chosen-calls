@@ -36,8 +36,9 @@ import "dotenv/config";
 import { readinessGateRequired } from "../src/config/config";
 import { randomUUID } from "node:crypto";
 import { supabase } from "../src/lib/supabase";
-import { resolveConfiguredProviders } from "../src/lib/notificationProviders";
+import { resolveConfiguredProviders, smsStatusCallbackUrl } from "../src/lib/notificationProviders";
 import { drainPendingNotifications } from "../src/lib/notificationSender";
+import { drainOperatorAlerts } from "../src/lib/operatorAlerts";
 import { createSupabaseUsageAlertStore, runUsageAlertPass } from "../src/lib/usageAlerts";
 import { isValidE164PhoneNumber } from "../src/config/fixedAllowlists";
 import {
@@ -118,12 +119,24 @@ async function main(): Promise<void> {
   // threshold but harmless: usage_alerts dedupes, and the query is one
   // aggregate over a handful of businesses. A failure here must never
   // mark the outbox drain failed — alert-only feature, log and move on.
+  // Review pass 16 (#3): a missing PUBLIC_BASE_URL means every text this
+  // cron sends goes out WITHOUT a delivery receipt — the silent gap the
+  // receipts closed, reopened by one env edit. Fail the run so Render
+  // shows it; the drain above already completed.
+  if (providers.sms !== null && smsStatusCallbackUrl() === null) {
+    log.error({}, "PUBLIC_BASE_URL is not set on this cron — texts are being sent with NO delivery receipt; run marked failed");
+    process.exitCode = 1;
+  }
+
   const operatorPhone = process.env.OPERATOR_ALERT_PHONE?.trim() ?? "";
   if (providers.sms === null || operatorPhone === "") {
-    log.info(
+    // Review pass 16 (#3): error level + failed run, never a quiet skip
+    // (this exact case hid for six days behind an INFO line).
+    log.error(
       { smsConfigured: providers.sms !== null, operatorPhoneSet: operatorPhone !== "" },
-      "usage alert pass skipped — needs NOTIFICATION_SMS_PROVIDER=twilio and OPERATOR_ALERT_PHONE"
+      "OPERATOR ALERT CHANNEL UNAVAILABLE — usage alerts and operator-alert drain skipped; needs NOTIFICATION_SMS_PROVIDER=twilio and OPERATOR_ALERT_PHONE; run marked failed"
     );
+    process.exitCode = 1;
     return;
   }
   // Review pass 12, finding 3: a malformed (non-E.164) operator phone
@@ -134,9 +147,20 @@ async function main(): Promise<void> {
   if (!isValidE164PhoneNumber(operatorPhone)) {
     log.error(
       { operatorPhoneEndsIn: operatorPhone.slice(-2) },
-      "usage alert pass skipped — OPERATOR_ALERT_PHONE is not a valid E.164 phone number (e.g. +15551234567)"
+      "usage alert pass skipped — OPERATOR_ALERT_PHONE is not a valid E.164 phone number (e.g. +15551234567); run marked failed"
     );
+    process.exitCode = 1;
     return;
+  }
+
+  // Operator-alert outbox drain (review pass 16, #2): texts to the
+  // operator that a route could not deliver inline (undelivered lead
+  // texts) are retried here with backoff. Never affects the client drain.
+  try {
+    const drained = await drainOperatorAlerts({ supabase, sms: providers.sms, log });
+    if (drained.claimed > 0) log.info({ ...drained }, "operator alert drain complete");
+  } catch (err) {
+    log.error({ err: err instanceof Error ? err.message : String(err) }, "operator alert drain crashed (outbox drain unaffected)");
   }
   try {
     const usageResult = await runUsageAlertPass({

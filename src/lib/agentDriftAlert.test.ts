@@ -19,6 +19,7 @@ import type { SmsProvider } from "./notificationProviders";
 import {
   composeDriftAlertSms,
   driftFingerprint,
+  mergeSignatureCensus,
   runDriftCheckPass,
   type DriftAlertRecord,
   type DriftAlertStore,
@@ -115,6 +116,7 @@ describe("composeDriftAlertSms", () => {
     expect(body).toContain("- Harborview Realty: platform record_voice is true");
     expect(body).not.toContain(BIZ_A);
     expect(body).toContain("Never click Publish");
+    expect(body.split("\n").at(-1)).toBe("Reply STOP to opt out.");
   });
 
   it("leaves an unknown business id untouched rather than dropping the problem", () => {
@@ -226,5 +228,32 @@ describe("runDriftCheckPass", () => {
     const result = await runDriftCheckPass({ check: async () => mismatch, store, sms: null, operatorPhone: null, businessNames: NAMES, log: quietLog, now: NOW });
     expect(result).toMatchObject({ verdict: "drift", alert: "no_channel" });
     expect(state.writes).toBe(0);
+  });
+});
+
+describe("mergeSignatureCensus (review pass 16, #4)", () => {
+  const sig = [`business ${BIZ_A}: approved-config signature is unsigned — every webhook, text and reconcile pass for this business is refused until \`npm run approve:business -- ${BIZ_A}\` is run`];
+  it("an unsigned business is a mismatch even when the live agents are fine", () => {
+    expect(mergeSignatureCensus({ status: "ok" }, { problems: sig })).toEqual({ status: "mismatch", problems: sig });
+  });
+  it("signature problems are appended to live problems and never downgraded by a live-check error", () => {
+    expect(mergeSignatureCensus(mismatch, { problems: sig })).toEqual({ status: "mismatch", problems: [...mismatch.problems, ...sig] });
+    const merged = mergeSignatureCensus(errorResult, { problems: sig });
+    expect(merged.status).toBe("mismatch");
+    if (merged.status === "mismatch") expect(merged.problems).toEqual([...sig, `check incomplete: ${errorResult.message}`]);
+  });
+  it("a census that could not run is an error only when the live check was ok, otherwise rides along", () => {
+    expect(mergeSignatureCensus({ status: "ok" }, { error: "census failed" })).toMatchObject({ status: "error", message: "census failed", notConfigured: false });
+    expect(mergeSignatureCensus(mismatch, { error: "census failed" })).toEqual({ status: "mismatch", problems: [...mismatch.problems, "check incomplete: census failed"] });
+    expect(mergeSignatureCensus(errorResult, { error: "census failed" })).toMatchObject({ status: "error", message: `${errorResult.message}; census failed` });
+  });
+  it("a clean census leaves the live verdict untouched", () => {
+    expect(mergeSignatureCensus({ status: "ok" }, { problems: [] })).toEqual({ status: "ok" });
+    expect(mergeSignatureCensus(mismatch, { problems: [] })).toBe(mismatch);
+  });
+  it("the alert text names the business for a signature problem and keeps the opt-out line last", () => {
+    const body = composeDriftAlertSms({ result: { status: "mismatch", problems: sig }, businessNames: NAMES, now: NOW });
+    expect(body).toContain("- Sabrina McKinney with Keller Williams: approved-config signature is unsigned");
+    expect(body.split("\n").at(-1)).toBe("Reply STOP to opt out.");
   });
 });

@@ -209,6 +209,34 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
       }
     }
 
+    // Operator-alert plumbing (review pass 16, #3): the env that lets
+    // this service and the crons reach the operator. Informational —
+    // never a 503 (a missing alert phone must not block calls) — but
+    // visible on every probe instead of only in a cron's log line, which
+    // is where OPERATOR_ALERT_PHONE's six-day absence hid.
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { isValidE164PhoneNumber } = require("../config/fixedAllowlists");
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { smsStatusCallbackUrl } = require("../lib/notificationProviders");
+      const smsProvider = (process.env.NOTIFICATION_SMS_PROVIDER ?? "none").trim().toLowerCase();
+      const operatorPhone = (process.env.OPERATOR_ALERT_PHONE ?? "").trim();
+      let receipts: string;
+      try {
+        receipts = smsStatusCallbackUrl() === null ? "missing" : "configured";
+      } catch {
+        receipts = "invalid";
+      }
+      body.operator_alerts = {
+        sms_channel: smsProvider === "twilio" ? "configured" : "missing",
+        operator_phone: isValidE164PhoneNumber(operatorPhone) ? "valid" : "missing",
+        delivery_receipts: receipts,
+      };
+    } catch (err) {
+      body.operator_alerts = "error";
+      if (detailedErrorsAllowed) body.operator_alerts_detail = err instanceof Error ? err.message : String(err);
+    }
+
     reply.code(finalStatusCode);
     return body;
   });

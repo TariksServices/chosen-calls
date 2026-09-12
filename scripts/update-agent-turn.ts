@@ -61,8 +61,8 @@ async function main(): Promise<void> {
   // post-PATCH arm refuse, stranding that live agent on a new version
   // with the gate stuck on the old one.
   const { assertArmable, armApprovedAgentVersion, describeArmResult, manualArmRemedy } = await import("../src/lib/armAgentVersion");
-  const { getApprovedConfigHmacKey } = await import("../src/lib/approvedConfigSignature");
-  const hmacKey = getApprovedConfigHmacKey();
+  const { getOperatorScriptHmacKey } = await import("../src/lib/approvedConfigSignature");
+  const hmacKey = getOperatorScriptHmacKey();
   const approvedByAgent = new Map<string, string | null>();
   for (const { id, label } of AGENTS) {
     try {
@@ -106,27 +106,30 @@ async function main(): Promise<void> {
     const versionId = String(result.version_id ?? "");
     console.log(`${label}: turn_eagerness ${String(before)} -> patient | new version: ${versionId}`);
     if (versionId === "") {
-      console.error(`${label}: no version_id in response — re-arm this agent's gate manually.`);
+      console.error(`${label}: no version_id in response — re-arm this agent's gate manually:`);
+      console.error(`  ${manualArmRemedy(id, "<new version>")}`);
+      process.exitCode = 1;
       continue;
     }
-    armUpdates.push({ agentId: id, versionId });
-  }
-
-  // Re-arm the webhook gates (re-signing each row).
-  for (const { agentId, versionId } of armUpdates) {
+    // Arm IMMEDIATELY after this agent's PATCH (review pass 16, #6): a
+    // later agent's read/compare/PATCH throwing must never leave this
+    // one live on a new version with the gate on the old one and no
+    // remedy printed.
     try {
-      const armed = await armApprovedAgentVersion({ supabase, agentId, versionId, hmacKey });
-      console.log(describeArmResult(armed, agentId, versionId));
+      const armed = await armApprovedAgentVersion({ supabase, agentId: id, versionId, hmacKey });
+      console.log(describeArmResult(armed, id, versionId));
     } catch (err) {
-      console.error(`gate re-arm FAILED for ${agentId} (${err instanceof Error ? err.message : String(err)}) — fail-closed on the previous version. Arm manually once verify:agent passes:`);
-      console.error(`  ${manualArmRemedy(agentId, versionId)}`);
+      console.error(`${label}: gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — fail-closed on the previous version. Arm manually once verify:agent passes:`);
+      console.error(`  ${manualArmRemedy(id, versionId)}`);
       process.exitCode = 1;
     }
+    armUpdates.push({ agentId: id, versionId });
   }
   console.log("NEXT: npm run verify:agent (both must PASS), then delete the temp key.");
 }
 
 main().catch((err) => {
   console.error(err instanceof Error ? err.message : String(err));
+  console.error("If an earlier agent in the list printed 'turn_eagerness ... -> patient', its gate was armed (or a remedy was printed) before this error — check the lines above.");
   process.exit(1);
 });

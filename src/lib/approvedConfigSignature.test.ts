@@ -5,6 +5,7 @@ import {
   getApprovedConfigHmacKey,
   verifyBusinessSignature,
   type SignedBusinessRow,
+  getOperatorScriptHmacKey,
 } from "./approvedConfigSignature";
 
 const REAL_KEY = "3f7a1c9e5b2d8460fa1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e0f2a4b6c8d0e1f";
@@ -77,6 +78,14 @@ describe("computeApprovedConfigSignature / verifyBusinessSignature", () => {
     r.approved_config_signature = computeApprovedConfigSignature(r, REAL_KEY);
     const otherKey = "9e8d7c6b5a4938271605f4e3d2c1b0a99e8d7c6b5a4938271605f4e3d2c1b0a9";
     expect(verifyBusinessSignature(r, otherKey)).toEqual({ ok: false, reason: "invalid" });
+  });
+});
+
+describe("getOperatorScriptHmacKey (review pass 16, #5)", () => {
+  it("refuses the development fallback against a non-local database, allows it locally, and passes a real key through", () => {
+    expect(() => getOperatorScriptHmacKey({ APP_MODE: "development", SUPABASE_URL: "https://unxlqssqoubhtvkdrsll.supabase.co" } as NodeJS.ProcessEnv)).toThrow(/refusing to sign a real businesses row/);
+    expect(getOperatorScriptHmacKey({ APP_MODE: "development", SUPABASE_URL: "http://127.0.0.1:54321" } as NodeJS.ProcessEnv)).toBe("development-only-approved-config-key");
+    expect(getOperatorScriptHmacKey({ APP_MODE: "development", SUPABASE_URL: "https://unxlqssqoubhtvkdrsll.supabase.co", APPROVED_CONFIG_HMAC_KEY: REAL_KEY } as NodeJS.ProcessEnv)).toBe(REAL_KEY);
   });
 });
 

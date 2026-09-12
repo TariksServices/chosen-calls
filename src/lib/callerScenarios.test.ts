@@ -641,6 +641,24 @@ describe("self-number callback guard", () => {
     }
   });
 
+  it("flags a callback number that is the business's Google Voice front-door number too (review pass 16, #8)", async () => {
+    const args = await runScenario(
+      makeScenarioPayload({
+        transcript: [
+          { role: "user", message: "I'm Sam, looking to buy. Call me back at 555-555-0183." },
+          { role: "agent", message: "That's 4-4-3, 3-5-1, 6-6-8-6 — is that correct?" },
+          { role: "user", message: "Correct." },
+        ],
+        summary: "Buyer Sam gave the business's front-door number as the callback number.",
+        dataCollectionValues: { caller_category: "buyer", callback_reason: "unclear", buyer_name: "Sam", buyer_phone_number: "555-555-0183" },
+      }),
+      makeBusiness({ frontdoor_number: "+15555550183" })
+    );
+    expect((args.p_call as Record<string, unknown>).review_status).toBe("flagged");
+    const notifications = args.p_notifications as { message_body: string }[];
+    for (const n of notifications) expect(n.message_body).toMatch(/own line/);
+  });
+
   it("does not flag a normal distinct callback number", async () => {
     const args = await runScenario(
       makeScenarioPayload({

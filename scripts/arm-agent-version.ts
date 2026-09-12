@@ -21,7 +21,7 @@
 
 import "dotenv/config";
 import { supabase } from "../src/lib/supabase";
-import { getApprovedConfigHmacKey } from "../src/lib/approvedConfigSignature";
+import { getOperatorScriptHmacKey } from "../src/lib/approvedConfigSignature";
 import { armApprovedAgentVersion, describeArmResult } from "../src/lib/armAgentVersion";
 import { agentIdForKillSwitchLabel } from "../src/lib/agentLabels";
 
@@ -37,7 +37,7 @@ async function main(): Promise<void> {
     console.error(`Unknown agent "${target}" — pass an agent_id or a label from src/lib/agentLabels.ts`);
     process.exit(1);
   }
-  const hmacKey = getApprovedConfigHmacKey();
+  const hmacKey = getOperatorScriptHmacKey();
   const result = await armApprovedAgentVersion({ supabase, agentId, versionId, hmacKey });
   console.log(describeArmResult(result, agentId, versionId));
   console.log("NEXT: npm run verify:agent (must PASS for this business).");

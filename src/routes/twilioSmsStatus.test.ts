@@ -32,6 +32,7 @@ const state = {
   rpcResult: null as null | { transition: "delivered" | "undelivered" | "noop" },
   rpcError: null as null | { message: string },
   businessName: "Sabrina McKinney with Keller Williams" as string | null,
+  alerts: [] as Record<string, unknown>[],
 };
 
 const mockSupabase = {
@@ -46,6 +47,37 @@ const mockSupabase = {
     };
   },
   from: (table: string) => {
+    if (table === "operator_alerts") {
+      // Minimal outbox: upsert (idempotent on dedupe_key), claim-by-update, mark.
+      return {
+        upsert: (payload: Record<string, unknown>) => ({
+          select: async () => {
+            if (state.alerts.some((a) => a.dedupe_key === payload.dedupe_key)) return { data: [], error: null };
+            const a = { alert_id: `alert-${state.alerts.length + 1}`, delivery_status: "pending", attempts: 0, next_attempt_at: new Date(0).toISOString(), ...payload };
+            state.alerts.push(a);
+            return { data: [{ alert_id: a.alert_id }], error: null };
+          },
+        }),
+        select: () => ({ eq: (_c: string, v: unknown) => ({ maybeSingle: async () => ({ data: state.alerts.find((a) => a.dedupe_key === v) ?? null, error: null }) }) }),
+        update: (payload: Record<string, unknown>) => {
+          const f: Record<string, unknown> = {};
+          const chain = {
+            eq: (c: string, v: unknown) => { f[c] = v; return chain; },
+            lte: () => chain,
+            select: async () => {
+              const m = state.alerts.filter((a) => a.alert_id === f.alert_id && a.delivery_status === f.delivery_status);
+              for (const a of m) Object.assign(a, payload);
+              return { data: m, error: null };
+            },
+            then: (resolve: (v: { error: null }) => void) => {
+              for (const a of state.alerts.filter((a) => a.alert_id === f.alert_id && a.delivery_status === f.delivery_status)) Object.assign(a, payload);
+              resolve({ error: null });
+            },
+          };
+          return chain;
+        },
+      };
+    }
     if (table !== "businesses") throw new Error(`unexpected table ${table}`);
     return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: state.businessName === null ? null : { name: state.businessName }, error: null }) }) }) };
   },
@@ -87,6 +119,7 @@ beforeEach(() => {
   state.rpcResult = null;
   state.rpcError = null;
   state.businessName = "Sabrina McKinney with Keller Williams";
+  state.alerts = [];
 });
 
 describe("POST /webhooks/twilio-sms-status", () => {
@@ -107,15 +140,18 @@ describe("POST /webhooks/twilio-sms-status", () => {
     expect(sms.sent).toEqual([]);
   });
 
-  it("texts the operator on the FIRST undelivered receipt, naming the business, keyed per notification", async () => {
+  it("queues AND texts the operator on the FIRST undelivered receipt, naming the business, keyed per notification", async () => {
     state.rpcResult = { transition: "undelivered" };
     const { app, sms } = await buildApp();
     const res = await post(app, UNDELIVERED);
     expect(res.statusCode).toBe(204);
     expect(state.rpcCalls[0]).toMatchObject({ p_provider_status: "undelivered", p_error_code: "30007" });
+    // Durable first: the outbox row exists and is marked sent by the immediate attempt.
+    expect(state.alerts).toHaveLength(1);
+    expect(state.alerts[0]).toMatchObject({ dedupe_key: "sms-undelivered:n-1", kind: "sms_undelivered", recipient: "+15555550142", delivery_status: "sent" });
     expect(sms.sent).toHaveLength(1);
     expect(sms.sent[0].to).toBe("+15555550142");
-    expect(sms.sent[0].idempotencyKey).toBe("sms-undelivered:n-1");
+    expect(sms.sent[0].idempotencyKey).toBe("operator-alert:alert-1");
     expect(sms.sent[0].body).toContain("a lead text to Sabrina McKinney with Keller Williams was NOT delivered");
     expect(sms.sent[0].body).toContain("Twilio error 30007");
     expect(sms.sent[0].body).toContain("Sent at 2026-09-11 13:44 UTC");
@@ -147,11 +183,33 @@ describe("POST /webhooks/twilio-sms-status", () => {
     expect((await post(app, DELIVERED)).statusCode).toBe(500);
   });
 
-  it("still applies the receipt when no operator channel is configured", async () => {
+  it("still applies the receipt when no operator channel is configured; queues without sending when only the phone is known", async () => {
     state.rpcResult = { transition: "undelivered" };
     const { app } = await buildApp({ alertSms: null, operatorPhone: null });
     expect((await post(app, UNDELIVERED)).statusCode).toBe(204);
     expect(state.rpcCalls).toHaveLength(1);
+    expect(state.alerts).toHaveLength(0);
+
+    state.alerts = [];
+    const phoneOnly = await buildApp({ alertSms: null });
+    expect((await post(phoneOnly.app, UNDELIVERED)).statusCode).toBe(204);
+    expect(state.alerts).toHaveLength(1);
+    expect(state.alerts[0].delivery_status).toBe("pending"); // the cron drain carries it
+  });
+
+  it("a second undelivered transition for the same notification does not queue a second alert", async () => {
+    state.rpcResult = { transition: "undelivered" };
+    const { app, sms } = await buildApp();
+    await post(app, UNDELIVERED);
+    await post(app, UNDELIVERED);
+    expect(state.alerts).toHaveLength(1);
+    expect(sms.sent).toHaveLength(1);
+  });
+
+  it("accepts partially_delivered as an informational status (review pass 16)", async () => {
+    state.rpcResult = { transition: "noop" };
+    const { app } = await buildApp();
+    expect((await post(app, { ...DELIVERED, MessageStatus: "partially_delivered" })).statusCode).toBe(204);
   });
 
   it("falls back to a generic name when the business row is missing", async () => {

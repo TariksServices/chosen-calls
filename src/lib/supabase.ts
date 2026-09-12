@@ -479,7 +479,7 @@ export type BusinessPhoneNumberHistoryUpdate = Partial<BusinessPhoneNumberHistor
 export type DataPurgeAuditLogRow = {
   audit_id: string;
   business_id: string;
-  purge_type: "storage_preference_redaction" | "retention_expiry";
+  purge_type: "storage_preference_redaction" | "retention_expiry" | "operator_cleanup";
   table_name: string;
   rows_affected: number;
   criteria_description: string;
@@ -637,6 +637,26 @@ export type ClaimPendingNotificationsArgs = {
   p_types: NotificationType[];
 };
 
+// Operator-alert outbox (20260912110000) — texts to the operator that
+// must not be lost; drained by the notifications cron. Service-role only.
+export type OperatorAlertsRow = {
+  alert_id: string;
+  dedupe_key: string;
+  kind: string;
+  recipient: string;
+  body: string;
+  delivery_status: "pending" | "sent" | "failed";
+  attempts: number;
+  next_attempt_at: string;
+  last_error: string | null;
+  provider_message_id: string | null;
+  sent_at: string | null;
+  created_at: string;
+};
+export type OperatorAlertsInsert = Pick<OperatorAlertsRow, "dedupe_key" | "kind" | "recipient" | "body"> &
+  Partial<Omit<OperatorAlertsRow, "dedupe_key" | "kind" | "recipient" | "body">>;
+export type OperatorAlertsUpdate = Partial<OperatorAlertsRow>;
+
 // Args/result for apply_sms_delivery_receipt (20260911100000) — the
 // Twilio StatusCallback receiver (src/routes/twilioSmsStatus.ts).
 export type ApplySmsDeliveryReceiptArgs = {
@@ -753,6 +773,12 @@ export interface Database {
         Update: NotificationsUpdate;
         Relationships: [];
       };
+      operator_alerts: {
+        Row: OperatorAlertsRow;
+        Insert: OperatorAlertsInsert;
+        Update: OperatorAlertsUpdate;
+        Relationships: [];
+      };
       webhook_events: {
         Row: WebhookEventsRow;
         Insert: WebhookEventsInsert;
@@ -829,6 +855,10 @@ export interface Database {
       release_notification_for_retry: {
         Args: ReleaseNotificationForRetryArgs;
         Returns: boolean;
+      };
+      claim_pending_operator_alerts: {
+        Args: { p_batch: number; p_lease_seconds: number };
+        Returns: OperatorAlertsRow[];
       };
       apply_sms_delivery_receipt: {
         Args: ApplySmsDeliveryReceiptArgs;
