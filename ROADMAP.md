@@ -280,6 +280,14 @@ repeat).
   "12:30 UTC = 08:30 ET" is EDT-only. Pass 15 added to (14): a reused
   self-signed-up user may be email-unconfirmed, so the client cannot
   sign in even after set:dashboard-password — warn on reuse.
+- **Parked from review pass 16 (2026-09-12, Tarik's triage), item 11:**
+  the drift cron has no PUBLIC_BASE_URL (its texts have no outbox row,
+  so a receipt would be ignored anyway); the live-agent-gate exemption
+  list in src/index.ts repeats the route path literals instead of
+  importing them; operator alerts' own delivery is unobservable (their
+  receipts match no notifications row — the operator_alerts outbox now
+  records provider acceptance, not carrier delivery); /health still does
+  an uncached businesses read per hit (see pass 15, item 8).
 - **Parked from review pass 15 (2026-09-10, Tarik's triage):**
   (6) `normalizePhoneNumber` returns null for a phone delivered as a
   JSON number (the budget field already tolerates numeric values) — a

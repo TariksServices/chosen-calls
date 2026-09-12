@@ -20,7 +20,7 @@ import {
   APPROVED_CONFIG_SIGNED_FIELDS,
   SIGNED_BUSINESS_SELECT,
   computeApprovedConfigSignature,
-  getApprovedConfigHmacKey,
+  getOperatorScriptHmacKey,
   type SignedBusinessRow,
 } from "../src/lib/approvedConfigSignature";
 
@@ -35,7 +35,7 @@ async function main(): Promise<void> {
     console.error("Usage: npm run approve:business -- <business_id (uuid)>");
     process.exit(1);
   }
-  const hmacKey = getApprovedConfigHmacKey();
+  const hmacKey = getOperatorScriptHmacKey();
 
   const { data, error } = await admin
     .from("businesses")

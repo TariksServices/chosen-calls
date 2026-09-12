@@ -91,6 +91,10 @@ export type ResolvedBusinessForPostCall = {
   // at all, to satisfy calls.called_phone (NOT NULL, validated against
   // business_phone_number_history). Nullable in the schema.
   phone_number: string | null;
+  // The Google Voice front-door number (20260908180000) — the number a
+  // caller actually dialed and knows; stating it as a callback reaches
+  // the AI, exactly like the agent line (review pass 16, #8).
+  frontdoor_number?: string | null;
   store_transcripts: boolean;
   store_recordings: boolean;
   store_summaries: boolean;
@@ -414,7 +418,10 @@ export async function processPostCallTranscription(
   // flag, not a drop. Compared against the line actually dialed
   // (normalizedCalledPhone), which the DB's history check pins to the
   // business's own assigned number.
-  const selfNumberCallback = usablePhoneNumber !== null && usablePhoneNumber === normalizedCalledPhone;
+  const selfNumberCallback =
+    usablePhoneNumber !== null &&
+    (usablePhoneNumber === normalizedCalledPhone ||
+      (typeof business.frontdoor_number === "string" && usablePhoneNumber === business.frontdoor_number.trim()));
   // review_status covers the safety nets that all land on the same
   // column: the spam/wrong_number misclassification check
   // (ARCHITECTURE.md's "Requirements carried into implementation" item 3),

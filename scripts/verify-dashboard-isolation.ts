@@ -574,6 +574,11 @@ async function main(): Promise<void> {
       // the full privilege catalog. Zero-arg, so signature matching is
       // trivially satisfied and a rejection can only mean EXECUTE.
       ["audit_client_role_table_grants", {}],
+      // Delivery-receipt and operator-alert functions (20260911100000,
+      // 20260912110000): service_role-only; the receipt applier shipped
+      // with PUBLIC execute inherited (review pass 16, #7) — pinned here.
+      ["apply_sms_delivery_receipt", { p_provider_message_id: "SMprobe", p_provider_status: "delivered", p_error_code: null, p_error_message: null }],
+      ["claim_pending_operator_alerts", { p_batch: 1, p_lease_seconds: 60 }],
     ];
     for (const [rpc, args] of RPC_PROBES) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any

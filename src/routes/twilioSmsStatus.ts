@@ -22,13 +22,17 @@
  *     and out-of-order callbacks are no-ops — a receipt can only ever
  *     move a row forward. Unknown SIDs (operator probes sent outside the
  *     outbox, another account's messages) are ignored with a 204.
- *   - On the FIRST transition to 'undelivered' it texts the operator
- *     (OPERATOR_ALERT_PHONE) naming the business and the call's send
- *     time, so a human re-contacts the client the same hour. The row
- *     keeps failure_reason with Twilio's error for the dashboard. It is
- *     NOT re-queued: the same content into the same carrier filter
- *     bounces again and burns the sending number's reputation; the
- *     compact SMS body (notificationMessage.ts) is the content-side fix.
+ *   - On the FIRST transition to 'undelivered' it ENQUEUES a text to
+ *     the operator (OPERATOR_ALERT_PHONE) in the operator_alerts outbox
+ *     (src/lib/operatorAlerts.ts, review pass 16 #2), keyed per
+ *     notification so a repeat is a no-op, then tries to deliver it at
+ *     once; whatever fails is retried by the notifications cron with
+ *     backoff. The text names the business and the call's send time so
+ *     a human re-contacts the client the same hour. The lead row keeps
+ *     failure_reason with Twilio's error for the dashboard. It is NOT
+ *     re-queued: the same content into the same carrier filter bounces
+ *     again and burns the sending number's reputation; the compact SMS
+ *     body (notificationMessage.ts) is the content-side fix.
  *
  * Gates: the config and Supabase gates in src/index.ts apply. The
  * LIVE-AGENT DRIFT gate does NOT (same exemption as the front door):
@@ -44,10 +48,18 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { supabase as SupabaseClientInstance } from "../lib/supabase";
 import type { verifyTwilioSignature as VerifyTwilioSignatureFn } from "../lib/twilioSignature";
 import type { SmsProvider } from "../lib/notificationProviders";
+import { enqueueOperatorAlert, deliverOperatorAlertNow } from "../lib/operatorAlerts";
 
 export const TWILIO_SMS_STATUS_PATH = "/webhooks/twilio-sms-status";
 
-const TWILIO_MESSAGE_STATUSES = new Set(["queued", "accepted", "scheduled", "sending", "sent", "delivered", "undelivered", "failed", "canceled", "read"]);
+// Every status Twilio documents for a message resource; anything outside
+// the state-changing trio is informational. partially_delivered and the
+// inbound-only pair were missing in the first cut (review pass 16, #10)
+// and would have been refused with a 400.
+const TWILIO_MESSAGE_STATUSES = new Set([
+  "queued", "accepted", "scheduled", "sending", "sent", "delivered", "partially_delivered",
+  "undelivered", "failed", "canceled", "read", "receiving", "received",
+]);
 
 export type TwilioSmsStatusDeps = {
   verifyTwilioSignature: typeof VerifyTwilioSignatureFn;
@@ -182,18 +194,17 @@ export async function twilioSmsStatusRoutes(
       return reply.code(204).send();
     }
 
-    // First transition to undelivered — make it loud.
+    // First transition to undelivered — make it loud, durably.
     log.error(
       { notificationId: row.notification_id, businessId: row.business_id, callId: row.call_id, providerStatus: status, errorCode },
       "twilio-sms-status: LEAD TEXT NOT DELIVERED — row marked undelivered; operator alert follows"
     );
-    if (deps.alertSms === null || deps.operatorPhone === null) {
-      // Says WHICH half is missing (found by the 2026-09-11 drill: the
-      // web service had no valid OPERATOR_ALERT_PHONE while the crons
-      // did, and this line could not tell them apart).
+    if (deps.operatorPhone === null) {
+      // Nothing can be queued without a destination. Loud, but this is
+      // the configuration gap /health and the crons now also report.
       log.error(
-        { notificationId: row.notification_id, smsChannelConfigured: deps.alertSms !== null, operatorPhoneValid: deps.operatorPhone !== null },
-        "twilio-sms-status: operator alert NOT sent — needs NOTIFICATION_SMS_PROVIDER=twilio (with Twilio credentials) AND a valid E.164 OPERATOR_ALERT_PHONE on the WEB service"
+        { notificationId: row.notification_id, smsChannelConfigured: deps.alertSms !== null },
+        "twilio-sms-status: operator alert NOT queued — no valid E.164 OPERATOR_ALERT_PHONE on the WEB service"
       );
       return reply.code(204).send();
     }
@@ -207,17 +218,27 @@ export async function twilioSmsStatusRoutes(
       errorCode,
       now: (deps.now ?? (() => new Date()))(),
     });
-    const send = await deps.alertSms.send({
-      to: deps.operatorPhone,
-      body,
-      idempotencyKey: `sms-undelivered:${row.notification_id}`,
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!send.ok) {
-      log.error({ notificationId: row.notification_id, err: send.error }, "twilio-sms-status: operator alert send FAILED");
-    } else {
-      log.info({ notificationId: row.notification_id, providerMessageId: send.providerMessageId }, "twilio-sms-status: operator alerted");
+    let queued: { alertId: string; created: boolean };
+    try {
+      queued = await enqueueOperatorAlert(deps.supabase, {
+        dedupeKey: `sms-undelivered:${row.notification_id}`,
+        kind: "sms_undelivered",
+        recipient: deps.operatorPhone,
+        body,
+      });
+    } catch (err) {
+      log.error({ notificationId: row.notification_id, err: err instanceof Error ? err.message : String(err) }, "twilio-sms-status: operator alert could NOT be queued");
+      return reply.code(204).send();
     }
+    if (!queued.created) {
+      log.info({ notificationId: row.notification_id, alertId: queued.alertId }, "twilio-sms-status: operator alert already queued for this notification");
+      return reply.code(204).send();
+    }
+    if (deps.alertSms === null) {
+      log.error({ alertId: queued.alertId }, "twilio-sms-status: operator alert queued but no SMS channel on the WEB service — the notifications cron will send it");
+      return reply.code(204).send();
+    }
+    await deliverOperatorAlertNow({ supabase: deps.supabase, sms: deps.alertSms, alertId: queued.alertId, log });
     return reply.code(204).send();
   });
 }

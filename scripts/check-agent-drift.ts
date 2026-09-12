@@ -25,7 +25,13 @@ import { supabase } from "../src/lib/supabase";
 import { checkLiveAgentConsistency } from "../src/lib/liveAgentConsistency";
 import { resolveConfiguredProviders } from "../src/lib/notificationProviders";
 import { isValidE164PhoneNumber } from "../src/config/fixedAllowlists";
-import { createSupabaseDriftAlertStore, runDriftCheckPass } from "../src/lib/agentDriftAlert";
+import {
+  checkApprovedConfigSignatures,
+  createSupabaseDriftAlertStore,
+  mergeSignatureCensus,
+  runDriftCheckPass,
+} from "../src/lib/agentDriftAlert";
+import { getApprovedConfigHmacKey } from "../src/lib/approvedConfigSignature";
 
 const log = {
   info: (obj: Record<string, unknown>, msg: string) => console.log(msg, JSON.stringify(obj)),
@@ -69,8 +75,31 @@ async function main(): Promise<void> {
     for (const row of rows ?? []) businessNames.set(row.business_id, row.name);
   }
 
+  // Review pass 16 (#3): a missing operator channel is a FAILED run, not
+  // a quiet one — the 2026-09-05..11 gap (OPERATOR_ALERT_PHONE absent on
+  // Render) hid behind exit 0 on every healthy day.
+  const operatorChannelMissing = sms === null || operatorPhone === null;
+  if (operatorChannelMissing) {
+    log.error({ smsConfigured: sms !== null, operatorPhoneValid: operatorPhone !== null }, "OPERATOR ALERT CHANNEL UNAVAILABLE — this run is marked failed so Render shows it, even if there is no drift");
+    process.exitCode = 1;
+  }
+
+  // Review pass 16 (#4): the approved-config signature census rides
+  // along. An unsigned/tampered business is a proven, alertable problem.
+  let hmacKey: string | null = null;
+  let keyError: string | null = null;
+  try {
+    hmacKey = getApprovedConfigHmacKey();
+  } catch (err) {
+    keyError = err instanceof Error ? err.message : String(err);
+  }
+
   const result = await runDriftCheckPass({
-    check: () => checkLiveAgentConsistency({ supabase, apiKey: apiKey === "" ? null : apiKey }),
+    check: async () => {
+      const live = await checkLiveAgentConsistency({ supabase, apiKey: apiKey === "" ? null : apiKey });
+      const census = hmacKey === null ? { error: `APPROVED_CONFIG_HMAC_KEY unusable: ${keyError}` } : await checkApprovedConfigSignatures(supabase, hmacKey);
+      return mergeSignatureCensus(live, census);
+    },
     store: createSupabaseDriftAlertStore(supabase),
     sms,
     operatorPhone,

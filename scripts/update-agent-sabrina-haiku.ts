@@ -77,9 +77,9 @@ async function main(): Promise<void> {
   // into the PATCH and then blessed. Refuse unless the live version IS
   // the armed one. Nothing has been patched at this point.
   const { assertArmable, armApprovedAgentVersion, describeArmResult, manualArmRemedy } = await import("../src/lib/armAgentVersion");
-  const { getApprovedConfigHmacKey } = await import("../src/lib/approvedConfigSignature");
+  const { getOperatorScriptHmacKey } = await import("../src/lib/approvedConfigSignature");
   const { supabase } = await import("../src/lib/supabase");
-  const hmacKey = getApprovedConfigHmacKey(); // resolved BEFORE the PATCH: a missing key must refuse here, not after
+  const hmacKey = getOperatorScriptHmacKey(); // resolved BEFORE the PATCH: a missing key must refuse here, not after
   const liveVersionBefore = typeof her.version_id === "string" ? her.version_id : null;
   // Signature checked BEFORE the PATCH too (review pass 15): an unsigned/
   // invalid row would make the post-PATCH arm refuse, stranding the

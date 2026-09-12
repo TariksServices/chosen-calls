@@ -43,7 +43,8 @@ import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./supabase";
 import type { LiveAgentConsistencyResult } from "./liveAgentConsistency";
-import { boundSmsBody, type SmsProvider } from "./notificationProviders";
+import { boundSmsBody, SMS_OPT_OUT_LINE, type SmsProvider } from "./notificationProviders";
+import { SIGNED_BUSINESS_SELECT, verifyBusinessSignature, type SignedBusinessRow } from "./approvedConfigSignature";
 
 export const LAST_ALERT_KEY = "agent_drift_alert_last";
 // 20h, deliberately SHORTER than the 24h cron interval (review pass 14):
@@ -108,6 +109,7 @@ export function composeDriftAlertSms(args: {
     );
     for (const problem of nameProblems(result.problems, businessNames)) lines.push(`- ${problem}`);
     lines.push("Fix: npm run verify:agent, review the diff, re-arm only approved config. Never click Publish in the ElevenLabs dashboard.");
+    lines.push(SMS_OPT_OUT_LINE);
   } else {
     lines.push(`Chosen Calls DRIFT CHECK FAILED (${stamp})`);
     lines.push(
@@ -117,8 +119,53 @@ export function composeDriftAlertSms(args: {
     );
     lines.push(`- ${result.message}`);
     lines.push("Fix: check /health and Render logs; npm run verify:agent once the cause is cleared.");
+    lines.push(SMS_OPT_OUT_LINE);
   }
   return boundSmsBody(lines.join("\n"));
+}
+
+// Approved-config signature census (review pass 16, #4): an unsigned or
+// tampered business is fail-closed at every use site — correctly — but
+// silently: /health stays 200 and this cron used to look only at the
+// live agent. Returns one problem string per business whose signature
+// does not verify, in the same "business <uuid>: …" shape the live
+// check uses, so names substitute and the fingerprint dedupes.
+export async function checkApprovedConfigSignatures(
+  supabase: SupabaseClient<Database>,
+  hmacKey: string
+): Promise<{ problems: string[] } | { error: string }> {
+  const { data, error } = await supabase.from("businesses").select(SIGNED_BUSINESS_SELECT);
+  if (error) return { error: `businesses signature census failed: ${error.message}` };
+  const problems: string[] = [];
+  for (const raw of data ?? []) {
+    const row = raw as unknown as SignedBusinessRow & { approved_config_signature: string | null };
+    const verdict = verifyBusinessSignature(row, hmacKey);
+    if (!verdict.ok) {
+      problems.push(
+        `business ${row.business_id}: approved-config signature is ${verdict.reason} — every webhook, text and reconcile pass for this business is refused until \`npm run approve:business -- ${row.business_id}\` is run`
+      );
+    }
+  }
+  return { problems };
+}
+
+// Fold the signature census into the live-agent verdict: any signature
+// problem is a proven mismatch (never downgraded by a live-check error,
+// which rides along as "check incomplete"); a census that could not run
+// is an error only when the live check was otherwise ok.
+export function mergeSignatureCensus(
+  live: LiveAgentConsistencyResult,
+  census: { problems: string[] } | { error: string }
+): LiveAgentConsistencyResult {
+  if ("error" in census) {
+    if (live.status === "ok") return { status: "error", message: census.error, notConfigured: false, errorSinceMs: Date.now() };
+    if (live.status === "mismatch") return { status: "mismatch", problems: [...live.problems, `check incomplete: ${census.error}`] };
+    return { ...live, message: `${live.message}; ${census.error}` };
+  }
+  if (census.problems.length === 0) return live;
+  if (live.status === "mismatch") return { status: "mismatch", problems: [...live.problems, ...census.problems] };
+  if (live.status === "error") return { status: "mismatch", problems: [...census.problems, `check incomplete: ${live.message}`] };
+  return { status: "mismatch", problems: census.problems };
 }
 
 export function createSupabaseDriftAlertStore(client: SupabaseClient<Database>): DriftAlertStore {
