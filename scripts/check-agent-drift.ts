@@ -27,6 +27,7 @@ import { resolveConfiguredProviders } from "../src/lib/notificationProviders";
 import { isValidE164PhoneNumber } from "../src/config/fixedAllowlists";
 import {
   checkApprovedConfigSignatures,
+  checkClientRoleExposure,
   createSupabaseDriftAlertStore,
   mergeSignatureCensus,
   runDriftCheckPass,
@@ -98,7 +99,9 @@ async function main(): Promise<void> {
     check: async () => {
       const live = await checkLiveAgentConsistency({ supabase, apiKey: apiKey === "" ? null : apiKey });
       const census = hmacKey === null ? { error: `APPROVED_CONFIG_HMAC_KEY unusable: ${keyError}` } : await checkApprovedConfigSignatures(supabase, hmacKey);
-      return mergeSignatureCensus(live, census);
+      // Review pass 17 (#8): database exposure census rides along too.
+      const exposure = await checkClientRoleExposure(supabase);
+      return mergeSignatureCensus(mergeSignatureCensus(live, census), exposure);
     },
     store: createSupabaseDriftAlertStore(supabase),
     sms,

@@ -258,6 +258,22 @@ describe("webhook route — deployment approval gate", () => {
     expect(state.rpcCalls).toEqual([]);
   });
 
+  it("accepts the PREVIOUS approved version for a call that started before the current one was armed (review pass 17, #1)", async () => {
+    const armedAt = "2026-09-13T10:01:00.000Z";
+    state.businesses.set(AGENT_A, businessRow({ approved_agent_version_id: "v8", previous_approved_agent_version_id: "v-approved", approved_agent_version_armed_at: armedAt }));
+    const app = await makeApp();
+    const before = await post(app, transcriptionPayload({ metadata: { start_time_unix_secs: Date.parse(armedAt) / 1000 - 60 } }));
+    expect(before.statusCode).not.toBe(403);
+    // Started after the arm on the old version: drift, refused.
+    state.rpcCalls = [];
+    const after = await post(app, transcriptionPayload({ conversation_id: "conv-route-2", metadata: { start_time_unix_secs: Date.parse(armedAt) / 1000 + 600 } }));
+    expect(after.statusCode).toBe(403);
+    expect(state.rpcCalls).toEqual([]);
+    // No start time: exact match only.
+    const noStart = await post(app, transcriptionPayload({ conversation_id: "conv-route-3" }));
+    expect(noStart.statusCode).toBe(403);
+  });
+
   it("fails closed when the business has no approval configured at all", async () => {
     state.businesses.set(AGENT_A, businessRow({ approved_agent_version_id: null, approved_agent_environment: null }));
     const app = await makeApp();

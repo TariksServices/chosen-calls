@@ -144,6 +144,30 @@ carrier as spam (Twilio error 30007) and nothing noticed. Now:
   the email copy and the dashboard. Long texts stacking dollar amounts,
   "preapproved" and urgency wording are what carrier filters score.
 
+### Review pass 17 additions (2026-09-13)
+
+- **Previous-version grace:** arming a new agent version records the one
+  it replaced and the arm time (both signed). A conversation stamped
+  with the previous version is accepted only if it started before the
+  arm — the mid-call re-arm no longer loses that call.
+- **Signed routing:** `frontdoor_number` and `phone_number` are signed;
+  the Google Voice front door verifies the business signature before
+  bridging. Provisioning a front door or changing the ElevenLabs line
+  therefore ends with `npm run approve:business -- <id>`.
+- **Do-not-contact marker:** `calls.callback_permission_withdrawn` hides
+  the caller's number in the dashboard and shows a marker.
+- **Receipt sweep + atomic operator alert:** texts unconfirmed 15+
+  minutes after acceptance are polled at Twilio from the notifications
+  cron; an undelivered answer queues the operator alert inside the same
+  database function that flips the row.
+- **Daily exposure census:** the drift cron compares what dashboard
+  roles can touch (`client_role_exposure()`) against an allowlist and
+  texts on any difference. This is the guard, not a nicety: on this
+  project the platform's default privileges hand `anon`/`authenticated`
+  access to every NEW table and function (changing those defaults was
+  refused by the platform), so every migration must revoke explicitly
+  and the census catches the one that forgets.
+
 ## Deploying (Render)
 
 Hosting decision (2026-08-09): **Render** — free plan pre-launch,

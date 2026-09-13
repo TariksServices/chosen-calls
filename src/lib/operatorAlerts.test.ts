@@ -11,7 +11,7 @@ import { describe, it, expect } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, OperatorAlertsRow } from "./supabase";
 import type { SmsProvider } from "./notificationProviders";
-import { deliverOperatorAlert, deliverOperatorAlertNow, drainOperatorAlerts, enqueueOperatorAlert, operatorAlertBackoffSeconds, OPERATOR_ALERT_MAX_ATTEMPTS } from "./operatorAlerts";
+import { AUTH_FAILURE_PARK_SECONDS, deliverOperatorAlert, deliverOperatorAlertNow, drainOperatorAlerts, enqueueOperatorAlert, operatorAlertBackoffSeconds, OPERATOR_ALERT_MAX_ATTEMPTS } from "./operatorAlerts";
 
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -29,6 +29,11 @@ function fakeSupabase(rows: OperatorAlertsRow[]) {
   const claims: Record<string, unknown>[] = [];
   const supabase = {
     rpc: async (name: string, args: Record<string, unknown>) => {
+      if (name === "claim_operator_alert") {
+        const r = rows.find((x) => x.alert_id === args.p_alert_id && x.delivery_status === "pending" && Date.parse(x.next_attempt_at) <= Date.now());
+        if (r) r.next_attempt_at = new Date(Date.now() + 300_000).toISOString();
+        return { data: r ? [r] : [], error: null };
+      }
       if (name !== "claim_pending_operator_alerts") throw new Error(name);
       claims.push(args);
       const due = rows.filter((r) => r.delivery_status === "pending" && Date.parse(r.next_attempt_at) <= Date.now());
@@ -77,13 +82,14 @@ function fakeSupabase(rows: OperatorAlertsRow[]) {
   return { supabase, rows, updates, claims };
 }
 
-function sms(outcome: "ok" | "fail" | "permanent"): SmsProvider & { sent: string[] } {
+function sms(outcome: "ok" | "fail" | "permanent" | "auth"): SmsProvider & { sent: string[] } {
   const sent: string[] = [];
   return {
     name: "fake", sent,
     async send(args) {
       sent.push(args.idempotencyKey);
       if (outcome === "ok") return { ok: true, providerMessageId: "SMx" };
+      if (outcome === "auth") return { ok: false, error: "HTTP 401", retryable: true, authFailure: true };
       return { ok: false, error: outcome === "fail" ? "provider down" : "invalid number", retryable: outcome === "fail" };
     },
   };
@@ -128,6 +134,16 @@ describe("deliverOperatorAlert / deliverOperatorAlertNow", () => {
     const permanent = row({ alert_id: "a-3" });
     const f3 = fakeSupabase([permanent]);
     expect(await deliverOperatorAlert({ supabase: f3.supabase, sms: sms("permanent"), row: permanent, log: quiet })).toBe("failed");
+  });
+
+  it("a credential/sender rejection parks the row without spending an attempt (review pass 17, #4)", async () => {
+    const r = row();
+    const { supabase } = fakeSupabase([r]);
+    const now = new Date("2026-09-13T12:00:00Z");
+    expect(await deliverOperatorAlert({ supabase, sms: sms("auth"), row: r, log: quiet, now })).toBe("retry_scheduled");
+    expect(r).toMatchObject({ delivery_status: "pending", attempts: 0 });
+    expect(r.last_error).toMatch(/channel misconfigured/);
+    expect(Date.parse(r.next_attempt_at)).toBe(now.getTime() + AUTH_FAILURE_PARK_SECONDS * 1000);
   });
 
   it("immediate delivery claims only a pending, due row", async () => {

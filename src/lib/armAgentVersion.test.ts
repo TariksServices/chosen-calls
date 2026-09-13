@@ -37,6 +37,10 @@ function signedRow(overrides: Partial<SignedBusinessRow> = {}): SignedBusinessRo
     agent_id: AGENT,
     approved_agent_version_id: "agtvrsn_old",
     approved_agent_environment: "production",
+    previous_approved_agent_version_id: null,
+    approved_agent_version_armed_at: null,
+    frontdoor_number: null,
+    phone_number: "+15555550100",
     approved_config_signature: null,
     ...overrides,
   };

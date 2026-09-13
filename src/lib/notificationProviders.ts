@@ -80,6 +80,11 @@ export type EmailSendArgs = {
 export type SmsProvider = {
   name: string;
   send: (args: SmsSendArgs) => Promise<ProviderSendResult>;
+  // Poll the provider for a message's current status (review pass 17,
+  // #5): the receipt sweep uses it for texts still unconfirmed 15+
+  // minutes after acceptance — a receipt that beat our own SID write, or
+  // one lost to a restart. null = unknown/unsupported.
+  fetchMessageStatus?: (providerMessageId: string) => Promise<{ status: string; errorCode: string | null } | null>;
 };
 
 export type EmailProvider = {
@@ -277,6 +282,22 @@ export function createTwilioSmsProvider(
 
   return {
     name: "twilio",
+    fetchMessageStatus: async (providerMessageId: string) => {
+      if (!/^[SM]M[0-9a-f]{32}$/i.test(providerMessageId)) return null;
+      try {
+        const response = await fetchImpl(
+          `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages/${providerMessageId}.json`,
+          { headers: { Authorization: `Basic ${basicAuth}` }, signal: AbortSignal.timeout(15_000) }
+        );
+        if (!response.ok) return null;
+        const body = (await response.json()) as { status?: unknown; error_code?: unknown };
+        if (typeof body.status !== "string") return null;
+        const errorCode = body.error_code === null || body.error_code === undefined ? null : String(body.error_code);
+        return { status: body.status.toLowerCase(), errorCode };
+      } catch {
+        return null;
+      }
+    },
     send: async (args: SmsSendArgs): Promise<ProviderSendResult> => {
       try {
         const form = new URLSearchParams({ To: args.to, From: fromNumber, Body: boundSmsBody(args.body) });

@@ -48,6 +48,18 @@ export const APPROVED_CONFIG_SIGNED_FIELDS = [
   "agent_id",
   "approved_agent_version_id",
   "approved_agent_environment",
+  // Review pass 17 (2026-09-13): the previous approved version and the
+  // arm time (finding 1 — accepted for conversations that started before
+  // the arm; unsigned they would let a database-only writer bless any
+  // old version), and BOTH numbers a call rides on (finding 6 — the
+  // front-door number resolves the tenant, phone_number is the line it
+  // is bridged to; re-pointing either routes one tenant's callers into
+  // another tenant's agent and data). The front-door route verifies the
+  // signature before bridging.
+  "previous_approved_agent_version_id",
+  "approved_agent_version_armed_at",
+  "frontdoor_number",
+  "phone_number",
 ] as const;
 
 export type SignableBusinessRow = {
@@ -67,6 +79,10 @@ export type SignableBusinessRow = {
   agent_id: string | null;
   approved_agent_version_id: string | null;
   approved_agent_environment: string | null;
+  previous_approved_agent_version_id: string | null;
+  approved_agent_version_armed_at: string | null;
+  frontdoor_number: string | null;
+  phone_number: string | null;
 };
 
 export type SignedBusinessRow = SignableBusinessRow & {
@@ -76,15 +92,24 @@ export type SignedBusinessRow = SignableBusinessRow & {
 // Exactly the columns verification needs — use in every .select() that
 // feeds verifyBusinessSignature so call sites can't drift.
 export const SIGNED_BUSINESS_SELECT =
-  "business_id, greeting, notification_recipient_phone, notification_recipient_email, notification_channels, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed, agent_id, approved_agent_version_id, approved_agent_environment, approved_config_signature";
+  "business_id, greeting, notification_recipient_phone, notification_recipient_email, notification_channels, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed, agent_id, approved_agent_version_id, approved_agent_environment, previous_approved_agent_version_id, approved_agent_version_armed_at, frontdoor_number, phone_number, approved_config_signature";
 
 // JSON-encoded, deliberately: naive string concatenation would let a
 // crafted field VALUE containing "|field=" shift bytes across field
 // boundaries so two different rows canonicalize identically (classic
 // HMAC canonicalization ambiguity). JSON.stringify quotes and escapes
 // every value, making each field's contribution unambiguous.
-function canonicalValue(value: unknown): string {
+function canonicalValue(field: string, value: unknown): string {
   if (value === undefined) return "null";
+  // Timestamps are signed in one canonical rendering: the value we write
+  // ("2026-09-13T10:01:00.000Z") and the value PostgREST reads back
+  // ("2026-09-13T10:01:00+00:00") are the same instant in different
+  // spellings; signing the raw string would invalidate every arm on
+  // read-back. Millisecond precision is what the writer produces.
+  if (field.endsWith("_at") && typeof value === "string") {
+    const ms = Date.parse(value);
+    return JSON.stringify(Number.isFinite(ms) ? new Date(ms).toISOString() : value);
+  }
   return JSON.stringify(value);
 }
 
@@ -93,7 +118,7 @@ function canonicalValue(value: unknown): string {
 export function computeApprovedConfigSignature(row: SignableBusinessRow, hmacKey: string): string {
   const parts = [`business_id=${row.business_id}`];
   for (const field of APPROVED_CONFIG_SIGNED_FIELDS) {
-    parts.push(`${field}=${canonicalValue(row[field])}`);
+    parts.push(`${field}=${canonicalValue(field, row[field])}`);
   }
   return createHmac("sha256", hmacKey).update(parts.join("|"), "utf8").digest("hex");
 }

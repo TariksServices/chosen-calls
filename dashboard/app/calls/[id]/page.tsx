@@ -106,6 +106,13 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
         {call.review_status}
       </p>
 
+      {call.callback_permission_withdrawn ? (
+        <p className="error">
+          <strong>Do not contact this caller.</strong> They asked not to be called back during the call, and the
+          assistant promised no one would. Their number is hidden on purpose.
+        </p>
+      ) : null}
+
       <h2>Caller</h2>
       {/* An errored sub-query must never render as a definitive absence
           claim (2026-09-08) — "no caller profile" when the read merely
@@ -130,7 +137,7 @@ export default async function CallDetailPage({ params }: { params: Promise<{ id:
           <dt>Name</dt>
           <dd>{caller.data[0].name ?? "not given"}</dd>
           <dt>Phone</dt>
-          <dd>{caller.data[0].phone ?? "—"}</dd>
+          <dd>{call.callback_permission_withdrawn ? "hidden (do not contact)" : (caller.data[0].phone ?? "—")}</dd>
           <dt>Email</dt>
           <dd>
             {caller.data[0].email !== null ? (

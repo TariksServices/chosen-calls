@@ -168,7 +168,13 @@ export default async function CallsPage({
                       </td>
                       {multiBusiness && <td>{bizById.get(call.business_id)?.name ?? "—"}</td>}
                       <td>
-                        {call.caller_phone ?? "not captured"}
+                        {call.callback_permission_withdrawn ? (
+                          <span className="badge-high" title="The caller asked not to be contacted. Their number is hidden on purpose.">
+                            DO NOT CONTACT
+                          </span>
+                        ) : (
+                          (call.caller_phone ?? "not captured")
+                        )}
                         {call.duration_seconds !== null ? (
                           <span className="dur"> · {formatDuration(call.duration_seconds)}</span>
                         ) : null}

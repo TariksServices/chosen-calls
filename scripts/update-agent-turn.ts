@@ -73,7 +73,6 @@ async function main(): Promise<void> {
     }
   }
 
-  const armUpdates: { agentId: string; versionId: string }[] = [];
   for (const { id, label } of AGENTS) {
     const get = await fetch(`https://api.elevenlabs.io/v1/convai/agents/${id}`, {
       headers: { "xi-api-key": adminKey },
@@ -101,8 +100,16 @@ async function main(): Promise<void> {
       headers: { "xi-api-key": adminKey, "Content-Type": "application/json" },
       body: JSON.stringify({ conversation_config: { turn } }),
     });
-    const result = (await patch.json()) as { version_id?: string; detail?: unknown };
-    if (!patch.ok) throw new Error(`${label}: PATCH failed: ${JSON.stringify(result.detail ?? result).slice(0, 300)}`);
+    // Status first, then body (review pass 17, #13): a 2xx with an
+    // unparseable body must not throw past the arm below.
+    const rawBody = await patch.text();
+    if (!patch.ok) throw new Error(`${label}: PATCH failed: HTTP ${patch.status} ${rawBody.slice(0, 300)}`);
+    let result: { version_id?: string };
+    try {
+      result = JSON.parse(rawBody) as { version_id?: string };
+    } catch {
+      result = {};
+    }
     const versionId = String(result.version_id ?? "");
     console.log(`${label}: turn_eagerness ${String(before)} -> patient | new version: ${versionId}`);
     if (versionId === "") {
@@ -123,7 +130,6 @@ async function main(): Promise<void> {
       console.error(`  ${manualArmRemedy(id, versionId)}`);
       process.exitCode = 1;
     }
-    armUpdates.push({ agentId: id, versionId });
   }
   console.log("NEXT: npm run verify:agent (both must PASS), then delete the temp key.");
 }

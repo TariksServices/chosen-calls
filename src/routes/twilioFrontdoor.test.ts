@@ -20,6 +20,38 @@ import Fastify from "fastify";
 import { twilioFrontdoorRoutes, type TwilioFrontdoorDeps } from "./twilioFrontdoor";
 import { verifyTwilioSignature } from "../lib/twilioSignature";
 import type { supabase as SupabaseClientInstance } from "../lib/supabase";
+import { computeApprovedConfigSignature, type SignableBusinessRow } from "../lib/approvedConfigSignature";
+
+const HMAC_KEY = "3f7a1c9e5b2d8460fa1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e0f2a4b6c8d0e1f";
+
+// A fully signed businesses row (every covered field), as the route's
+// SIGNED_BUSINESS_SELECT returns it.
+function signedBusiness(overrides: Partial<SignableBusinessRow> = {}): Record<string, unknown> {
+  const row: SignableBusinessRow = {
+    business_id: "biz-demo",
+    greeting: "Thank you for calling, this is an automated assistant.",
+    notification_recipient_phone: "+15555550100",
+    notification_recipient_email: "owner@example.com",
+    notification_channels: ["sms"],
+    store_transcripts: false,
+    store_recordings: false,
+    store_summaries: false,
+    data_retention_days: 90,
+    identifies_as_automated_assistant: true,
+    required_automated_disclosure_phrase: "automated assistant",
+    calls_recorded: false,
+    recording_legal_review_confirmed: false,
+    agent_id: "agent_demo",
+    approved_agent_version_id: "agtvrsn_1",
+    approved_agent_environment: "production",
+    previous_approved_agent_version_id: null,
+    approved_agent_version_armed_at: null,
+    frontdoor_number: "+14106508091",
+    phone_number: AGENT_LINE,
+    ...overrides,
+  };
+  return { ...row, approved_config_signature: computeApprovedConfigSignature(row, HMAC_KEY) };
+}
 
 const AUTH_TOKEN = "route-test-auth-token";
 const HOST = "test.local";
@@ -71,6 +103,7 @@ async function buildApp(depsOverride: Partial<TwilioFrontdoorDeps> = {}) {
       verifyTwilioSignature,
       twilioAuthToken: AUTH_TOKEN,
       supabase: mockSupabase,
+      approvedConfigHmacKey: HMAC_KEY,
       ...depsOverride,
     },
   });
@@ -106,14 +139,24 @@ beforeEach(() => {
   state.businesses.clear();
   state.lookupError = null;
   state.lookupsByFrontdoor = [];
-  state.businesses.set(FRONTDOOR, {
-    business_id: "biz-demo",
-    phone_number: AGENT_LINE,
-    frontdoor_number: FRONTDOOR,
-  });
+  state.businesses.set(FRONTDOOR, signedBusiness());
 });
 
 describe("POST /webhooks/twilio-frontdoor", () => {
+  it("rejects a business whose approved-config signature does not verify — a re-pointed front door is never bridged (review pass 17, #6)", async () => {
+    // Signed for a different front-door number: the same tamper a
+    // database-only writer would do to steal another tenant's callers.
+    const tampered = { ...signedBusiness({ frontdoor_number: "+14435550000" }), frontdoor_number: FRONTDOOR };
+    state.businesses.set(FRONTDOOR, tampered);
+    const app = await buildApp();
+    const res = await post(app, CALL_PARAMS);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain("<Reject/>");
+    // Unsigned row: same outcome.
+    state.businesses.set(FRONTDOOR, { ...signedBusiness(), approved_config_signature: null });
+    expect((await post(app, CALL_PARAMS)).body).toContain("<Reject/>");
+  });
+
   it("bridges a genuine Twilio call: press-1 Play then Dial to the business's agent line", async () => {
     const app = await buildApp();
     const res = await post(app, CALL_PARAMS);
@@ -201,11 +244,7 @@ describe("POST /webhooks/twilio-frontdoor", () => {
 
   it("answers <Reject/> when the business has no usable E.164 agent line", async () => {
     for (const badLine of [null, "", "not-a-number"]) {
-      state.businesses.set(FRONTDOOR, {
-        business_id: "biz-demo",
-        phone_number: badLine,
-        frontdoor_number: FRONTDOOR,
-      });
+      state.businesses.set(FRONTDOOR, signedBusiness({ business_id: "biz-demo", phone_number: badLine, frontdoor_number: FRONTDOOR }));
       const app = await buildApp();
       const res = await post(app, CALL_PARAMS);
       expect(res.statusCode).toBe(200);

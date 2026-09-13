@@ -294,6 +294,36 @@ describe("durable reconciliation watermark (audit #17)", () => {
     expect(startAfter).toBeLessThanOrEqual(watermarkUnix - 3600);
   });
 
+  it("never looks back past the business's retention period, even with a very old watermark (review pass 17, #2)", async () => {
+    const twoHundredDaysAgo = new Date(Date.now() - 200 * 24 * 3600 * 1000).toISOString();
+    const { supabase } = makeMockSupabase({
+      existingEventStatus: "processed",
+      businesses: [{ ...BUSINESS, data_retention_days: 90 }],
+      watermarks: [{ business_id: BUSINESS.business_id, last_success_at: twoHundredDaysAgo }],
+    });
+    const fetchImpl = makeFetch(approvedDetails);
+    await reconcileMissedConversations({ supabase, apiKey: "k", claimant: "c", log: noopLog, fetchImpl });
+    const url = new URL(listUrlsOf(fetchImpl as unknown as ReturnType<typeof vi.fn>)[0]);
+    const startAfter = Number(url.searchParams.get("call_start_after_unix"));
+    const nowUnix = Math.floor(Date.now() / 1000);
+    expect(startAfter).toBeGreaterThanOrEqual(nowUnix - 90 * 86_400 - 5);
+    expect(startAfter).toBeLessThanOrEqual(nowUnix - 90 * 86_400 + 5);
+  });
+
+  it("recovers a conversation on the PREVIOUS approved version when it started before the arm (review pass 17, #1)", async () => {
+    const armedAt = "2026-09-13T10:01:00.000Z";
+    const { supabase } = makeMockSupabase({
+      existingEventStatus: null,
+      businesses: [{ ...BUSINESS, approved_agent_version_id: "v8", previous_approved_agent_version_id: "v7", approved_agent_version_armed_at: armedAt }],
+    });
+    const beforeArm = { ...approvedDetails, version_id: "v7", metadata: { ...(approvedDetails.metadata as object), start_time_unix_secs: Date.parse(armedAt) / 1000 - 60 } };
+    const result = await reconcileMissedConversations({ supabase, apiKey: "k", claimant: "c", log: noopLog, fetchImpl: makeFetch(beforeArm) });
+    expect(result.skippedUnapproved).toBe(0);
+    const afterArm = { ...beforeArm, metadata: { ...(beforeArm.metadata as object), start_time_unix_secs: Date.parse(armedAt) / 1000 + 600 } };
+    const drift = await reconcileMissedConversations({ supabase: makeMockSupabase({ existingEventStatus: null, businesses: [{ ...BUSINESS, approved_agent_version_id: "v8", previous_approved_agent_version_id: "v7", approved_agent_version_armed_at: armedAt }] }).supabase, apiKey: "k", claimant: "c", log: noopLog, fetchImpl: makeFetch(afterArm) });
+    expect(drift.skippedUnapproved).toBe(1);
+  });
+
   it("advances the watermark after a complete, fully clean pass", async () => {
     const { supabase, watermarkUpserts } = makeMockSupabase({ existingEventStatus: "processed" });
     await reconcileMissedConversations({

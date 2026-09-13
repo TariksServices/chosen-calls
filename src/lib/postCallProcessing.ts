@@ -474,6 +474,9 @@ export async function processPostCallTranscription(
     confidence,
     call_outcome: callOutcome,
     review_status: reviewStatus,
+    // Stored on the call so every view hides the number and shows the
+    // do-not-contact marker (review pass 17, #7).
+    callback_permission_withdrawn: callbackPermissionWithdrawn,
     // calls_storage_preference_check (20260805130000) rejects a non-null
     // transcript/summary when the business's store_transcripts/
     // store_summaries flag is disabled — gated here too, not just relied
@@ -794,6 +797,7 @@ export async function processCallInitiationFailure(
     confidence: null,
     call_outcome: "error",
     review_status: "unreviewed",
+    callback_permission_withdrawn: false,
     transcript: null,
     // The failure reason is this "call"'s entire story — recorded as its
     // summary so it's visible where the business already looks, but still

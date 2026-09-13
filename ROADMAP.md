@@ -280,6 +280,23 @@ repeat).
   "12:30 UTC = 08:30 ET" is EDT-only. Pass 15 added to (14): a reused
   self-signed-up user may be email-unconfirmed, so the client cannot
   sign in even after set:dashboard-password — warn on reuse.
+- **Parked from review pass 17 (2026-09-13, Tarik's triage), item 9:**
+  which caller categories trigger a notification (NOTIFY_ON_CATEGORIES,
+  URGENT_CATEGORIES) is one global env setting — client #2 asking for a
+  different list would change client #1's alerts. Belongs to the
+  per-business decision rules (Phase 2).
+- **Stale SQL tests, exact failing statements (for the pending live SQL
+  test run; review pass 17):** retention_purge.sql:19-28 five-field
+  recording fingerprint (append identifies_as_automated_assistant=true
+  and required_automated_disclosure_phrase=automated assistant) then
+  :51/:60 calls inserts need a seeded E.164 phone_number on business d1
+  (d2 distinct or NULL); storage_preference_purge.sql:25-36 same
+  fingerprint, :41-44/:356/:378 same phone_number seed (a1/a2 distinct);
+  webhook_payload_redaction.sql:16-25 fingerprint only;
+  concurrent_settings_race.sh:52 add phone_number (else :72 insert is
+  rejected and the race check false-fails); transcript_json_null_rpc.sql:32
+  add `where phone_number is not null`. phone_number_history.sql and
+  purge_structured_results.sql are current.
 - **Parked from review pass 16 (2026-09-12, Tarik's triage), item 11:**
   the drift cron has no PUBLIC_BASE_URL (its texts have no outbox row,
   so a receipt would be ignored anyway); the live-agent-gate exemption

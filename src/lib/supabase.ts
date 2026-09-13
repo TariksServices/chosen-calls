@@ -92,6 +92,9 @@ export type CallsRow = {
   confidence: number | null;
   call_outcome: CallOutcome;
   review_status: ReviewStatus;
+  // The caller asked not to be contacted (20260913120000); views hide
+  // caller_phone and show a marker.
+  callback_permission_withdrawn: boolean;
   recording_url: string | null;
   transcript: unknown | null;
   summary: string | null;
@@ -337,6 +340,8 @@ export type BusinessesRow = {
   // NULL = no front-door provisioned. Routing plumbing, so deliberately
   // excluded from APPROVED_CONFIG_SIGNED_FIELDS (see the migration).
   frontdoor_number: string | null;
+  previous_approved_agent_version_id: string | null;
+  approved_agent_version_armed_at: string | null;
   // Multi-tenant approved-config signature (20260825100000): HMAC over
   // the security-critical fields, env-keyed. NULL = business not
   // approved; every use site fail-closes for it alone.
@@ -372,6 +377,8 @@ export type BusinessesInsert = Omit<
   | "monthly_minute_cap"
   | "team_lead_name"
   | "frontdoor_number"
+  | "previous_approved_agent_version_id"
+  | "approved_agent_version_armed_at"
   | "approved_config_signature"
   | "approved_config_signed_at"
   | "data_retention_days"
@@ -403,6 +410,8 @@ export type BusinessesInsert = Omit<
       | "monthly_minute_cap"
   | "team_lead_name"
       | "frontdoor_number"
+      | "previous_approved_agent_version_id"
+      | "approved_agent_version_armed_at"
       | "approved_config_signature"
       | "approved_config_signed_at"
       | "data_retention_days"
@@ -664,6 +673,9 @@ export type ApplySmsDeliveryReceiptArgs = {
   p_provider_status: string;
   p_error_code: string | null;
   p_error_message: string | null;
+  // Operator alert destination; null = flip the row but queue no alert
+  // (20260913110000: the alert row is inserted inside the function).
+  p_operator_recipient: string | null;
 };
 export type ApplySmsDeliveryReceiptRow = {
   notification_id: string;
@@ -671,6 +683,8 @@ export type ApplySmsDeliveryReceiptRow = {
   call_id: string;
   sent_time: string | null;
   transition: "delivered" | "undelivered" | "noop";
+  // Set on a FIRST 'undelivered' transition when an alert row was created.
+  alert_id: string | null;
 };
 
 // Args for renew_notification_claim (20260808180000) — pre-send lease
@@ -859,6 +873,14 @@ export interface Database {
       claim_pending_operator_alerts: {
         Args: { p_batch: number; p_lease_seconds: number };
         Returns: OperatorAlertsRow[];
+      };
+      claim_operator_alert: {
+        Args: { p_alert_id: string; p_lease_seconds: number };
+        Returns: OperatorAlertsRow[];
+      };
+      client_role_exposure: {
+        Args: Record<string, never>;
+        Returns: { kind: string; object_name: string; detail: string }[];
       };
       apply_sms_delivery_receipt: {
         Args: ApplySmsDeliveryReceiptArgs;

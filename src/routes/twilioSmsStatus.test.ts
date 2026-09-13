@@ -15,7 +15,7 @@
 import { createHmac } from "node:crypto";
 import { describe, it, expect, beforeEach } from "vitest";
 import Fastify from "fastify";
-import { twilioSmsStatusRoutes, composeUndeliveredOperatorSms, type TwilioSmsStatusDeps } from "./twilioSmsStatus";
+import { twilioSmsStatusRoutes, type TwilioSmsStatusDeps } from "./twilioSmsStatus";
 import { verifyTwilioSignature } from "../lib/twilioSignature";
 import type { supabase as SupabaseClientInstance } from "../lib/supabase";
 import type { SmsProvider } from "../lib/notificationProviders";
@@ -37,38 +37,39 @@ const state = {
 
 const mockSupabase = {
   rpc: async (name: string, args: Record<string, unknown>) => {
+    if (name === "claim_operator_alert") {
+      const a = state.alerts.find((x) => x.alert_id === args.p_alert_id && x.delivery_status === "pending" && String(x.next_attempt_at) <= new Date().toISOString());
+      if (a) a.next_attempt_at = new Date(Date.now() + 300_000).toISOString();
+      return { data: a ? [a] : [], error: null };
+    }
     if (name !== "apply_sms_delivery_receipt") throw new Error(`unexpected rpc ${name}`);
     state.rpcCalls.push(args);
     if (state.rpcError) return { data: null, error: state.rpcError };
     if (state.rpcResult === null) return { data: [], error: null };
+    // Mirrors 20260913110000: on the first undelivered transition WITH a
+    // recipient, the function inserts the alert row itself (dedupe on key).
+    let alertId: string | null = null;
+    if (state.rpcResult.transition === "undelivered" && typeof args.p_operator_recipient === "string") {
+      const key = "sms-undelivered:n-1";
+      if (!state.alerts.some((x) => x.dedupe_key === key)) {
+        const name = state.businessName ?? "a client";
+        const a = { alert_id: `alert-${state.alerts.length + 1}`, dedupe_key: key, kind: "sms_undelivered", recipient: args.p_operator_recipient, body: `Chosen Calls ALERT: a lead text to ${name} was NOT delivered.\nCarrier/provider result: ${args.p_provider_status} (Twilio error ${args.p_error_code}). Sent at 2026-09-11 13:44 UTC.\nReply STOP to opt out.`, delivery_status: "pending", attempts: 0, next_attempt_at: new Date(0).toISOString() };
+        state.alerts.push(a);
+        alertId = a.alert_id;
+      }
+    }
     return {
-      data: [{ notification_id: "n-1", business_id: "biz-1", call_id: "call-1", sent_time: "2026-09-11T13:44:06.000Z", transition: state.rpcResult.transition }],
+      data: [{ notification_id: "n-1", business_id: "biz-1", call_id: "call-1", sent_time: "2026-09-11T13:44:06.000Z", transition: state.rpcResult.transition, alert_id: alertId }],
       error: null,
     };
   },
   from: (table: string) => {
     if (table === "operator_alerts") {
-      // Minimal outbox: upsert (idempotent on dedupe_key), claim-by-update, mark.
       return {
-        upsert: (payload: Record<string, unknown>) => ({
-          select: async () => {
-            if (state.alerts.some((a) => a.dedupe_key === payload.dedupe_key)) return { data: [], error: null };
-            const a = { alert_id: `alert-${state.alerts.length + 1}`, delivery_status: "pending", attempts: 0, next_attempt_at: new Date(0).toISOString(), ...payload };
-            state.alerts.push(a);
-            return { data: [{ alert_id: a.alert_id }], error: null };
-          },
-        }),
-        select: () => ({ eq: (_c: string, v: unknown) => ({ maybeSingle: async () => ({ data: state.alerts.find((a) => a.dedupe_key === v) ?? null, error: null }) }) }),
         update: (payload: Record<string, unknown>) => {
           const f: Record<string, unknown> = {};
           const chain = {
             eq: (c: string, v: unknown) => { f[c] = v; return chain; },
-            lte: () => chain,
-            select: async () => {
-              const m = state.alerts.filter((a) => a.alert_id === f.alert_id && a.delivery_status === f.delivery_status);
-              for (const a of m) Object.assign(a, payload);
-              return { data: m, error: null };
-            },
             then: (resolve: (v: { error: null }) => void) => {
               for (const a of state.alerts.filter((a) => a.alert_id === f.alert_id && a.delivery_status === f.delivery_status)) Object.assign(a, payload);
               resolve({ error: null });
@@ -136,7 +137,7 @@ describe("POST /webhooks/twilio-sms-status", () => {
     const { app, sms } = await buildApp();
     const res = await post(app, DELIVERED);
     expect(res.statusCode).toBe(204);
-    expect(state.rpcCalls).toEqual([{ p_provider_message_id: SID, p_provider_status: "delivered", p_error_code: null, p_error_message: null }]);
+    expect(state.rpcCalls).toEqual([{ p_provider_message_id: SID, p_provider_status: "delivered", p_error_code: null, p_error_message: null, p_operator_recipient: "+15555550142" }]);
     expect(sms.sent).toEqual([]);
   });
 
@@ -145,8 +146,8 @@ describe("POST /webhooks/twilio-sms-status", () => {
     const { app, sms } = await buildApp();
     const res = await post(app, UNDELIVERED);
     expect(res.statusCode).toBe(204);
-    expect(state.rpcCalls[0]).toMatchObject({ p_provider_status: "undelivered", p_error_code: "30007" });
-    // Durable first: the outbox row exists and is marked sent by the immediate attempt.
+    expect(state.rpcCalls[0]).toMatchObject({ p_provider_status: "undelivered", p_error_code: "30007", p_operator_recipient: "+15555550142" });
+    // Durable first: the outbox row was inserted by the function and is marked sent by the immediate attempt.
     expect(state.alerts).toHaveLength(1);
     expect(state.alerts[0]).toMatchObject({ dedupe_key: "sms-undelivered:n-1", kind: "sms_undelivered", recipient: "+15555550142", delivery_status: "sent" });
     expect(sms.sent).toHaveLength(1);
@@ -154,10 +155,6 @@ describe("POST /webhooks/twilio-sms-status", () => {
     expect(sms.sent[0].idempotencyKey).toBe("operator-alert:alert-1");
     expect(sms.sent[0].body).toContain("a lead text to Sabrina McKinney with Keller Williams was NOT delivered");
     expect(sms.sent[0].body).toContain("Twilio error 30007");
-    expect(sms.sent[0].body).toContain("Sent at 2026-09-11 13:44 UTC");
-    expect(sms.sent[0].body.split("\n").at(-1)).toBe("Reply STOP to opt out.");
-    // No caller data in the operator text.
-    expect(sms.sent[0].body).not.toMatch(/\+1\d{10}/);
   });
 
   it("a duplicate / out-of-order receipt (noop transition) texts no one", async () => {
@@ -188,6 +185,7 @@ describe("POST /webhooks/twilio-sms-status", () => {
     const { app } = await buildApp({ alertSms: null, operatorPhone: null });
     expect((await post(app, UNDELIVERED)).statusCode).toBe(204);
     expect(state.rpcCalls).toHaveLength(1);
+    expect(state.rpcCalls[0]).toMatchObject({ p_operator_recipient: null });
     expect(state.alerts).toHaveLength(0);
 
     state.alerts = [];
@@ -212,20 +210,4 @@ describe("POST /webhooks/twilio-sms-status", () => {
     expect((await post(app, { ...DELIVERED, MessageStatus: "partially_delivered" })).statusCode).toBe(204);
   });
 
-  it("falls back to a generic name when the business row is missing", async () => {
-    state.rpcResult = { transition: "undelivered" };
-    state.businessName = null;
-    const { app, sms } = await buildApp();
-    await post(app, UNDELIVERED);
-    expect(sms.sent[0].body).toContain("a lead text to a client was NOT delivered");
-  });
-});
-
-describe("composeUndeliveredOperatorSms", () => {
-  it("is GSM-7 safe and ends with the opt-out line", () => {
-    const body = composeUndeliveredOperatorSms({ businessName: "Harborview Realty", sentTimeIso: null, providerStatus: "failed", errorCode: null, now: NOW });
-    expect(body).not.toMatch(/[—–…“”‘’]/);
-    expect(body).toContain("Sent at unknown time");
-    expect(body.split("\n").at(-1)).toBe("Reply STOP to opt out.");
-  });
 });
