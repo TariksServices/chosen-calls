@@ -224,6 +224,7 @@ import type {
   processPostCallTranscription as ProcessPostCallTranscriptionFn,
   processCallInitiationFailure as ProcessCallInitiationFailureFn,
 } from "../lib/postCallProcessing";
+import { evaluateDeploymentApproval } from "../lib/approvalGate";
 
 // Fastify's content-type parser (registered below) captures the exact
 // bytes ElevenLabs signed, before JSON parsing — the parsed-then-
@@ -265,6 +266,9 @@ type ParsedWebhookPayload = {
   versionId: string | null;
   environment: string | null;
   failureReason: string | null;
+  // data.metadata.start_time_unix_secs on post_call_transcription (null
+  // when absent/non-numeric); feeds the previous-version grace in the gate.
+  startTimeUnixSecs: number | null;
 };
 
 // Strict: post_call_transcription only. ARCHITECTURE.md §5a explicitly
@@ -339,6 +343,7 @@ function parseWebhookPayload(body: unknown): ParsedWebhookPayload | { error: str
   let versionId: string | null = null;
   let environment: string | null = null;
   let failureReason: string | null = null;
+  let startTimeUnixSecs: number | null = null;
 
   if (type === "post_call_transcription") {
     agentId = extractStrictDataField(dataRecord, "agent_id");
@@ -349,6 +354,13 @@ function parseWebhookPayload(body: unknown): ParsedWebhookPayload | { error: str
     versionId = extractStrictDataField(dataRecord, "version_id");
     const environmentRaw = extractStrictDataField(dataRecord, "environment");
     environment = environmentRaw !== null ? environmentRaw.trim() : null;
+    // The conversation's start (data.metadata.start_time_unix_secs) —
+    // the gate uses it to accept the PREVIOUS approved version for a
+    // call that was already in progress when a new version was armed
+    // (src/lib/approvalGate.ts). Missing/non-numeric => exact match only.
+    const metadata = dataRecord?.metadata;
+    const rawStart = typeof metadata === "object" && metadata !== null ? (metadata as Record<string, unknown>).start_time_unix_secs : undefined;
+    startTimeUnixSecs = typeof rawStart === "number" && Number.isFinite(rawStart) && rawStart > 0 ? rawStart : null;
   } else {
     const agentIdResult = extractFallbackField(dataRecord, record, "agent_id");
     if ("conflict" in agentIdResult) {
@@ -384,7 +396,7 @@ function parseWebhookPayload(body: unknown): ParsedWebhookPayload | { error: str
     return { error: 'missing or blank "conversation_id"' };
   }
 
-  return { type, agentId, conversationId, versionId, environment, failureReason };
+  return { type, agentId, conversationId, versionId, environment, failureReason, startTimeUnixSecs };
 }
 
 // call_initiation_failure only. ARCHITECTURE.md §5a documents this
@@ -518,7 +530,7 @@ export async function webhookRoutes(
     const { data: business, error: businessLookupError } = await supabase
       .from("businesses")
       .select(
-        "business_id, agent_id, phone_number, approved_agent_version_id, approved_agent_environment, greeting, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed, notification_channels, notification_recipient_phone, notification_recipient_email, approved_config_signature, team_lead_name, frontdoor_number"
+        "business_id, agent_id, phone_number, approved_agent_version_id, approved_agent_environment, greeting, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed, notification_channels, notification_recipient_phone, notification_recipient_email, approved_config_signature, team_lead_name, frontdoor_number, previous_approved_agent_version_id, approved_agent_version_armed_at"
       )
       .eq("agent_id", parsed.agentId)
       .maybeSingle();
@@ -582,24 +594,29 @@ export async function webhookRoutes(
     if (parsed.type === "post_call_transcription") {
       // ARCHITECTURE.md §5a documents version_id/environment only on the
       // transcription payload.
-      if (
-        business.approved_agent_version_id === null ||
-        parsed.versionId === null ||
-        parsed.versionId !== business.approved_agent_version_id ||
-        business.approved_agent_environment === null ||
-        parsed.environment === null ||
-        parsed.environment !== business.approved_agent_environment
-      ) {
+      // Shared with the reconciliation replay (src/lib/approvalGate.ts):
+      // exact version match, OR the previous approved version for a
+      // conversation that started before the current one was armed.
+      const approval = evaluateDeploymentApproval(business, {
+        versionId: parsed.versionId,
+        environment: parsed.environment,
+        startTimeUnixSecs: parsed.startTimeUnixSecs,
+      });
+      if (!approval.ok) {
         log.warn(
           {
             businessId: business.business_id,
             agentId: parsed.agentId,
+            reason: approval.reason,
             approvedVersionConfigured: business.approved_agent_version_id !== null,
             approvedEnvironmentConfigured: business.approved_agent_environment !== null,
           },
           "rejected webhook: agent deployment not approved for this business"
         );
         return reply.code(403).send({ error: "agent deployment not approved" });
+      }
+      if (approval.via === "previous") {
+        log.info({ businessId: business.business_id, conversationId: parsed.conversationId }, "webhook accepted under the previous approved version: the call started before the current version was armed");
       }
     } else {
       // call_initiation_failure: no version/environment to check (never

@@ -48,7 +48,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { supabase as SupabaseClientInstance } from "../lib/supabase";
 import type { verifyTwilioSignature as VerifyTwilioSignatureFn } from "../lib/twilioSignature";
 import type { SmsProvider } from "../lib/notificationProviders";
-import { enqueueOperatorAlert, deliverOperatorAlertNow } from "../lib/operatorAlerts";
+import { deliverOperatorAlertNow } from "../lib/operatorAlerts";
 
 export const TWILIO_SMS_STATUS_PATH = "/webhooks/twilio-sms-status";
 
@@ -71,26 +71,6 @@ export type TwilioSmsStatusDeps = {
   operatorPhone: string | null;
   now?: () => Date;
 };
-
-// GSM-7-safe by construction (plain hyphens, no emoji). Names the
-// business and the send time so the operator knows which client to
-// call and which dashboard row to open; never the caller's details.
-export function composeUndeliveredOperatorSms(args: {
-  businessName: string;
-  sentTimeIso: string | null;
-  providerStatus: string;
-  errorCode: string | null;
-  now: Date;
-}): string {
-  const stamp = args.now.toISOString().replace("T", " ").slice(0, 16) + " UTC";
-  const sentAt = args.sentTimeIso === null ? "unknown time" : args.sentTimeIso.replace("T", " ").slice(0, 16) + " UTC";
-  return [
-    `Chosen Calls ALERT (${stamp}): a lead text to ${args.businessName} was NOT delivered.`,
-    `Carrier/provider result: ${args.providerStatus}${args.errorCode !== null ? ` (Twilio error ${args.errorCode})` : ""}. Sent at ${sentAt}.`,
-    "The row is marked undelivered and is NOT auto-retried. Open the call in the dashboard and reach the client another way now.",
-    "Reply STOP to opt out.",
-  ].join("\n");
-}
 
 export async function twilioSmsStatusRoutes(
   app: FastifyInstance,
@@ -169,11 +149,15 @@ export async function twilioSmsStatusRoutes(
     }
     const errorCode = typeof params.ErrorCode === "string" && params.ErrorCode.trim() !== "" ? params.ErrorCode.trim() : null;
 
+    // The function flips the row AND inserts the operator alert in one
+    // transaction (20260913110000) — no window between them. A missing
+    // operator phone means no alert row; said loudly below.
     const { data, error } = await deps.supabase.rpc("apply_sms_delivery_receipt", {
       p_provider_message_id: messageSid,
       p_provider_status: status,
       p_error_code: errorCode,
       p_error_message: null,
+      p_operator_recipient: deps.operatorPhone,
     });
     if (error) {
       // 500 so the failure is visible in Twilio's debugger; Twilio does
@@ -194,51 +178,25 @@ export async function twilioSmsStatusRoutes(
       return reply.code(204).send();
     }
 
-    // First transition to undelivered — make it loud, durably.
+    // First transition to undelivered. The alert row already exists (same
+    // transaction as the flip); try to deliver it now, the cron drain
+    // carries anything that fails.
     log.error(
-      { notificationId: row.notification_id, businessId: row.business_id, callId: row.call_id, providerStatus: status, errorCode },
-      "twilio-sms-status: LEAD TEXT NOT DELIVERED — row marked undelivered; operator alert follows"
+      { notificationId: row.notification_id, businessId: row.business_id, callId: row.call_id, providerStatus: status, errorCode, alertId: row.alert_id },
+      "twilio-sms-status: LEAD TEXT NOT DELIVERED — row marked undelivered"
     );
-    if (deps.operatorPhone === null) {
-      // Nothing can be queued without a destination. Loud, but this is
-      // the configuration gap /health and the crons now also report.
+    if (row.alert_id === null) {
       log.error(
-        { notificationId: row.notification_id, smsChannelConfigured: deps.alertSms !== null },
-        "twilio-sms-status: operator alert NOT queued — no valid E.164 OPERATOR_ALERT_PHONE on the WEB service"
+        { notificationId: row.notification_id, smsChannelConfigured: deps.alertSms !== null, operatorPhoneValid: deps.operatorPhone !== null },
+        "twilio-sms-status: operator alert NOT queued — no valid E.164 OPERATOR_ALERT_PHONE on the WEB service (or the alert already existed)"
       );
       return reply.code(204).send();
     }
-    let businessName = "a client";
-    const { data: business } = await deps.supabase.from("businesses").select("name").eq("business_id", row.business_id).maybeSingle();
-    if (business && typeof business.name === "string" && business.name.trim() !== "") businessName = business.name;
-    const body = composeUndeliveredOperatorSms({
-      businessName,
-      sentTimeIso: row.sent_time,
-      providerStatus: status,
-      errorCode,
-      now: (deps.now ?? (() => new Date()))(),
-    });
-    let queued: { alertId: string; created: boolean };
-    try {
-      queued = await enqueueOperatorAlert(deps.supabase, {
-        dedupeKey: `sms-undelivered:${row.notification_id}`,
-        kind: "sms_undelivered",
-        recipient: deps.operatorPhone,
-        body,
-      });
-    } catch (err) {
-      log.error({ notificationId: row.notification_id, err: err instanceof Error ? err.message : String(err) }, "twilio-sms-status: operator alert could NOT be queued");
-      return reply.code(204).send();
-    }
-    if (!queued.created) {
-      log.info({ notificationId: row.notification_id, alertId: queued.alertId }, "twilio-sms-status: operator alert already queued for this notification");
-      return reply.code(204).send();
-    }
     if (deps.alertSms === null) {
-      log.error({ alertId: queued.alertId }, "twilio-sms-status: operator alert queued but no SMS channel on the WEB service — the notifications cron will send it");
+      log.error({ alertId: row.alert_id }, "twilio-sms-status: operator alert queued but no SMS channel on the WEB service — the notifications cron will send it");
       return reply.code(204).send();
     }
-    await deliverOperatorAlertNow({ supabase: deps.supabase, sms: deps.alertSms, alertId: queued.alertId, log });
+    await deliverOperatorAlertNow({ supabase: deps.supabase, sms: deps.alertSms, alertId: row.alert_id, log });
     return reply.code(204).send();
   });
 }

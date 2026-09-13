@@ -281,3 +281,44 @@ export async function runDriftCheckPass(args: {
   log.info({ fingerprint, providerMessageId: send.providerMessageId }, "agent drift alert texted to the operator");
   return { verdict: "drift", fingerprint, alert: "sent" };
 }
+
+// Client-role exposure census (review pass 17, #8): what anon and
+// authenticated can touch, compared against the allowlist below. This
+// project's database defaults hand dashboard roles privileges on every
+// new table and function unless the migration remembers the revoke —
+// the receipt function shipped that way. A slip now shows up in the
+// daily text instead of at the next audit.
+export const EXPECTED_CLIENT_ROLE_EXPOSURE: ReadonlySet<string> = new Set([
+  "table_grant|business_members|authenticated:SELECT",
+  "table_grant|businesses|authenticated:SELECT",
+  "table_grant|calls|authenticated:SELECT",
+  "table_grant|leads|authenticated:SELECT",
+  "table_grant|notifications|authenticated:SELECT",
+  "table_grant|callers|authenticated:SELECT",
+  "table_grant|call_seen_marks|authenticated:SELECT",
+  "table_grant|call_seen_marks|authenticated:INSERT",
+  "function_exec|private.get_my_business_ids()|authenticated",
+  // Immutable string helper used inside trigger messages; no table access.
+  "function_exec|public.redact_last_2(value text)|anon",
+  "function_exec|public.redact_last_2(value text)|authenticated",
+]);
+
+export async function checkClientRoleExposure(
+  supabase: SupabaseClient<Database>
+): Promise<{ problems: string[] } | { error: string }> {
+  const { data, error } = await supabase.rpc("client_role_exposure", {});
+  if (error) return { error: `client-role exposure census failed: ${error.message}` };
+  const problems: string[] = [];
+  for (const row of data ?? []) {
+    const key = `${row.kind}|${row.object_name}|${row.detail}`;
+    if (EXPECTED_CLIENT_ROLE_EXPOSURE.has(key)) continue;
+    problems.push(
+      row.kind === "rls_disabled"
+        ? `database exposure: table ${row.object_name} has row-level security DISABLED`
+        : row.kind === "table_grant"
+          ? `database exposure: table ${row.object_name} grants ${row.detail} to a dashboard role — not in the allowlist`
+          : `database exposure: function ${row.object_name} is executable by ${row.detail} — not in the allowlist`
+    );
+  }
+  return { problems };
+}

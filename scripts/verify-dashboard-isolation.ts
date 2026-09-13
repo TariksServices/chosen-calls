@@ -500,7 +500,10 @@ async function main(): Promise<void> {
       // the grants matrix can't catch that either, since a vanished
       // table has zero grant rows — same as correct). Same hygiene as
       // the RPC probes below.
-      const permissionDenied = error !== null && /permission denied/i.test(error.message ?? "");
+      // "for function": EXECUTE itself must be refused at the boundary.
+      // A body-level "permission denied for table ..." means the grant
+      // regressed and only the table lockdown saved it (review pass 17).
+      const permissionDenied = error !== null && /permission denied for function/i.test(error.message ?? "");
       record(
         "adversarial",
         `service table ${table} read is permission-denied for authenticated user`,
@@ -583,7 +586,10 @@ async function main(): Promise<void> {
     for (const [rpc, args] of RPC_PROBES) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const { error } = await (rawA as any).rpc(rpc, args);
-      const permissionDenied = error !== null && /permission denied/i.test(error.message ?? "");
+      // "for function": EXECUTE itself must be refused at the boundary.
+      // A body-level "permission denied for table ..." means the grant
+      // regressed and only the table lockdown saved it (review pass 17).
+      const permissionDenied = error !== null && /permission denied for function/i.test(error.message ?? "");
       record(
         "adversarial",
         `RPC ${rpc} (well-formed args) permission-denied for authenticated user`,

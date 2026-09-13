@@ -54,6 +54,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./supabase";
 import type { ResolvedBusinessForPostCall } from "./postCallProcessing";
 import { processPostCallTranscription } from "./postCallProcessing";
+import { evaluateDeploymentApproval } from "./approvalGate";
 import type { SignatureVerdict, SignedBusinessRow } from "./approvedConfigSignature";
 
 const ELEVENLABS_API_BASE = "https://api.elevenlabs.io";
@@ -195,6 +196,9 @@ export type BusinessForReconciliation = ResolvedBusinessForPostCall & {
   agent_id: string;
   approved_agent_version_id: string | null;
   approved_agent_environment: string | null;
+  previous_approved_agent_version_id?: string | null;
+  approved_agent_version_armed_at?: string | null;
+  data_retention_days?: number | null;
 };
 
 export async function reconcileMissedConversations(params: ReconcileParams): Promise<ReconcileResult> {
@@ -212,7 +216,7 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
   const { data: businesses, error: businessesError } = await supabase
     .from("businesses")
     .select(
-      "business_id, agent_id, approved_agent_version_id, approved_agent_environment, phone_number, greeting, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed, notification_channels, notification_recipient_phone, notification_recipient_email, approved_config_signature, team_lead_name, frontdoor_number"
+      "business_id, agent_id, approved_agent_version_id, approved_agent_environment, phone_number, greeting, store_transcripts, store_recordings, store_summaries, data_retention_days, identifies_as_automated_assistant, required_automated_disclosure_phrase, calls_recorded, recording_legal_review_confirmed, notification_channels, notification_recipient_phone, notification_recipient_email, approved_config_signature, team_lead_name, frontdoor_number, previous_approved_agent_version_id, approved_agent_version_armed_at"
     )
     .not("agent_id", "is", null);
   if (businessesError) {
@@ -259,10 +263,18 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
   for (const business of (businesses ?? []) as unknown as BusinessForReconciliation[]) {
     result.businessesChecked += 1;
     const watermark = watermarkByBusiness.get(business.business_id);
-    const callStartAfterUnix =
-      watermark !== undefined
-        ? Math.min(fixedLookbackStartUnix, watermark - WATERMARK_MARGIN_SECONDS)
-        : fixedLookbackStartUnix;
+    // Never look back past this business's retention period (review pass
+    // 17, #2): a parked watermark or a long outage could otherwise reach
+    // conversations whose calls AND webhook_events the nightly purge has
+    // already deleted — they would be re-recorded (transcript, caller
+    // details) and re-texted as new leads. Anything older than retention
+    // is, by policy, gone.
+    const retentionDays = typeof business.data_retention_days === "number" && business.data_retention_days > 0 ? business.data_retention_days : 90;
+    const retentionFloorUnix = passStartUnix - retentionDays * 86_400;
+    const callStartAfterUnix = Math.max(
+      retentionFloorUnix,
+      watermark !== undefined ? Math.min(fixedLookbackStartUnix, watermark - WATERMARK_MARGIN_SECONDS) : fixedLookbackStartUnix
+    );
     const failedBeforeBusiness = result.failed;
     const claimedBeforeBusiness = result.claimedElsewhere;
     // Skipped-unapproved conversations must stay INSIDE the recovery
@@ -408,10 +420,12 @@ export async function reconcileMissedConversations(params: ReconcileParams): Pro
       // AND match the operator-approved values.
       const detailsVersionId = strictStringField(details, "version_id");
       const detailsEnvironment = strictStringField(details, "environment");
-      if (
-        detailsVersionId !== business.approved_agent_version_id ||
-        detailsEnvironment !== business.approved_agent_environment
-      ) {
+      const approval = evaluateDeploymentApproval(business, {
+        versionId: detailsVersionId,
+        environment: detailsEnvironment,
+        startTimeUnixSecs: conversationStartUnix(details),
+      });
+      if (!approval.ok) {
         result.skippedUnapproved += 1;
         const skippedStartUnix = conversationStartUnix(details);
         if (skippedStartUnix === null) {

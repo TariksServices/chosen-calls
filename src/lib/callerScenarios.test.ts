@@ -513,6 +513,8 @@ describe("withdrawn callback consent", () => {
       })
     );
 
+    // Stored on the call for the dashboard marker (review pass 17, #7).
+    expect((args.p_call as Record<string, unknown>).callback_permission_withdrawn).toBe(true);
     // The withdrawn number must not be stored as an actionable contact.
     expect(args.p_caller).toBeNull();
     // Flagged so a hallucinated withdrawal is human-recoverable.

@@ -144,11 +144,22 @@ export async function armApprovedAgentVersion(args: {
   }
 
   const signedAt = (args.now ?? new Date()).toISOString();
-  const signature = computeApprovedConfigSignature({ ...row, approved_agent_version_id: versionId }, hmacKey);
+  // The version being replaced stays accepted for conversations that
+  // started before this instant (src/lib/approvalGate.ts, review pass
+  // 17 #1). Both fields are signed, so they travel in this same update.
+  const next: SignedBusinessRow = {
+    ...row,
+    approved_agent_version_id: versionId,
+    previous_approved_agent_version_id: row.approved_agent_version_id,
+    approved_agent_version_armed_at: signedAt,
+  };
+  const signature = computeApprovedConfigSignature(next, hmacKey);
   const { data: updated, error: updateError } = await supabase
     .from("businesses")
     .update({
       approved_agent_version_id: versionId,
+      previous_approved_agent_version_id: row.approved_agent_version_id,
+      approved_agent_version_armed_at: signedAt,
       approved_config_signature: signature,
       approved_config_signed_at: signedAt,
     })

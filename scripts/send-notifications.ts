@@ -39,6 +39,7 @@ import { supabase } from "../src/lib/supabase";
 import { resolveConfiguredProviders, smsStatusCallbackUrl } from "../src/lib/notificationProviders";
 import { drainPendingNotifications } from "../src/lib/notificationSender";
 import { drainOperatorAlerts } from "../src/lib/operatorAlerts";
+import { sweepUnconfirmedSmsReceipts } from "../src/lib/receiptSweep";
 import { createSupabaseUsageAlertStore, runUsageAlertPass } from "../src/lib/usageAlerts";
 import { isValidE164PhoneNumber } from "../src/config/fixedAllowlists";
 import {
@@ -128,6 +129,35 @@ async function main(): Promise<void> {
     process.exitCode = 1;
   }
 
+  // Operator-alert outbox drain (review pass 16 #2, moved ahead of the
+  // phone checks in pass 17 #11): rows carry their own recipient, so the
+  // drain needs only the SMS channel — a blank OPERATOR_ALERT_PHONE on
+  // this cron must not strand alerts the web service queued.
+  if (providers.sms !== null) {
+    // Receipt sweep (review pass 17, #5): settle texts still unconfirmed
+    // 15+ minutes after acceptance by asking the provider; an
+    // undelivered answer queues the operator alert, which the drain
+    // right below then sends.
+    try {
+      const rawSweepPhone = process.env.OPERATOR_ALERT_PHONE?.trim() ?? "";
+      const swept = await sweepUnconfirmedSmsReceipts({
+        supabase,
+        sms: providers.sms,
+        operatorPhone: isValidE164PhoneNumber(rawSweepPhone) ? rawSweepPhone : null,
+        log,
+      });
+      if (swept.candidates > 0) log.info({ ...swept }, "receipt sweep complete");
+    } catch (err) {
+      log.error({ err: err instanceof Error ? err.message : String(err) }, "receipt sweep crashed (outbox drain unaffected)");
+    }
+    try {
+      const drained = await drainOperatorAlerts({ supabase, sms: providers.sms, log });
+      if (drained.claimed > 0) log.info({ ...drained }, "operator alert drain complete");
+    } catch (err) {
+      log.error({ err: err instanceof Error ? err.message : String(err) }, "operator alert drain crashed (outbox drain unaffected)");
+    }
+  }
+
   const operatorPhone = process.env.OPERATOR_ALERT_PHONE?.trim() ?? "";
   if (providers.sms === null || operatorPhone === "") {
     // Review pass 16 (#3): error level + failed run, never a quiet skip
@@ -153,15 +183,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  // Operator-alert outbox drain (review pass 16, #2): texts to the
-  // operator that a route could not deliver inline (undelivered lead
-  // texts) are retried here with backoff. Never affects the client drain.
-  try {
-    const drained = await drainOperatorAlerts({ supabase, sms: providers.sms, log });
-    if (drained.claimed > 0) log.info({ ...drained }, "operator alert drain complete");
-  } catch (err) {
-    log.error({ err: err instanceof Error ? err.message : String(err) }, "operator alert drain crashed (outbox drain unaffected)");
-  }
+
   try {
     const usageResult = await runUsageAlertPass({
       store: createSupabaseUsageAlertStore(supabase),

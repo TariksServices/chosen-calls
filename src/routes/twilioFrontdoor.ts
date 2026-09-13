@@ -43,12 +43,16 @@
  *     regardless, and this route touches no caller data — the webhook
  *     pipeline behind it is where drift fail-closes.
  *
- * Approved-config signature: deliberately NOT checked here. This route
- * never reads or writes caller data — it only decides which wire a call
- * rides. The AI line itself answers direct calls for an unapproved
- * business identically (the webhook pipeline behind it is where
- * per-tenant approval fail-closes), so checking here would add no
- * protection while making a routing hop depend on fields it never uses.
+ * Approved-config signature: VERIFIED here since review pass 17
+ * (2026-09-13, finding 6). frontdoor_number and phone_number are now
+ * signed fields: the first resolves the tenant, the second is the line
+ * the caller is bridged to, and a database-only writer re-pointing
+ * either would route one tenant's callers into another tenant's agent
+ * and data — the same hole agent_id signing closed one hop later. A
+ * row whose signature does not verify is REJECTED (busy signal), never
+ * bridged: an unapproved tenant's calls would be refused by the webhook
+ * pipeline anyway, and a caller promised a callback that can never be
+ * recorded is worse than a busy tone.
  *
  * Future (parked by design, this is their home): the monthly minute-cap
  * auto-cutoff (over cap -> play an unavailable message instead of
@@ -60,6 +64,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { supabase as SupabaseClientInstance } from "../lib/supabase";
 import type { verifyTwilioSignature as VerifyTwilioSignatureFn } from "../lib/twilioSignature";
+import { SIGNED_BUSINESS_SELECT, verifyBusinessSignature, type SignedBusinessRow } from "../lib/approvedConfigSignature";
 
 // Strict E.164 — the only shape ever embedded in the TwiML response, so
 // XML escaping is unnecessary by construction ("+" and digits only).
@@ -82,6 +87,9 @@ export type TwilioFrontdoorDeps = {
   verifyTwilioSignature: typeof VerifyTwilioSignatureFn;
   twilioAuthToken: string;
   supabase: typeof SupabaseClientInstance;
+  // APPROVED_CONFIG_HMAC_KEY — the business row's signature is verified
+  // before bridging (review pass 17, #6).
+  approvedConfigHmacKey: string;
 };
 
 export async function twilioFrontdoorRoutes(
@@ -109,14 +117,18 @@ export async function twilioFrontdoorRoutes(
     let verifyTwilioSignature: typeof VerifyTwilioSignatureFn;
     let twilioAuthToken: string;
     let supabase: typeof SupabaseClientInstance;
+    let approvedConfigHmacKey: string;
     try {
       if (opts.deps) {
-        ({ verifyTwilioSignature, twilioAuthToken, supabase } = opts.deps);
+        ({ verifyTwilioSignature, twilioAuthToken, supabase, approvedConfigHmacKey } = opts.deps);
       } else {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         ({ verifyTwilioSignature } = require("../lib/twilioSignature"));
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         ({ supabase } = require("../lib/supabase"));
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { getApprovedConfigHmacKey } = require("../lib/approvedConfigSignature");
+        approvedConfigHmacKey = getApprovedConfigHmacKey();
         // Trimmed (review pass 14): a trailing space/newline pasted into
         // the env would otherwise fail EVERY real call closed as a
         // "signature mismatch" that reads like an attack, not a typo.
@@ -170,7 +182,7 @@ export async function twilioFrontdoorRoutes(
 
     const { data: business, error: lookupError } = await supabase
       .from("businesses")
-      .select("business_id, phone_number, frontdoor_number")
+      .select(SIGNED_BUSINESS_SELECT)
       .eq("frontdoor_number", to)
       .maybeSingle();
 
@@ -184,6 +196,18 @@ export async function twilioFrontdoorRoutes(
       // configuration drift worth a loud log, but the caller outcome is
       // the same fail-closed rejection.
       log.warn({ to }, "rejected twilio-frontdoor: no business claims this front-door number");
+      return reply.code(200).header("content-type", TWIML_CONTENT_TYPE).send(REJECT_TWIML);
+    }
+
+    // The row's approved-config signature covers frontdoor_number and
+    // phone_number (the two values this route acts on). Invalid or
+    // missing => reject, never bridge (review pass 17, #6).
+    const verdict = verifyBusinessSignature(business as unknown as SignedBusinessRow & { approved_config_signature: string | null }, approvedConfigHmacKey);
+    if (!verdict.ok) {
+      log.error(
+        { businessId: business.business_id, reason: verdict.reason },
+        "rejected twilio-frontdoor: business approved-config signature did not verify — routing fields are not approved; run approve:business"
+      );
       return reply.code(200).header("content-type", TWIML_CONTENT_TYPE).send(REJECT_TWIML);
     }
 

@@ -23,6 +23,7 @@ import type { SmsProvider } from "./notificationProviders";
 
 export const OPERATOR_ALERT_MAX_ATTEMPTS = 8;
 export const OPERATOR_ALERT_LEASE_SECONDS = 300;
+export const AUTH_FAILURE_PARK_SECONDS = 600;
 
 export type OperatorAlertLog = {
   info: (obj: Record<string, unknown>, msg: string) => void;
@@ -84,6 +85,20 @@ export async function deliverOperatorAlert(args: {
   } catch (err) {
     result = { ok: false, error: err instanceof Error ? err.message : String(err), retryable: true };
   }
+  if (!result.ok && result.authFailure === true) {
+    // Credentials/sender misconfigured (401/403, or Twilio's sender-config
+    // codes): waiting is not a failed attempt. Park the row without
+    // spending budget — the client outbox does the same (review pass 17,
+    // #4) — and say so at error level every time.
+    const { error } = await supabase
+      .from("operator_alerts")
+      .update({ last_error: `channel misconfigured: ${result.error}`, next_attempt_at: new Date(now.getTime() + AUTH_FAILURE_PARK_SECONDS * 1000).toISOString() })
+      .eq("alert_id", row.alert_id)
+      .eq("delivery_status", "pending");
+    if (error) log.error({ alertId: row.alert_id, err: error.message }, "operator alert park write failed");
+    log.error({ alertId: row.alert_id, kind: row.kind, err: result.error }, "operator alert NOT sent — SMS channel credentials/sender rejected; parked without spending an attempt");
+    return "retry_scheduled";
+  }
   const attempts = row.attempts + 1;
   if (result.ok) {
     const { error } = await supabase
@@ -113,8 +128,10 @@ export async function deliverOperatorAlert(args: {
 }
 
 // Claim exactly this row (if still pending and due) and deliver it —
-// the receipt route's immediate attempt. Anything that fails here is
-// picked up by the cron drain once the lease lapses.
+// the receipt route's immediate attempt. The claim runs in DATABASE time
+// (claim_operator_alert, review pass 17 #12) so a worker clock behind
+// the database cannot make every inline send miss. Anything that fails
+// here is picked up by the cron drain once the lease lapses.
 export async function deliverOperatorAlertNow(args: {
   supabase: SupabaseClient<Database>;
   sms: SmsProvider;
@@ -122,18 +139,12 @@ export async function deliverOperatorAlertNow(args: {
   log: OperatorAlertLog;
 }): Promise<"sent" | "retry_scheduled" | "failed" | "not_claimed"> {
   const { supabase, sms, alertId, log } = args;
-  const { data, error } = await supabase
-    .from("operator_alerts")
-    .update({ next_attempt_at: new Date(Date.now() + OPERATOR_ALERT_LEASE_SECONDS * 1000).toISOString() })
-    .eq("alert_id", alertId)
-    .eq("delivery_status", "pending")
-    .lte("next_attempt_at", new Date().toISOString())
-    .select("*");
+  const { data, error } = await supabase.rpc("claim_operator_alert", { p_alert_id: alertId, p_lease_seconds: OPERATOR_ALERT_LEASE_SECONDS });
   if (error || !data || data.length !== 1) {
     log.warn({ alertId, err: error?.message ?? null }, "operator alert not claimed for immediate send — the cron drain will carry it");
     return "not_claimed";
   }
-  return deliverOperatorAlert({ supabase, sms, row: data[0] as OperatorAlertsRow, log });
+  return deliverOperatorAlert({ supabase, sms, row: data[0], log });
 }
 
 export type DrainOperatorAlertsResult = { claimed: number; sent: number; retryScheduled: number; failed: number };

@@ -62,6 +62,9 @@ export type CallListItem = {
   business_id: string;
   start_time: string;
   caller_phone: string | null;
+  // The caller asked not to be contacted: the number is hidden and a
+  // marker shown instead (review pass 17, #7).
+  callback_permission_withdrawn: boolean;
   caller_category: string;
   call_outcome: string;
   duration_seconds: number | null;
@@ -155,7 +158,7 @@ export async function listCalls(
   const offset = Math.max(opts.offset ?? 0, 0);
   const { data, error } = await client
     .from("calls")
-    .select("call_id, business_id, start_time, caller_phone, caller_category, call_outcome, duration_seconds, leads(urgency)")
+    .select("call_id, business_id, start_time, caller_phone, callback_permission_withdrawn, caller_category, call_outcome, duration_seconds, leads(urgency)")
     .order("start_time", { ascending: false })
     .range(offset, offset + limit - 1);
   return wrap(data as CallListItem[] | null, error);
@@ -168,7 +171,7 @@ export async function getCallDetail(client: DashboardClient, callId: string): Pr
   const { data, error } = await client
     .from("calls")
     .select(
-      "call_id, business_id, start_time, end_time, duration_seconds, caller_phone, called_phone, caller_category, confidence, call_outcome, review_status, transcript, summary, caller_id"
+      "call_id, business_id, start_time, end_time, duration_seconds, caller_phone, callback_permission_withdrawn, called_phone, caller_category, confidence, call_outcome, review_status, transcript, summary, caller_id"
     )
     .eq("call_id", callId);
   return wrap(data as CallDetail[] | null, error);
