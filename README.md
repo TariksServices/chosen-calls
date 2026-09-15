@@ -168,6 +168,25 @@ carrier as spam (Twilio error 30007) and nothing noticed. Now:
   refused by the platform), so every migration must revoke explicitly
   and the census catches the one that forgets.
 
+### Changing a prompt (read before you push) — 2026-09-15
+
+The agent prompt files are part of the production readiness fingerprint.
+Every service refuses to start in production until
+`READINESS_APPROVED_FINGERPRINT` matches, and while the old instance is
+still running with the previous prompt it reports agent drift. Order:
+
+1. Patch the live agent(s) and arm (`npm run update:agent-endcall`,
+   `npm run update:agent-prompt`, …), `npm run verify:agent` must PASS.
+2. `npm run readiness:fingerprint` → set `READINESS_APPROVED_FINGERPRINT`
+   to the printed value in Render (env group `checkmate-backend-env`,
+   plus any per-service override).
+3. Commit and push. Expect `/health` to show `live_agent: mismatch`
+   (status `degraded`, still 200) for the minute until the new build is
+   live; it no longer 503s, so callers are not affected.
+
+Skipping step 2 fails every deploy and, on 2026-09-15, produced a
+three-hour 502 for every route including the front door.
+
 ## Deploying (Render)
 
 Hosting decision (2026-08-09): **Render** — free plan pre-launch,

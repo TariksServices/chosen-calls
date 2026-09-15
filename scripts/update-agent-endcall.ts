@@ -136,7 +136,7 @@ async function main(): Promise<void> {
     console.error(`  ${manualArmRemedy(agentId, versionId)}`);
     process.exit(1);
   }
-  console.log("NEXT: npm run verify:agent (must PASS), commit + push the prompt files, make test calls, then delete the temp key.");
+  console.log("NEXT: npm run verify:agent (must PASS); then npm run readiness:fingerprint and set READINESS_APPROVED_FINGERPRINT on Render to the printed value (the prompt changed, so the fingerprint changed) BEFORE you commit + push the prompt files; make test calls; delete the temp key.");
 }
 
 main().catch((err) => {
