@@ -1,125 +1,145 @@
 /**
- * One-shot agent updater for the hangup-reliability + spelled-name cycle
- * (2026-08-26): pushes all pending agent-side changes in a single PATCH.
+ * end_call hygiene + optional speculative turn (2026-09-14, from
+ * ElevenLabs support's reply):
  *
- *   1. built_in_tools.end_call.description — was EMPTY (found 2026-08-26
- *      after two calls where the model spoke its goodbye but never
- *      invoked the tool; both ended "Call ended by remote party"). The
- *      tool schema is what the model sees at invocation-decision time;
- *      an imperative description there is the strongest lever available.
- *   2. prompt.prompt <- the repo's spoken region (extractSpokenPrompt),
- *      carrying the new spelled-name read-back rule.
- *   3. SPELLED-NAME RULE appended to the three name extraction fields
- *      (idempotent via marker): a caller-spelled name overrides the
- *      transcript's rendering ("Tarik" spelled T-A-R-I-K must never be
- *      recorded as "Tariq").
- *   4. "Tarik" added to the ASR keyword list (demo-caller name; helps
- *      first-pass recognition — the spelled-name rule is the general
- *      fix, this is the cheap assist).
+ *   1. Prompt: the hang-up rule is rewritten as POSITIVE instructions
+ *      with the goodbye passed as end_call's `message` parameter (the
+ *      repo file is the source; this pushes prompt.prompt).
+ *   2. end_call is registered under built_in_tools (already true on
+ *      both agents). LEARNED THE HARD WAY (first run, 2026-09-14): the
+ *      `{"type":"system","name":"end_call"}` entry on the deprecated
+ *      prompt.tools array is a READ-ONLY MIRROR of built_in_tools —
+ *      sending `tools` without it DELETED end_call from built_in_tools
+ *      on the demo agent (restored within minutes). So this script never
+ *      sends `tools` at all; only built_in_tools is written.
+ *   3. built_in_tools.end_call.description is rewritten positively and
+ *      names THIS business (Sabrina's copy said "Harborview Realty").
+ *   4. `--speculative` sets turn.speculative_turn = true (support's
+ *      suggestion for perceived delay on turn stalls; test on the demo
+ *      line first).
+ *
+ * Drift guard as every agent script: key + signature checked BEFORE the
+ * PATCH; live version must be the approved one; arm right after.
  *
  * Requires ELEVENLABS_ADMIN_API_KEY (temp ElevenAgents-Write key —
- * create, run, delete). After a successful run: re-arm the gate on the
- * printed new version, run verify:agent, then delete the temp key.
+ * create, run, delete).
  *
- * Usage: npm run update:agent-endcall
+ * Usage: npm run update:agent-endcall -- <demo|sabrina> [--speculative]
  */
 
 import "dotenv/config";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { extractSpokenPrompt } from "../src/lib/liveAgentConsistency";
+import { AGENT_PROMPT_FILES, extractSpokenPrompt } from "../src/lib/liveAgentConsistency";
+import { agentIdForKillSwitchLabel } from "../src/lib/agentLabels";
 
-const AGENT_ID = "agent_3301kzecrhn3ea4rvtc06p89z10m";
+type Dict = Record<string, unknown>;
 
-const END_CALL_DESCRIPTION =
-  "End the phone call. You MUST invoke this tool immediately after speaking your goodbye " +
-  "(\"Thanks for calling Harborview Realty — have a good day\") — in the same turn, with no pause " +
-  "and no waiting for the caller to respond. Never leave the line open after saying goodbye. " +
-  "The only reason not to invoke it right after the goodbye is the caller starting to say " +
-  "something new first — answer them, close again, then invoke it.";
+const BUSINESS_NAME: Record<string, string> = {
+  agent_3301kzecrhn3ea4rvtc06p89z10m: "Harborview Realty",
+  agent_8101m1y03f22fnwb4q5z5vjpa7vm: "Sabrina McKinney with Keller Williams",
+};
 
-const SPELLED_NAME_MARKER = "SPELLED-NAME RULE";
-const SPELLED_NAME_RULE =
-  " SPELLED-NAME RULE: If the caller spelled their name out letter by letter at any point, " +
-  "reconstruct the name from exactly those letters and output that spelling — it overrides " +
-  "however the transcript rendered the name and any more common spelling of it.";
-const NAME_FIELDS = ["buyer_name", "seller_name", "caller_name"];
-
-const ASR_KEYWORD_TO_ADD = "Tarik";
+async function api(key: string, method: string, path: string, body?: unknown): Promise<Dict> {
+  const r = await fetch(`https://api.elevenlabs.io${path}`, {
+    method,
+    headers: { "xi-api-key": key, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await r.text();
+  if (!r.ok) throw new Error(`${method} ${path} failed: HTTP ${r.status} ${text.slice(0, 300)}`);
+  return JSON.parse(text) as Dict;
+}
 
 async function main(): Promise<void> {
+  const label = (process.argv[2] ?? "").trim().toLowerCase();
+  const speculative = process.argv.includes("--speculative");
+  const agentId = agentIdForKillSwitchLabel(label);
+  if (agentId === null) {
+    console.error("Usage: npm run update:agent-endcall -- <demo|sabrina> [--speculative]");
+    process.exit(1);
+  }
   const adminKey = process.env.ELEVENLABS_ADMIN_API_KEY?.trim() ?? "";
   if (adminKey === "") {
     console.error("ELEVENLABS_ADMIN_API_KEY is not set — create a temp ElevenAgents-Write key, add it to .env, re-run, then delete the key.");
     process.exit(1);
   }
-
-  const get = await fetch(`https://api.elevenlabs.io/v1/convai/agents/${AGENT_ID}`, {
-    headers: { "xi-api-key": adminKey },
-  });
-  if (!get.ok) throw new Error(`agent read failed: HTTP ${get.status}`);
-  const agent = (await get.json()) as {
-    conversation_config?: {
-      asr?: { keywords?: string[] };
-      agent?: { prompt?: { built_in_tools?: Record<string, unknown> } };
-    };
-    platform_settings?: { data_collection?: Record<string, { description?: string }> };
-  };
-
-  // 1. end_call tool description — modify the existing config object so
-  // every other setting on the tool is preserved exactly.
-  const builtIn = agent.conversation_config?.agent?.prompt?.built_in_tools as
-    | Record<string, { description?: string } | null>
-    | undefined;
-  const endCall = builtIn?.end_call;
-  if (!endCall || typeof endCall !== "object") {
-    throw new Error("end_call is not present in built_in_tools — is the system tool still enabled?");
-  }
-  endCall.description = END_CALL_DESCRIPTION;
-
-  // 2. Spelled-name rule on the name extraction fields (idempotent).
-  const dc = agent.platform_settings?.data_collection ?? {};
-  let updatedFields = 0;
-  for (const field of NAME_FIELDS) {
-    const spec = dc[field];
-    if (!spec) {
-      console.warn(`field ${field} not found in data_collection — skipping`);
-      continue;
-    }
-    if ((spec.description ?? "").includes(SPELLED_NAME_MARKER)) continue;
-    spec.description = `${(spec.description ?? "").trim()}${SPELLED_NAME_RULE}`;
-    updatedFields += 1;
-  }
-
-  // 3. ASR keyword (idempotent, preserves the existing list).
-  const keywords = agent.conversation_config?.asr?.keywords ?? [];
-  const keywordAdded = !keywords.includes(ASR_KEYWORD_TO_ADD);
-  const newKeywords = keywordAdded ? [...keywords, ASR_KEYWORD_TO_ADD] : keywords;
-
-  // 4. Prompt from the repo's spoken region (spelled-name read-back rule).
-  const promptFile = join(__dirname, "..", "agent", "checkmate-group", "system-prompt.md");
+  const promptFile = AGENT_PROMPT_FILES[agentId];
   const spokenPrompt = extractSpokenPrompt(readFileSync(promptFile, "utf8"));
+  if (!spokenPrompt.includes("end the call")) throw new Error("REFUSING: the repo prompt no longer describes ending the call");
+  const businessName = BUSINESS_NAME[agentId];
 
-  const patch = await fetch(`https://api.elevenlabs.io/v1/convai/agents/${AGENT_ID}`, {
-    method: "PATCH",
-    headers: { "xi-api-key": adminKey, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      conversation_config: {
-        asr: { keywords: newKeywords },
-        agent: { prompt: { prompt: spokenPrompt, built_in_tools: builtIn } },
-      },
-      platform_settings: { data_collection: dc },
-    }),
+  const { assertArmable, armApprovedAgentVersion, describeArmResult, manualArmRemedy } = await import("../src/lib/armAgentVersion");
+  const { getOperatorScriptHmacKey } = await import("../src/lib/approvedConfigSignature");
+  const { supabase } = await import("../src/lib/supabase");
+  const hmacKey = getOperatorScriptHmacKey();
+  const { approvedVersionId: approvedBefore } = await assertArmable({ supabase, agentId, hmacKey });
+
+  const agent = await api(adminKey, "GET", `/v1/convai/agents/${agentId}`);
+  const liveVersionBefore = typeof agent.version_id === "string" ? agent.version_id : null;
+  if (liveVersionBefore === null || liveVersionBefore !== approvedBefore) {
+    console.error(`REFUSED — live version ${String(liveVersionBefore)} is not the approved version ${String(approvedBefore)}: the live config contains unapproved changes. Run npm run verify:agent, resolve the drift, then re-run. Nothing was patched.`);
+    process.exit(1);
+  }
+
+  const cc = agent.conversation_config as Dict;
+  const prompt = (cc.agent as Dict).prompt as Dict;
+  const toolsBefore = ((prompt.tools as Dict[] | undefined) ?? []).map((t) => `${String(t.type)}:${String(t.name)}`);
+  const builtIn = (prompt.built_in_tools as Dict | undefined) ?? {};
+  const endCall = builtIn.end_call as Dict | undefined;
+  if (!endCall) throw new Error("REFUSING: built_in_tools.end_call is not registered on this agent — register it in the dashboard first");
+
+  // Positive description, this business's name, goodbye via message.
+  endCall.description =
+    `End the phone call. Invoke this in the same turn as your wrap-up, right after it, and pass the goodbye as the message parameter ("Thanks for calling ${businessName} — have a good day"). The tool speaks the message and closes the line. If the caller starts saying something new before you invoke it, answer them, give the wrap-up again, then invoke this with the goodbye.`;
+  // Only the fields we mean to change. `tools` is deliberately NOT sent
+  // (see header): the system entry there mirrors built_in_tools.
+  const nextPrompt: Dict = { prompt: spokenPrompt, built_in_tools: { ...builtIn, end_call: endCall } };
+
+  const turn = { ...((cc.turn as Dict | undefined) ?? {}) };
+  const speculativeBefore = turn.speculative_turn;
+  if (speculative) turn.speculative_turn = true;
+
+  const patch = await api(adminKey, "PATCH", `/v1/convai/agents/${agentId}`, {
+    conversation_config: { agent: { prompt: nextPrompt }, ...(speculative ? { turn } : {}) },
   });
-  const result = (await patch.json()) as { version_id?: string; detail?: unknown };
-  if (!patch.ok) throw new Error(`PATCH failed: ${JSON.stringify(result.detail ?? result).slice(0, 300)}`);
+  const versionId = String(patch.version_id ?? "");
+  console.log(`PATCH OK — tools untouched ${JSON.stringify(toolsBefore)} | end_call description rewritten (${businessName}) | prompt pushed${speculative ? ` | speculative_turn ${String(speculativeBefore)} -> true` : ""} | new version: ${versionId}`);
 
-  console.log(`PATCH OK — end_call description set; name fields updated: ${updatedFields}/${NAME_FIELDS.length}; keyword ${keywordAdded ? "added" : "already present"} (${newKeywords.length} total)`);
-  console.log(`new version_id: ${result.version_id}`);
-  console.log("NEXT: re-arm the approval gate on this version, run verify:agent, then delete the temp key.");
+  // Read back and verify before arming.
+  const check = await api(adminKey, "GET", `/v1/convai/agents/${agentId}`);
+  const p2 = ((check.conversation_config as Dict).agent as Dict).prompt as Dict;
+  const webhookToolsAfter = ((p2.tools as Dict[] | undefined) ?? []).filter((t) => t.type !== "system").length;
+  const webhookToolsBefore = ((prompt.tools as Dict[] | undefined) ?? []).filter((t) => t.type !== "system").length;
+  const bi2 = ((p2.built_in_tools as Dict | undefined) ?? {}).end_call as Dict | undefined;
+  const verify: [string, boolean][] = [
+    ["prompt matches repo byte-for-byte", p2.prompt === spokenPrompt],
+    ["webhook tools untouched", webhookToolsAfter === webhookToolsBefore],
+    ["end_call registered under built_in_tools", Boolean(bi2)],
+    ["end_call description names this business", typeof bi2?.description === "string" && (bi2.description as string).includes(businessName)],
+    ...(speculative ? ([["speculative_turn is true", ((check.conversation_config as Dict).turn as Dict)?.speculative_turn === true]] as [string, boolean][]) : []),
+  ];
+  let ok = true;
+  for (const [what, pass] of verify) {
+    console.log(`  ${pass ? "PASS" : "FAIL"}  ${what}`);
+    if (!pass) ok = false;
+  }
+  if (!ok || versionId === "") {
+    console.error("Verification failed — gate NOT re-armed (fail-closed on the previous version). Inspect, then arm manually if the live config is what you approved:");
+    console.error(`  ${manualArmRemedy(agentId, versionId || "<new version>")}`);
+    process.exit(1);
+  }
+  try {
+    const armed = await armApprovedAgentVersion({ supabase, agentId, versionId, hmacKey });
+    console.log(describeArmResult(armed, agentId, versionId));
+  } catch (err) {
+    console.error(`gate re-arm FAILED (${err instanceof Error ? err.message : String(err)}) — fail-closed on the previous version. Arm manually once verify:agent passes:`);
+    console.error(`  ${manualArmRemedy(agentId, versionId)}`);
+    process.exit(1);
+  }
+  console.log("NEXT: npm run verify:agent (must PASS), commit + push the prompt files, make test calls, then delete the temp key.");
 }
 
 main().catch((err) => {
-  console.error("update:agent-endcall failed:", err instanceof Error ? err.message : String(err));
+  console.error(err instanceof Error ? err.message : String(err));
   process.exit(1);
 });
