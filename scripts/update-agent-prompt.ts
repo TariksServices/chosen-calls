@@ -40,7 +40,7 @@ async function main(): Promise<void> {
 
   console.log("PATCH OK — prompt updated from repo spoken region");
   console.log(`new version_id: ${result.version_id}`);
-  console.log("NEXT: re-arm the approval gate on this version, run verify:agent, then delete the temp key.");
+  console.log("NEXT: re-arm the approval gate on this version (npm run arm:agent-version), run verify:agent, then npm run readiness:fingerprint and set READINESS_APPROVED_FINGERPRINT on Render to the printed value BEFORE pushing the prompt file (the fingerprint covers it), then delete the temp key.");
 }
 
 main().catch((err) => {

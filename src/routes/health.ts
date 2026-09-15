@@ -178,10 +178,11 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
       // pass; enforcement semantics revised fifth pass): version binding,
       // prompt content, disclosure greeting, and the platform's OWN
       // recording/retention settings — checked through a 10-minute cache.
-      // Degradation follows liveAgentStateBlocks(): proven mismatch or
-      // missing key degrades immediately under the gate; a transient
-      // check failure degrades only after the bounded grace window — see
-      // src/lib/liveAgentConsistency.ts's header for the reasoning.
+      // Blocking follows liveAgentStateBlocks(): proven mismatch or
+      // missing key blocks immediately under the gate; a transient check
+      // failure only after the bounded grace window — see
+      // src/lib/liveAgentConsistency.ts's header. Reported in the body,
+      // never as a 503 (see below).
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { readinessGateRequired } = require("../config/config");
@@ -197,9 +198,18 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
         if (liveAgent.status !== "ok" && detailedErrorsAllowed) {
           body.live_agent_detail = liveAgent.status === "mismatch" ? liveAgent.problems : liveAgent.message;
         }
+        // 2026-09-15 (outage): this used to be a 503. Render treats a
+        // failing health check as a dead instance and stops routing to
+        // it — so a proven agent drift took down EVERY route, including
+        // the Google Voice front door (which the drift gate deliberately
+        // exempts), for as long as the drift lasted. The instance is
+        // alive and the request-level gate in src/index.ts already
+        // refuses the calls that must be refused; /health now reports
+        // the drift loudly in the body and stays 200. Config and
+        // database failures still 503 above (nothing can serve then).
         if (readinessGateRequired && liveAgentStateBlocks(liveAgent)) {
-          body.status = "error";
-          finalStatusCode = 503;
+          body.status = "degraded";
+          body.live_agent_blocking = true;
         }
       } catch (err) {
         body.live_agent = "error";
