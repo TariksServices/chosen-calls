@@ -110,6 +110,14 @@ async function main(): Promise<void> {
     // does not verify gets its rows released untouched (fail-closed for
     // that tenant only).
     approvedRecipientsForBusiness,
+    // Review pass 18 (#1): a row that ends `failed` (provider refused it,
+    // or the retry budget ran out) texts the operator — the same loud
+    // path as an undelivered receipt. Resolved here from this cron's
+    // env; a blank/invalid value is logged per failure, never silent.
+    operatorAlertPhone: (() => {
+      const raw = process.env.OPERATOR_ALERT_PHONE?.trim() ?? "";
+      return isValidE164PhoneNumber(raw) ? raw : null;
+    })(),
   });
   log.info({ ...result }, "notification drain pass complete");
 

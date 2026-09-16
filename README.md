@@ -168,9 +168,31 @@ carrier as spam (Twilio error 30007) and nothing noticed. Now:
   refused by the platform), so every migration must revoke explicitly
   and the census catches the one that forgets.
 
+### Review pass 18 additions (2026-09-16)
+
+- **Send failures alert the operator too:** a notification row that ends
+  `failed` in the sender (Twilio refused it outright — recipient replied
+  STOP, landline, invalid number — or the retry budget ran out) queues an
+  operator alert and texts it in the same cron run. Before, only a
+  carrier bounce AFTER acceptance (the delivery receipt) alerted anyone;
+  an up-front rejection was one log line and a lost lead.
+- **Every registered agent prompt is in the readiness fingerprint:** the
+  set of files comes from `AGENT_PROMPT_FILES` in
+  `src/lib/liveAgentConsistency.ts` (the same registry `/health` and
+  `verify:agent` use). Until this pass only the demo file was hashed, so
+  Sabrina's prompt could change with no sign-off step.
+- **Undelivered alert keyed per send:** `apply_sms_delivery_receipt`
+  dedupes on notification id + Twilio SID (migration 20260916100000), so
+  a row re-sent after an error→real upgrade alerts again when it bounces.
+- **Isolation harness:** the service-table probe expects
+  "permission denied for table" again (pass 17 pasted the RPC probe's
+  "for function" regex, which made all six rows fail on a locked-down
+  database).
+
 ### Changing a prompt (read before you push) — 2026-09-15
 
-The agent prompt files are part of the production readiness fingerprint.
+The agent prompt files (every file registered in `AGENT_PROMPT_FILES`)
+are part of the production readiness fingerprint.
 Every service refuses to start in production until
 `READINESS_APPROVED_FINGERPRINT` matches, and while the old instance is
 still running with the previous prompt it reports agent drift. Order:

@@ -50,7 +50,8 @@ const mockSupabase = {
     // recipient, the function inserts the alert row itself (dedupe on key).
     let alertId: string | null = null;
     if (state.rpcResult.transition === "undelivered" && typeof args.p_operator_recipient === "string") {
-      const key = "sms-undelivered:n-1";
+      // Mirrors 20260916100000: keyed per SEND (notification id + SID).
+      const key = `sms-undelivered:n-1:${String(args.p_provider_message_id)}`;
       if (!state.alerts.some((x) => x.dedupe_key === key)) {
         const name = state.businessName ?? "a client";
         const a = { alert_id: `alert-${state.alerts.length + 1}`, dedupe_key: key, kind: "sms_undelivered", recipient: args.p_operator_recipient, body: `Chosen Calls ALERT: a lead text to ${name} was NOT delivered.\nCarrier/provider result: ${args.p_provider_status} (Twilio error ${args.p_error_code}). Sent at 2026-09-11 13:44 UTC.\nReply STOP to opt out.`, delivery_status: "pending", attempts: 0, next_attempt_at: new Date(0).toISOString() };
@@ -149,7 +150,7 @@ describe("POST /webhooks/twilio-sms-status", () => {
     expect(state.rpcCalls[0]).toMatchObject({ p_provider_status: "undelivered", p_error_code: "30007", p_operator_recipient: "+15555550142" });
     // Durable first: the outbox row was inserted by the function and is marked sent by the immediate attempt.
     expect(state.alerts).toHaveLength(1);
-    expect(state.alerts[0]).toMatchObject({ dedupe_key: "sms-undelivered:n-1", kind: "sms_undelivered", recipient: "+15555550142", delivery_status: "sent" });
+    expect(state.alerts[0]).toMatchObject({ dedupe_key: `sms-undelivered:n-1:${SID}`, kind: "sms_undelivered", recipient: "+15555550142", delivery_status: "sent" });
     expect(sms.sent).toHaveLength(1);
     expect(sms.sent[0].to).toBe("+15555550142");
     expect(sms.sent[0].idempotencyKey).toBe("operator-alert:alert-1");

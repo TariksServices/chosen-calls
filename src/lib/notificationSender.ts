@@ -41,7 +41,9 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, NotificationsRow } from "./supabase";
-import type { ConfiguredProviders, ProviderSendResult } from "./notificationProviders";
+import { deliverOperatorAlertNow, enqueueOperatorAlert } from "./operatorAlerts";
+import { toGsmSafePunctuation } from "./notificationProviders";
+import type { ConfiguredProviders, ProviderSendResult, SmsProvider } from "./notificationProviders";
 
 export const MAX_SEND_ATTEMPTS = 8;
 export const CLAIM_LEASE_SECONDS = 300;
@@ -83,6 +85,15 @@ export type DrainPendingNotificationsParams = {
   // pass continues for others). undefined skips the check (unit tests
   // exercising other mechanics); production workers always pass it.
   approvedRecipientsForBusiness?: (businessId: string) => Promise<{ sms: string | null; email: string | null } | null>;
+  // OPERATOR_ALERT_PHONE (review pass 18, #1): a row that ends `failed`
+  // here — the provider refused it outright, or the retry budget ran
+  // out — queues an operator alert and tries to text it right away over
+  // providers.sms. Before this, only a carrier bounce AFTER acceptance
+  // (the delivery receipt) alerted anyone; a text Twilio rejected up
+  // front (recipient replied STOP, landline, invalid number) was marked
+  // failed with one log line and the client never got the lead. null =
+  // no channel: the failure is logged at error level saying so.
+  operatorAlertPhone?: string | null;
 };
 
 // Bounds a provider call AND actually cancels it: on timeout the
@@ -189,16 +200,104 @@ function markFailed(
   row: NotificationsRow,
   claimant: string,
   reason: string,
-  countAttempt: boolean
+  countAttempt: boolean,
+  failedAt: string
 ): Promise<UpdateOutcome> {
   return fencedUpdate(supabase, row, claimant, {
     delivery_status: "failed",
     failure_reason: reason,
     attempts: countAttempt ? row.attempts + 1 : row.attempts,
-    last_attempt_at: new Date().toISOString(),
+    last_attempt_at: failedAt,
     claimed_at: null,
     claimed_by: null,
   });
+}
+
+// The operator text for a permanently failed notification (review pass
+// 18, #1). No caller data — business name, channel, the provider's
+// reason, and what to do. GSM-7 by construction (plain hyphens, mapped
+// punctuation; the reason is clipped so a long provider message cannot
+// push it into a multi-part text).
+export function composeSendFailureOperatorAlert(inputs: {
+  businessName: string | null;
+  type: "sms" | "email";
+  reason: string;
+  attempts: number;
+  failedAt: string;
+}): string {
+  const when = inputs.failedAt.replace("T", " ").slice(0, 16);
+  const reason = toGsmSafePunctuation(inputs.reason.replace(/\s+/g, " ").trim());
+  const clipped = reason.length > 160 ? `${reason.slice(0, 157)}...` : reason;
+  const channel = inputs.type === "sms" ? "text" : "email";
+  return [
+    `Chosen Calls ALERT (${when} UTC): a lead ${channel} to ${inputs.businessName ?? "a client"} could NOT be sent.`,
+    `Provider result: ${clipped}. Attempts: ${inputs.attempts}.`,
+    "The row is marked failed and is NOT retried. Open the call in the dashboard and reach the client another way now.",
+    "Reply STOP to opt out.",
+  ].join("\n");
+}
+
+// Name for the operator text; a failure here only costs readability.
+async function lookupBusinessName(supabase: SupabaseClient<Database>, businessId: string): Promise<string | null> {
+  try {
+    const { data } = await supabase.from("businesses").select("name").eq("business_id", businessId).maybeSingle();
+    return typeof data?.name === "string" && data.name !== "" ? data.name : null;
+  } catch {
+    return null;
+  }
+}
+
+// Queue the operator alert for a row that just went `failed`, and try
+// to text it now over the SMS channel this run already has. Every step
+// is logged at error level; nothing here throws (the row's own outcome
+// is already recorded). The dedupe key includes the failure instant so
+// an error->real upgrade that resets and re-fails the same row alerts
+// again — it is a different message about a different call outcome.
+async function raiseSendFailureOperatorAlert(args: {
+  supabase: SupabaseClient<Database>;
+  smsProvider: SmsProvider | null;
+  operatorPhone: string | null | undefined;
+  row: NotificationsRow;
+  reason: string;
+  attempts: number;
+  failedAt: string;
+  log: MinimalLogger;
+}): Promise<void> {
+  const { supabase, smsProvider, operatorPhone, row, reason, attempts, failedAt, log } = args;
+  if (operatorPhone === null || operatorPhone === undefined) {
+    log.error(
+      { notificationId: row.notification_id, type: row.type },
+      "notification failed permanently and the operator alert was NOT queued — OPERATOR_ALERT_PHONE is not a valid E.164 number on this cron"
+    );
+    return;
+  }
+  const businessName = await lookupBusinessName(supabase, row.business_id);
+  const body = composeSendFailureOperatorAlert({ businessName, type: row.type, reason, attempts, failedAt });
+  let alertId: string;
+  try {
+    const enqueued = await enqueueOperatorAlert(supabase, {
+      dedupeKey: `notification-send-failed:${row.notification_id}:${failedAt}`,
+      kind: "notification_send_failed",
+      recipient: operatorPhone,
+      body,
+    });
+    alertId = enqueued.alertId;
+  } catch (err) {
+    log.error(
+      { notificationId: row.notification_id, err: err instanceof Error ? err.message : String(err) },
+      "notification failed permanently and the operator alert could NOT be queued"
+    );
+    return;
+  }
+  if (smsProvider === null) {
+    log.error({ notificationId: row.notification_id, alertId }, "operator alert queued but this run has no SMS channel — the next drain will send it");
+    return;
+  }
+  try {
+    await deliverOperatorAlertNow({ supabase, sms: smsProvider, alertId, log });
+  } catch (err) {
+    log.error({ alertId, err: err instanceof Error ? err.message : String(err) }, "operator alert immediate send crashed — the cron drain will carry it");
+  }
 }
 
 // Retryable failure path: stays pending, with a DATABASE-time backoff
@@ -316,6 +415,7 @@ export async function drainPendingNotifications(params: DrainPendingNotification
     batchSize = 10,
     providerCallTimeoutMs = PROVIDER_CALL_TIMEOUT_MS,
     approvedRecipientsForBusiness,
+    operatorAlertPhone,
   } = params;
   const result: DrainResult = { claimed: 0, sent: 0, failed: 0, leftPending: 0, skippedLostClaim: 0 };
 
@@ -376,13 +476,17 @@ export async function drainPendingNotifications(params: DrainPendingNotification
     if (row.message_body === null) {
       const reason =
         "no frozen message_body exists for this notification (queued before 20260808180000) — content cannot be honestly reconstructed after the fact";
-      const outcome = await markFailed(supabase, row, claimant, reason, false);
+      const failedAt = new Date().toISOString();
+      const outcome = await markFailed(supabase, row, claimant, reason, false, failedAt);
       if (!outcome.ok)
         log.error(
           { notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim },
           "failed to mark bodyless notification failed"
         );
-      else result.failed += 1;
+      else {
+        result.failed += 1;
+        await raiseSendFailureOperatorAlert({ supabase, smsProvider: providers.sms, operatorPhone: operatorAlertPhone, row, reason, attempts: row.attempts, failedAt, log });
+      }
       continue;
     }
 
@@ -568,7 +672,8 @@ export async function drainPendingNotifications(params: DrainPendingNotification
       const reason = sendResult.retryable
         ? `retry budget exhausted after ${attemptsAfterThis} attempts — last error: ${sendResult.error}`
         : sendResult.error;
-      const outcome = await markFailed(supabase, row, claimant, reason, true);
+      const failedAt = new Date().toISOString();
+      const outcome = await markFailed(supabase, row, claimant, reason, true, failedAt);
       if (!outcome.ok)
         log.error(
           { notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim },
@@ -580,6 +685,9 @@ export async function drainPendingNotifications(params: DrainPendingNotification
           { notificationId: row.notification_id, type: row.type, reason },
           "notification delivery failed permanently"
         );
+        // Review pass 18 (#1): a permanent failure is a lost lead until a
+        // human acts — same loud path as an undelivered receipt.
+        await raiseSendFailureOperatorAlert({ supabase, smsProvider: providers.sms, operatorPhone: operatorAlertPhone, row, reason, attempts: attemptsAfterThis, failedAt, log });
       }
     } else {
       const outcome = await releaseForRetry(supabase, row, claimant, schedule);

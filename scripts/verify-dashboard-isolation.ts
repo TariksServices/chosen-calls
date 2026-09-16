@@ -500,10 +500,12 @@ async function main(): Promise<void> {
       // the grants matrix can't catch that either, since a vanished
       // table has zero grant rows — same as correct). Same hygiene as
       // the RPC probes below.
-      // "for function": EXECUTE itself must be refused at the boundary.
-      // A body-level "permission denied for table ..." means the grant
-      // regressed and only the table lockdown saved it (review pass 17).
-      const permissionDenied = error !== null && /permission denied for function/i.test(error.message ?? "");
+      // "for table": the table grant itself must be refused (Postgres
+      // words a table denial "permission denied for table <name>").
+      // Review pass 17 pasted the RPC probe's "for function" regex here,
+      // which a table read can never produce — all six rows failed on a
+      // correctly locked database (review pass 18, #6).
+      const permissionDenied = error !== null && /permission denied for table/i.test(error.message ?? "");
       record(
         "adversarial",
         `service table ${table} read is permission-denied for authenticated user`,
