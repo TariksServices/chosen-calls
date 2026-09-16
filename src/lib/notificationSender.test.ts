@@ -42,9 +42,15 @@ function makeMockSupabase(
 ) {
   const updates: { values: Record<string, unknown>; filters: Record<string, unknown> }[] = [];
   const rpcCalls: { fn: string; args: Record<string, unknown> }[] = [];
+  // operator_alerts rows the sender enqueues (review pass 18, #1).
+  const alerts: Record<string, unknown>[] = [];
   const supabase = {
     rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
       rpcCalls.push({ fn, args });
+      if (fn === "claim_operator_alert") {
+        const a = alerts.find((x) => x.alert_id === args.p_alert_id && x.delivery_status === "pending");
+        return { data: a ? [a] : [], error: null };
+      }
       if (fn === "claim_pending_notifications") {
         // Mirrors the real per-channel type filter.
         const types = args.p_types as string[];
@@ -63,29 +69,73 @@ function makeMockSupabase(
       if (fn === "release_notification_for_retry") return { data: true, error: null };
       return { data: null, error: { message: `unexpected rpc ${fn}` } };
     }),
-    from: vi.fn(() => ({
-      update: (values: Record<string, unknown>) => {
-        const filters: Record<string, unknown> = {};
-        const chain = {
-          eq: (column: string, value: unknown) => {
-            filters[column] = value;
+    from: vi.fn((table: string) => {
+      if (table === "businesses") {
+        return {
+          select: () => ({
+            eq: () => ({ maybeSingle: async () => ({ data: { name: "Sabrina McKinney with Keller Williams" }, error: null }) }),
+          }),
+        };
+      }
+      if (table === "operator_alerts") {
+        return {
+          upsert: (payload: Record<string, unknown>) => ({
+            select: async () => {
+              if (alerts.some((a) => a.dedupe_key === payload.dedupe_key)) return { data: [], error: null };
+              const a = { alert_id: `alert-${alerts.length + 1}`, delivery_status: "pending", attempts: 0, next_attempt_at: new Date(0).toISOString(), ...payload };
+              alerts.push(a);
+              return { data: [{ alert_id: a.alert_id }], error: null };
+            },
+          }),
+          select: () => ({
+            eq: (_c: string, v: unknown) => ({
+              maybeSingle: async () => {
+                const a = alerts.find((x) => x.dedupe_key === v);
+                return { data: a ? { alert_id: a.alert_id } : null, error: null };
+              },
+            }),
+          }),
+          update: (payload: Record<string, unknown>) => {
+            const f: Record<string, unknown> = {};
+            const chain = {
+              eq: (c: string, v: unknown) => {
+                f[c] = v;
+                return chain;
+              },
+              then: (resolve: (v: { error: null }) => void) => {
+                const a = alerts.find((x) => x.alert_id === f.alert_id && x.delivery_status === f.delivery_status);
+                if (a) Object.assign(a, payload);
+                resolve({ error: null });
+              },
+            };
             return chain;
           },
-          select: async () => {
-            const lost =
-              options.lostClaimAfterUpdates !== undefined && updates.length >= options.lostClaimAfterUpdates;
-            updates.push({ values, filters });
-            return {
-              data: lost ? [] : [{ notification_id: filters.notification_id }],
-              error: null,
-            };
-          },
         };
-        return chain;
-      },
-    })),
+      }
+      return {
+        update: (values: Record<string, unknown>) => {
+          const filters: Record<string, unknown> = {};
+          const chain = {
+            eq: (column: string, value: unknown) => {
+              filters[column] = value;
+              return chain;
+            },
+            select: async () => {
+              const lost =
+                options.lostClaimAfterUpdates !== undefined && updates.length >= options.lostClaimAfterUpdates;
+              updates.push({ values, filters });
+              return {
+                data: lost ? [] : [{ notification_id: filters.notification_id }],
+                error: null,
+              };
+            },
+          };
+          return chain;
+        },
+      };
+    }),
   } as unknown as SupabaseClient<Database>;
-  return { supabase, updates, rpcCalls };
+  return { supabase, updates, rpcCalls, alerts };
 }
 
 // Renewal now happens via RPC, so provider-path updates are [outcome].
@@ -642,5 +692,81 @@ describe("final-attempt long park", () => {
     expect(release?.args.p_delay_seconds).toBe(172_800);
     expect(release?.args.p_count_attempt).toBe(false);
     expect(updates.filter((u) => u.values.delivery_status === "failed")).toHaveLength(0);
+  });
+
+  describe("permanent failure -> operator alert (review pass 18, #1)", () => {
+    const OPERATOR = "+15555550142";
+    function rejectingSms(): SmsProvider & { calls: { to: string; body: string }[] } {
+      const calls: { to: string; body: string }[] = [];
+      return {
+        name: "mock-sms",
+        calls,
+        send: vi.fn(async (args: { to: string; body: string; idempotencyKey: string; signal: AbortSignal }) => {
+          calls.push({ to: args.to, body: args.body });
+          if (args.to === OPERATOR) return { ok: true as const, providerMessageId: "op-1" };
+          return { ok: false as const, error: "Twilio 21610: The message From/To pair violates a blacklist rule", retryable: false };
+        }),
+      };
+    }
+
+    it("a non-retryable provider rejection marks the row failed AND texts the operator, with no caller data in the text", async () => {
+      const row = makeRow();
+      const { supabase, updates, alerts } = makeMockSupabase([row]);
+      const sms = rejectingSms();
+      const result = await drainPendingNotifications({
+        supabase,
+        providers: { sms, email: null },
+        claimant: CLAIMANT,
+        log: noopLog,
+        operatorAlertPhone: OPERATOR,
+      });
+      expect(result.failed).toBe(1);
+      expect(updates[OUTCOME].values).toMatchObject({ delivery_status: "failed" });
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toMatchObject({ kind: "notification_send_failed", recipient: OPERATOR, delivery_status: "sent" });
+      expect(String(alerts[0].dedupe_key)).toBe(`notification-send-failed:${row.notification_id}:${updates[OUTCOME].values.last_attempt_at}`);
+      const body = String(alerts[0].body);
+      expect(body).toContain("a lead text to Sabrina McKinney with Keller Williams could NOT be sent");
+      expect(body).toContain("21610");
+      expect(body).toContain("Attempts: 1.");
+      expect(body).toMatch(/Reply STOP to opt out\.$/);
+      // The caller's name/number from the lead text never rides the operator text.
+      expect(body).not.toContain("Tyrone");
+      expect(body).not.toContain("+15551234567");
+      // Texted right away in this run, not left for the next drain.
+      expect(sms.calls.map((c) => c.to)).toEqual([row.recipient, OPERATOR]);
+    });
+
+    it("retry-budget exhaustion alerts too, with the attempt count", async () => {
+      const row = makeRow({ attempts: MAX_SEND_ATTEMPTS - 1 });
+      const { supabase, alerts } = makeMockSupabase([row]);
+      const sms: SmsProvider = {
+        name: "mock-sms",
+        send: vi.fn(async (args: { to: string }) =>
+          args.to === OPERATOR ? { ok: true as const, providerMessageId: "op-1" } : { ok: false as const, error: "HTTP 503", retryable: true }
+        ),
+      };
+      const result = await drainPendingNotifications({ supabase, providers: { sms, email: null }, claimant: CLAIMANT, log: noopLog, operatorAlertPhone: OPERATOR });
+      expect(result.failed).toBe(1);
+      expect(alerts).toHaveLength(1);
+      expect(String(alerts[0].body)).toContain(`Attempts: ${MAX_SEND_ATTEMPTS}.`);
+    });
+
+    it("a RETRYABLE failure inside the budget does not alert (the row is only released for retry)", async () => {
+      const { supabase, alerts } = makeMockSupabase([makeRow()]);
+      const sms: SmsProvider = { name: "mock-sms", send: vi.fn(async () => ({ ok: false as const, error: "HTTP 503", retryable: true })) };
+      const result = await drainPendingNotifications({ supabase, providers: { sms, email: null }, claimant: CLAIMANT, log: noopLog, operatorAlertPhone: OPERATOR });
+      expect(result.leftPending).toBe(1);
+      expect(alerts).toHaveLength(0);
+    });
+
+    it("without an operator phone the failure is logged as NOT queued (never silent) and no alert row is written", async () => {
+      const { supabase, alerts } = makeMockSupabase([makeRow()]);
+      const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const result = await drainPendingNotifications({ supabase, providers: { sms: rejectingSms(), email: null }, claimant: CLAIMANT, log, operatorAlertPhone: null });
+      expect(result.failed).toBe(1);
+      expect(alerts).toHaveLength(0);
+      expect(log.error.mock.calls.some((c) => String(c[1]).includes("operator alert was NOT queued"))).toBe(true);
+    });
   });
 });

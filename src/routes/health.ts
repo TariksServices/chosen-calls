@@ -133,7 +133,7 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
     // there is nothing meaningful to compare otherwise. Degrades the
     // response to 503 only where the readiness gate is in force
     // (staging/production); development reports without degrading.
-    let finalStatusCode = statusCode;
+    const finalStatusCode = statusCode;
     if (configState.status === "ok" && supabaseState.status === "ok") {
       try {
         // Per-business signed approved configs (multi-tenant gate,

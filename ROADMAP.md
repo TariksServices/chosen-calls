@@ -280,6 +280,37 @@ repeat).
   "12:30 UTC = 08:30 ET" is EDT-only. Pass 15 added to (14): a reused
   self-signed-up user may be email-unconfirmed, so the client cannot
   sign in even after set:dashboard-password — warn on reuse.
+- **Batched from review pass 18 (2026-09-16, Tarik's triage), items 4,
+  5, 7-10, 14 — do together in one cycle:** (4) a missing/invalid
+  OPERATOR_ALERT_PHONE on the WEB service flips an undelivered row with
+  no alert and the sweep never revisits it (select `undelivered` rows
+  with no alert too, or move the phone check into SQL). (5) the runtime
+  prompt-content check in liveAgentConsistency.ts `repoSpokenPrompt`
+  fails OPEN when the repo file cannot be extracted (should be a
+  mismatch, never a skip). (7) `normalizeBudget` turns "one point two
+  million" into "1 point $2M" (spelled decimals; pass through verbatim
+  when "point"/"and a half" is present). (8) `normalizePhoneNumber`
+  accepts 10-digit strings starting 0/1 as `+1…` (enforce NANP N11/NXX).
+  (9) a Twilio 2xx with an unparseable body stores a null SID and the
+  row is outside both receipt paths forever (alert on null SID, or
+  re-fetch by idempotency). (10) `agent-daily-limit.ts` and
+  `update-agent-prompt.ts` parse the PATCH body before checking status
+  (copy update-agent-turn's status-first handling). (14)
+  `update-agent-prompt.ts` has no live==approved drift guard before
+  PATCH (every other update script has one).
+- **Parked from review pass 18 (2026-09-16, Tarik's triage), items 11,
+  12, 13, 15, 16:** (11) do-not-contact hides the number field but notes,
+  summary, transcript and the SMS Notes line can still carry it (within
+  one tenant). (12) webhook requires start_time > 0, reconciliation
+  accepts 0/negative — a zero start is refused live but recovered by
+  replay via the previous-version rule. (13) receipt sweep takes the 50
+  oldest rows; carriers that never send a receipt re-poll for 3 days and
+  can starve newer rows, and past 3 days a row drops out unsettled.
+  (15) several RLS insert probes pass for reasons unrelated to RLS (a
+  service-only CHECK helper, a trigger needing privileges the client
+  lacks, logged-out probes counting any error). (16) webhook_events
+  raw_payload keeps data_collection_results (and rationale text) when
+  store_transcripts=false — already noted in 20260805172000's comment.
 - **Parked from review pass 17 (2026-09-13, Tarik's triage), item 9:**
   which caller categories trigger a notification (NOTIFY_ON_CATEGORIES,
   URGENT_CATEGORIES) is one global env setting — client #2 asking for a

@@ -24,6 +24,7 @@
 
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { AGENT_PROMPT_FILES, extractSpokenPrompt as extractRegisteredSpokenPrompt } from "../lib/liveAgentConsistency";
 import { resolve } from "node:path";
 import {
   ALLOWED_CALLER_CATEGORIES,
@@ -122,6 +123,34 @@ const checkmateAgentSpokenPrompt = extractSpokenPrompt(checkmateAgentPromptRaw);
 const checkmateAgentPromptFingerprint = createHash("sha256")
   .update(checkmateAgentSpokenPrompt, "utf8")
   .digest("hex");
+
+// EVERY live agent's spoken prompt is in the readiness fingerprint, not
+// just the demo's (review pass 18, #2). Until 2026-09-16 only the demo
+// file above was hashed: Sabrina's prompt — the one real client's spoken
+// rules — could be edited, pushed live and armed with no sign-off step
+// ever firing, while the fingerprint script and README both claimed the
+// prompt files were covered. The set of files comes from the SAME
+// registry the runtime live-agent check and verify:agent use
+// (src/lib/liveAgentConsistency.ts, AGENT_PROMPT_FILES), so adding a
+// client there adds it here with no second list to forget. An
+// unreadable or marker-broken file throws at startup, like the demo
+// file: an unhashable prompt is an invalid deployment, never a skip.
+function fingerprintRegisteredAgentPrompt(agentId: string, promptPath: string): string {
+  let raw: string;
+  try {
+    raw = readFileSync(promptPath, "utf8");
+  } catch (err) {
+    throw new Error(
+      `Invalid deployment: could not read the registered prompt file for agent ${agentId} at "${promptPath}" — it is hashed into the readiness fingerprint and must ship with every deployment. Original error: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err }
+    );
+  }
+  return createHash("sha256").update(extractRegisteredSpokenPrompt(raw), "utf8").digest("hex");
+}
+const registeredAgentPromptFingerprints = Object.keys(AGENT_PROMPT_FILES)
+  .sort()
+  .map((agentId) => `${agentId}=${fingerprintRegisteredAgentPrompt(agentId, AGENT_PROMPT_FILES[agentId])}`)
+  .join(",");
 
 function getEnvString(name: string, fallback: string): string {
   const value = process.env[name];
@@ -1530,6 +1559,8 @@ function computeReadinessFingerprint(): string {
     ["recordingPolicyFingerprint", recordingPolicyFingerprint],
     ["faqFingerprint", config.faq.fingerprint],
     ["checkmateAgentPromptFingerprint", checkmateAgentPromptFingerprint],
+    // Every registered live agent's spoken prompt (review pass 18, #2).
+    ["registeredAgentPromptFingerprints", registeredAgentPromptFingerprints],
   ];
   const canonical = JSON.stringify(parts);
   return createHmac("sha256", readinessFingerprintKey)
