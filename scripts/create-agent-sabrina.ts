@@ -127,6 +127,33 @@ async function main(): Promise<void> {
     throw new Error(`expected 25 data-collection fields copied from demo, got ${dcCount}`);
   }
 
+  // ALREADY-EXISTS GUARD (review pass 19, 2026-09-19, finding 3). This
+  // script is one-shot: a second run would create a second agent and
+  // move her number onto it — callers answered by an agent with no
+  // businesses row (every webhook refused 404), and the number census
+  // turning that into a 503 for EVERY tenant's processing. Refuse when
+  // her number is already assigned to any agent, or an agent already
+  // carries her name.
+  console.log("Checking that this has not already been run...");
+  const existingNumbers = await api(adminKey, "GET", "/v1/convai/phone-numbers");
+  const existingList = (Array.isArray(existingNumbers) ? existingNumbers : (existingNumbers.phone_numbers as Dict[])) ?? [];
+  const existingTarget = (existingList as Dict[]).find((n) => n.phone_number === SABRINA_NUMBER);
+  const alreadyAssigned = (existingTarget?.assigned_agent as Dict | null)?.agent_id ?? existingTarget?.agent_id ?? null;
+  if (alreadyAssigned !== null && alreadyAssigned !== undefined && String(alreadyAssigned) !== "") {
+    console.error(
+      `REFUSING: ${SABRINA_NUMBER} is already assigned to agent ${String(alreadyAssigned)} — this script has already been run. Re-running would create a duplicate agent and steal the live number. Nothing was changed.`
+    );
+    process.exit(1);
+  }
+  const agentSearch = await api(adminKey, "GET", `/v1/convai/agents?search=${encodeURIComponent(SABRINA_NAME)}&page_size=30`);
+  const agentsFound = ((agentSearch.agents as Dict[] | undefined) ?? []).filter((a) => a.name === SABRINA_NAME);
+  if (agentsFound.length > 0) {
+    console.error(
+      `REFUSING: an agent named "${SABRINA_NAME}" already exists (${agentsFound.map((a) => String(a.agent_id)).join(", ")}). Nothing was changed.`
+    );
+    process.exit(1);
+  }
+
   console.log("Creating Sabrina's agent...");
   const created = await api(adminKey, "POST", "/v1/convai/agents/create", {
     name: SABRINA_NAME,

@@ -259,6 +259,64 @@ export function normalizeCallerName(name: string | null): string | null {
 }
 
 // ---------------------------------------------------------------------------
+// Negation and past-context guards for the urgency keyword detectors
+// (review pass 19, 2026-09-19, finding 1)
+// ---------------------------------------------------------------------------
+
+// The urgency/deadline/short-window detectors below and in
+// postCallExtraction.ts are keyword heuristics. Until this pass they had
+// no notion of negation, so "no rush, by the end of next year", "not
+// urgent at all", "no deadline, whenever" and "not in the next 30 days"
+// all minted HIGH urgency — on the one field the owner triages by.
+//
+// Two guards, both applied per MATCH (a token only counts when its own
+// clause supports it):
+//   - negation: a negating word within the 40 characters before the
+//     token, in the same clause, cancels it ("not urgent", "no deadline",
+//     "isn't time-sensitive", "not in the next 30 days"). The lookback
+//     stops at a contrast word ("but", "however", "although") so "not an
+//     emergency but urgent" still counts the second token.
+//   - past context (day tokens only): "saw your sign today" is an
+//     observation, not a deadline. A past/observation verb right before
+//     the token cancels it.
+// Plus one whole-text rule: the caller literally saying it is not urgent
+// ("no rush", "not urgent", "nothing urgent", "no hurry", "no
+// deadline/timeline", "whenever works") overrides every token — they
+// answered the question themselves.
+const NEGATION_LOOKBACK =
+  /\b(?:no|not|nothing|never|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|doesn'?t|didn'?t|won'?t|without|hardly|rather than)\b(?:(?!\b(?:but|however|although|though|except)\b)[^.!?;]){0,40}$/i;
+const PAST_CONTEXT_LOOKBACK =
+  /\b(?:saw|seen|noticed|drove (?:by|past)|passed|got|received|spoke|talked|heard|found|visited|looked at|toured|met|read|earlier|already)\b[^.!?;,]{0,30}$/i;
+const NON_URGENT_STATEMENT =
+  /\b(?:no rush|no hurry|not (?:in (?:a|any) )?(?:rush|hurry)|not (?:really |that |very |particularly |at all )?urgent|nothing urgent|isn'?t urgent|no (?:real |particular |specific |hard )?(?:deadline|timeline|time ?frame|time pressure)|no time pressure|whenever (?:works|is convenient|you can|you get a chance)|(?:not|isn'?t) time[- ]sensitive)\b/i;
+
+export function statesNonUrgency(text: string): boolean {
+  return NON_URGENT_STATEMENT.test(text);
+}
+
+// True when `regex` (which MUST carry the global flag) matches somewhere
+// in `text` without a negation immediately before the match; with
+// `guardPastContext`, an observation verb before the match cancels it too.
+export function hasUnguardedMatch(regex: RegExp, text: string, guardPastContext = false): boolean {
+  if (!regex.global) throw new Error("hasUnguardedMatch requires a global regex");
+  regex.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    if (match[0] === "") {
+      regex.lastIndex += 1;
+      continue;
+    }
+    const before = text.slice(Math.max(0, match.index - 40), match.index);
+    if (NEGATION_LOOKBACK.test(before)) continue;
+    if (guardPastContext && PAST_CONTEXT_LOOKBACK.test(before)) continue;
+    regex.lastIndex = 0;
+    return true;
+  }
+  regex.lastIndex = 0;
+  return false;
+}
+
+// ---------------------------------------------------------------------------
 // Rule D — explicit short-window urgency detector
 // ---------------------------------------------------------------------------
 
@@ -277,11 +335,15 @@ export function indicatesExplicitShortWindow(text: string | null): boolean {
     const value = parseSpelledCardinal(match);
     return value === null ? match : String(value);
   });
+  // Each alternative is checked per match with the negation guard
+  // (review pass 19, #1): "not in the next 30 days, more like 6 months"
+  // used to read as a 30-day window.
+  if (statesNonUrgency(t)) return false;
   return (
-    /\b(?:[1-9]|[12]\d|3[01])\s+days?\b(?!\s+ago\b)/i.test(t) ||
-    /\b[1-4]\s+weeks?\b(?!\s+ago\b)/i.test(t) ||
-    /\bthis\s+month\b/i.test(t) ||
-    /\b(?:within|in|inside)\s+(?:the\s+next\s+)?(?:a|one|1)\s+month\b/i.test(t) ||
-    /\ba\s+month\s+or\s+(?:less|sooner)\b/i.test(t)
+    hasUnguardedMatch(/\b(?:[1-9]|[12]\d|3[01])\s+days?\b(?!\s+ago\b)/gi, t) ||
+    hasUnguardedMatch(/\b[1-4]\s+weeks?\b(?!\s+ago\b)/gi, t) ||
+    hasUnguardedMatch(/\bthis\s+month\b/gi, t) ||
+    hasUnguardedMatch(/\b(?:within|in|inside)\s+(?:the\s+next\s+)?(?:a|one|1)\s+month\b/gi, t) ||
+    hasUnguardedMatch(/\ba\s+month\s+or\s+(?:less|sooner)\b/gi, t)
   );
 }

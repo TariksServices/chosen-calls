@@ -1,3 +1,4 @@
+import { indicatesExplicitShortWindow } from "./answerNormalization";
 import { describe, it, expect } from "vitest";
 import {
   isCallerCategory,
@@ -387,6 +388,27 @@ describe("resolveCallbackReason — fail safe to unclear", () => {
         expect(
           resolveCallbackReason(results, "buyer", { ...noEvidence, transcriptSummary: summary }).wasValidExtraction
         ).toBe(false);
+      }
+    });
+
+    // Review pass 19 (#2): a negated or unrelated mention with a
+    // request verb nearby is still not a request from the lead.
+    it("rejects negated/unrelated mentions that merely contain a request verb (review pass 19, #2)", () => {
+      const results = extractDataCollectionResults(payloadWithDataCollection({ callback_reason: "callback_from_bo" }));
+      for (const summary of [
+        "Caller said Bo never called them back and asked about a condo.",
+        "The caller asked whether Bo called yesterday.",
+        "Caller asked if Bo was available and wanted a callback about a new listing.",
+        "Caller wanted to know if Bo had left for the day.",
+      ]) {
+        expect(
+          resolveCallbackReason(results, "buyer", { ...noEvidence, transcriptSummary: summary }).wasValidExtraction
+        ).toBe(false);
+      }
+      for (const summary of ["Bo left me a voicemail asking me to call.", "Bo told the caller to call this number.", "Bo wants them to call back."]) {
+        expect(
+          resolveCallbackReason(results, "buyer", { ...noEvidence, transcriptSummary: summary }).wasValidExtraction
+        ).toBe(true);
       }
     });
 
@@ -1266,6 +1288,40 @@ describe("buyer/seller explicit urgency — high regardless of category (2026-08
 
   it("existing-client urgency detection is unchanged, including bare 'closing'", () => {
     expect(resolveLeadUrgency("existing_client", "unclear", false, "our closing is at risk")).toBe("high");
+  });
+
+  // Review pass 19 (2026-09-19, #1): negation, past context, and
+  // far-horizon "end of" no longer mint HIGH.
+  describe("negated or non-urgent wording is not urgency (review pass 19, #1)", () => {
+    it("a caller who says it is not urgent stays medium/low", () => {
+      expect(resolveLeadUrgency("buyer", "qualified_buyer", true, null, "no rush, by the end of next year")).toBe("medium");
+      expect(resolveLeadUrgency("buyer", "qualified_buyer", true, null, "not urgent at all")).toBe("medium");
+      expect(resolveLeadUrgency("buyer", "unclear", false, null, "nothing urgent, just browsing")).toBe("low");
+      expect(resolveLeadUrgency("existing_client", "unclear", false, "no deadline, whenever", null)).toBe("low");
+      expect(resolveLeadUrgency("existing_client", "unclear", false, "it isn't time-sensitive", null)).toBe("low");
+    });
+    it("a day word in past context is an observation, not a deadline", () => {
+      expect(
+        resolveLeadUrgency("seller", "qualified_seller", true, null, "saw your sign today, thinking about selling in a year or two")
+      ).toBe("medium");
+      expect(resolveLeadUrgency("buyer", "unclear", false, null, "drove by the listing this morning")).toBe("low");
+    });
+    it("'by the end of' needs a near-term noun", () => {
+      expect(resolveLeadUrgency("buyer", "unclear", false, null, "hoping to buy by the end of next year")).toBe("low");
+      expect(resolveLeadUrgency("buyer", "unclear", false, null, "we have to be out by the end of the month")).toBe("high");
+    });
+    it("a negated window is not a window", () => {
+      expect(indicatesExplicitShortWindow("not in the next 30 days, more like 6 months")).toBe(false);
+      expect(indicatesExplicitShortWindow("in the next 30 days")).toBe(true);
+    });
+    it("a contrast after the negation keeps the second token", () => {
+      expect(resolveLeadUrgency("buyer", "unclear", false, null, "not an emergency but urgent")).toBe("high");
+    });
+    it("genuine urgency still reads high", () => {
+      expect(resolveLeadUrgency("buyer", "unclear", false, null, "I need to move before Friday")).toBe("high");
+      expect(resolveLeadUrgency("existing_client", "unclear", false, "the inspection is tomorrow", null)).toBe("high");
+      expect(resolveLeadUrgency("existing_client", "unclear", false, "this cannot wait until next week", null)).toBe("high");
+    });
   });
 });
 

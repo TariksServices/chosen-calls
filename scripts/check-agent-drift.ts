@@ -33,6 +33,7 @@ import {
   runDriftCheckPass,
 } from "../src/lib/agentDriftAlert";
 import { getApprovedConfigHmacKey } from "../src/lib/approvedConfigSignature";
+import { checkNotificationBacklog } from "../src/lib/notificationBacklog";
 
 const log = {
   info: (obj: Record<string, unknown>, msg: string) => console.log(msg, JSON.stringify(obj)),
@@ -101,7 +102,11 @@ async function main(): Promise<void> {
       const census = hmacKey === null ? { error: `APPROVED_CONFIG_HMAC_KEY unusable: ${keyError}` } : await checkApprovedConfigSignatures(supabase, hmacKey);
       // Review pass 17 (#8): database exposure census rides along too.
       const exposure = await checkClientRoleExposure(supabase);
-      return mergeSignatureCensus(mergeSignatureCensus(live, census), exposure);
+      // Review pass 19 (#5): a stuck notification queue is a proven,
+      // alertable problem — the daily text says so.
+      const backlogResult = await checkNotificationBacklog(supabase);
+      const backlog = "error" in backlogResult ? backlogResult : { problems: backlogResult.problems };
+      return mergeSignatureCensus(mergeSignatureCensus(mergeSignatureCensus(live, census), exposure), backlog);
     },
     store: createSupabaseDriftAlertStore(supabase),
     sms,

@@ -22,7 +22,8 @@
  * create, run, delete). After a successful run: re-arm the gate on the
  * printed new version, run verify:agent, then delete the temp key.
  *
- * Usage: npm run update:agent-spamvendor
+ * RETIRED 2026-09-19 (review pass 19, #4): refuses to run — see main().
+ * Formerly: npm run update:agent-spamvendor (npm script removed).
  */
 
 import "dotenv/config";
@@ -41,6 +42,18 @@ const VENDOR_VS_SPAM_RULE =
   "is spam, NOT vendor — even when the caller names a company.";
 
 async function main(): Promise<void> {
+  // RETIRED (review pass 19, 2026-09-19, finding 4). Change 3 above —
+  // force_pre_tool_speech=true — was rolled back on 2026-08-26
+  // (scripts/update-agent-rollback-pretool.ts) after the model spoke
+  // internal tool metadata to a live caller and teardown stretched to
+  // ~19 s. Changes 1 and 2 are live and idempotent. A re-run today
+  // would put the fault back on the demo agent as an unarmed version,
+  // and the printed "re-arm" line would bless it. Kept as the record of
+  // what was done; refuses to touch the live agent.
+  console.error(
+    "REFUSING: update-agent-spamvendor is retired — it re-enables force_pre_tool_speech, which was rolled back on 2026-08-26 (see scripts/update-agent-rollback-pretool.ts). Its other changes are already live. Nothing was changed."
+  );
+  process.exit(1);
   const adminKey = process.env.ELEVENLABS_ADMIN_API_KEY?.trim() ?? "";
   if (adminKey === "") {
     console.error("ELEVENLABS_ADMIN_API_KEY is not set — create a temp ElevenAgents-Write key, add it to .env, re-run, then delete the key.");

@@ -7,6 +7,7 @@ import { webhookRoutes } from "./routes/webhooks";
 import { publicConsentRoutes } from "./routes/publicConsent";
 import { twilioFrontdoorRoutes } from "./routes/twilioFrontdoor";
 import { twilioSmsStatusRoutes } from "./routes/twilioSmsStatus";
+import { twilioSmsInboundRoutes } from "./routes/twilioSmsInbound";
 
 const DEFAULT_PORT = 3000;
 const MIN_PORT = 1;
@@ -375,7 +376,11 @@ async function main(): Promise<void> {
     // same reason: Twilio posts a receipt once and does not retry, so a
     // refusal under drift recreates the silent lead loss it exists to
     // end; it touches no caller data, only a delivery status.
-    const exemptFromLiveAgentGate = pathname === "/webhooks/twilio-frontdoor" || pathname === "/webhooks/twilio-sms-status";
+    // The inbound STOP/START receiver (review pass 19, #14) is exempt for
+    // the same reason again: Twilio posts once, and an unrecorded STOP is
+    // the silent failure it exists to end.
+    const exemptFromLiveAgentGate =
+      pathname === "/webhooks/twilio-frontdoor" || pathname === "/webhooks/twilio-sms-status" || pathname === "/webhooks/twilio-sms-inbound";
     if (pathname !== "/health" && !exemptFromLiveAgentGate && state.status === "ok" && supabaseReadiness.status === "ok") {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -459,6 +464,11 @@ async function main(): Promise<void> {
   // operator on the first undelivered receipt. Twilio-signature-
   // authenticated; exempt from the live-agent drift gate (see hook).
   server.register(twilioSmsStatusRoutes);
+
+  // Twilio inbound SMS (review pass 19, #14): records STOP/START from
+  // notification recipients in sms_opt_outs and texts the operator once.
+  // Twilio-signature-authenticated; exempt from the drift gate (see hook).
+  server.register(twilioSmsInboundRoutes);
 
   if (configState.status === "error") {
     // Only reachable when isLocalEnvironment is true — a deployed or

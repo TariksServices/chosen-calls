@@ -247,6 +247,30 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
       if (detailedErrorsAllowed) body.operator_alerts_detail = err instanceof Error ? err.message : String(err);
     }
 
+    // Notification backlog (review pass 19, #5): pending-and-due rows
+    // older than 30 minutes mean the sender is not delivering. Reported
+    // here on every probe; informational (never a 503).
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { checkNotificationBacklog } = require("../lib/notificationBacklog");
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { supabase } = require("../lib/supabase");
+      const backlog = await checkNotificationBacklog(supabase);
+      if ("error" in backlog) {
+        body.notification_backlog = "error";
+        if (detailedErrorsAllowed) body.notification_backlog_detail = backlog.error;
+      } else {
+        body.notification_backlog = { overdue_pending: backlog.overdue, oldest_age_minutes: backlog.oldestAgeMinutes };
+        if (backlog.overdue > 0) {
+          body.status = "degraded";
+          body.notification_backlog_detail = backlog.problems[0];
+        }
+      }
+    } catch (err) {
+      body.notification_backlog = "error";
+      if (detailedErrorsAllowed) body.notification_backlog_detail = err instanceof Error ? err.message : String(err);
+    }
+
     reply.code(finalStatusCode);
     return body;
   });

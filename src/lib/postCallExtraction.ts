@@ -46,7 +46,7 @@ import {
   isValidEmailAddress,
   isValidE164PhoneNumber,
 } from "../config/fixedAllowlists";
-import { indicatesExplicitShortWindow } from "./answerNormalization";
+import { hasUnguardedMatch, indicatesExplicitShortWindow, statesNonUrgency } from "./answerNormalization";
 
 export type CallerCategory = (typeof ALLOWED_CALLER_CATEGORIES)[number];
 export type CallbackReason = (typeof ALLOWED_CALLBACK_REASONS)[number];
@@ -511,8 +511,14 @@ export function buildTeamLeadEvidenceRegex(teamLeadName: string | null): RegExp 
   // such a name. (?<!\w)…(?!\w) means "not glued to another word".
   const regex = new RegExp(
     [
-      // The lead as the actor: "<name> asked/requested/told/called/left a message..."
-      String.raw`(?<!\w)${n}(?!\w)[^.!?]{0,60}\b(asked|asking|requested|requesting|told|said to call|wants|wanted|left|calls?|called|calling|texted|messaged|instructed|reached out)\b`,
+      // The lead as the actor: "<name> asked/told/called ... me/them/the
+      // caller (to call back)". Review pass 19 (#2): the span between the
+      // name and the verb may not contain a negation ("Alex never called
+      // them back" is a complaint, not a request), and the verb needs a
+      // person object or a "to call" purpose — "asked whether Alex called
+      // yesterday" and "Alex was available and wanted a callback" (the
+      // caller wanted it) are not the lead asking anyone to call.
+      String.raw`(?<!\w)${n}(?!\w)(?:(?!\b(?:never|not|no|didn'?t|hasn'?t|hadn'?t|doesn'?t|wasn'?t|isn'?t|won'?t|couldn'?t)\b)[^.!?]){0,60}\b(asked|asking|requested|requesting|told|said to call|wants|wanted|left|calls?|called|calling|texted|messaged|instructed|reached out)\b[^.!?]{0,20}\b(?:me|us|them|him|her|you|the caller|caller|to call|for (?:me|us|them|him|her) to call)\b`,
       // Returning their call: "returning <name>'s call", "returning a call from <name>"
       String.raw`\breturn(?:s|ed|ing)?\b[^.!?]{0,40}(?<!\w)${n}(?:'s)?(?!\w)`,
       // A call/callback/message/voicemail/request FROM the lead
@@ -545,16 +551,33 @@ export function buildTeamLeadEvidenceRegex(teamLeadName: string | null): RegExp 
 // false-positive/false-negative limits (see PILOT_CONFIG.md's known
 // limitations — no further keyword tuning is planned for this class of
 // check).
+//
+// Review pass 19 (2026-09-19, #1): every detector below is evaluated
+// per match through hasUnguardedMatch (negation before the token cancels
+// it; for day tokens, a past/observation verb cancels it too), and a
+// caller who literally states non-urgency ("no rush", "not urgent", "no
+// deadline") is never urgent. "by/before/until the end of" now needs a
+// near-term noun (day/week/month) — "by the end of next year" is not a
+// deadline. The regexes carry the global flag for the per-match scan.
 const EXPLICIT_URGENCY_LANGUAGE =
-  /\b(urgent(?:ly)?|emergenc(?:y|ies)|asap|a\.s\.a\.p\.?|immediately|right away|as soon as possible|time[- ]sensitive|(?:cannot|can'?t) wait)\b/i;
-const EXPLICIT_DEADLINE_LANGUAGE =
-  /\b(today|tonight|tomorrow|this (?:morning|afternoon|evening|week(?:end)?)|(?:by|before|until) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|the end of)|deadline|expir(?:es?|ing|ed)|closing)\b/i;
+  /\b(urgent(?:ly)?|emergenc(?:y|ies)|asap|a\.s\.a\.p\.?|immediately|right away|as soon as possible|time[- ]sensitive|(?:cannot|can'?t) wait)\b/gi;
+// Day-anchored deadline forms: guarded for negation AND past context.
+const DAY_DEADLINE_LANGUAGE =
+  /\b(today|tonight|tomorrow|this (?:morning|afternoon|evening|week(?:end)?)|(?:by|before|until) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|(?:the )?end of (?:the |this )?(?:day|week|month)|end of day|eod|cob))\b/gi;
+// Existing-client-only deadline nouns (ordinary vocabulary for buyers
+// and sellers — see BUYER_SELLER_DEADLINE_LANGUAGE): negation-guarded.
+const EXISTING_CLIENT_DEADLINE_NOUNS = /\b(deadline|expir(?:es?|ing|ed)|closing)\b/gi;
 
 export function expressedUrgencyIndicatesUrgent(expressedUrgency: string | null): boolean {
   if (expressedUrgency === null) {
     return false;
   }
-  return EXPLICIT_URGENCY_LANGUAGE.test(expressedUrgency) || EXPLICIT_DEADLINE_LANGUAGE.test(expressedUrgency);
+  if (statesNonUrgency(expressedUrgency)) return false;
+  return (
+    hasUnguardedMatch(EXPLICIT_URGENCY_LANGUAGE, expressedUrgency) ||
+    hasUnguardedMatch(DAY_DEADLINE_LANGUAGE, expressedUrgency, true) ||
+    hasUnguardedMatch(EXISTING_CLIENT_DEADLINE_NOUNS, expressedUrgency)
+  );
 }
 
 // Buyer/seller variant (2026-08-26): same explicit-urgency detector, but
@@ -571,16 +594,16 @@ export function expressedUrgencyIndicatesUrgent(expressedUrgency: string | null)
 // even without an urgency word; keeping the number requirement holds the
 // line against the loose-word false positives the 2026-08-26 narrowing
 // removed. See indicatesExplicitShortWindow for the exact scope.
-const BUYER_SELLER_DEADLINE_LANGUAGE =
-  /\b(today|tonight|tomorrow|this (?:morning|afternoon|evening|week(?:end)?)|(?:by|before|until) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|the end of))\b/i;
-
+// (The day-anchored forms are DAY_DEADLINE_LANGUAGE above, shared with
+// the existing-client detector; only the bare nouns differ.)
 export function buyerSellerWordsIndicateUrgent(ownWords: string | null): boolean {
   if (ownWords === null) {
     return false;
   }
+  if (statesNonUrgency(ownWords)) return false;
   return (
-    EXPLICIT_URGENCY_LANGUAGE.test(ownWords) ||
-    BUYER_SELLER_DEADLINE_LANGUAGE.test(ownWords) ||
+    hasUnguardedMatch(EXPLICIT_URGENCY_LANGUAGE, ownWords) ||
+    hasUnguardedMatch(DAY_DEADLINE_LANGUAGE, ownWords, true) ||
     indicatesExplicitShortWindow(ownWords)
   );
 }

@@ -144,12 +144,17 @@ async function classifyHttpFailure(
       }
     }
   }
-  // 401/403: credentials rejected — a fixable configuration problem, so
-  // the channel is deferred (see ProviderSendResult), never a permanent
-  // per-row failure. 408 (request timeout), 429 (rate limit), and every
-  // 5xx are transient. Remaining 4xx mean the request itself is wrong
-  // (invalid recipient/content) and will never succeed by retrying.
-  const authFailure = status === 401 || status === 403;
+  // Channel-level (deferred, no attempt spent — see ProviderSendResult's
+  // authFailure): 401/403 credentials rejected, and — review pass 19
+  // (2026-09-19, #6) — EVERY other 4xx except 400/408/429. A 404 is a
+  // wrong Account SID or path, 405/410/415/422 a wrong endpoint or
+  // encoding: none of those is this row's fault, and treating them as
+  // permanent used to mark every pending lead `failed` ten per run over
+  // one mistyped env value. Only 400 means "this request/recipient/
+  // content is wrong" and fails the row (the sender-config codes inside
+  // 400 are re-classified by the Twilio adapter). 408, 429 and 5xx are
+  // transient retries.
+  const authFailure = status >= 401 && status <= 499 && status !== 408 && status !== 429 && status !== 400;
   return {
     ok: false,
     error: `HTTP ${status}: ${bodyText.slice(0, 300)}`,
@@ -172,7 +177,7 @@ async function classifyHttpFailure(
 // later SMS forever; it stays a permanent per-row failure.
 const TWILIO_SENDER_CONFIG_ERROR_CODES = new Set([21212, 21606]);
 
-function extractTwilioErrorCode(errorText: string): number | null {
+export function extractTwilioErrorCode(errorText: string): number | null {
   const match = /"code":\s*(\d+)/.exec(errorText);
   return match !== null ? Number(match[1]) : null;
 }

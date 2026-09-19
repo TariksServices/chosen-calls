@@ -106,6 +106,20 @@ describe("createTwilioSmsProvider", () => {
     expect(badRequest).toMatchObject({ ok: false, retryable: false });
   });
 
+  // Review pass 19 (#6): a 404 (wrong Account SID/path) or any other
+  // non-400 4xx is a channel problem — deferred, never a row failure.
+  it("classifies 404/405/422 as channel-level deferrals (authFailure), not permanent row failures", async () => {
+    for (const status of [404, 405, 410, 422]) {
+      const result = await createTwilioSmsProvider(TWILIO_ENV, mockFetch(status, `{"code":20404,"message":"not found"}`)).send({
+        to: "+15555550100",
+        body: "b",
+        idempotencyKey: "k",
+        signal,
+      });
+      expect(result).toMatchObject({ ok: false, retryable: true, authFailure: true });
+    }
+  });
+
   it("returns (not throws) a retryable failure on a network error/abort", async () => {
     const fetchImpl = vi.fn(async () => {
       throw new Error("aborted");
