@@ -38,12 +38,14 @@ function makeRow(overrides: Partial<NotificationsRow> = {}): NotificationsRow {
 // subsequent transition lost).
 function makeMockSupabase(
   claimRows: NotificationsRow[],
-  options: { lostClaimAfterUpdates?: number; renewalFails?: boolean; renewedRecipient?: string } = {}
+  options: { lostClaimAfterUpdates?: number; renewalFails?: boolean; renewedRecipient?: string; optedOut?: string[] } = {}
 ) {
   const updates: { values: Record<string, unknown>; filters: Record<string, unknown> }[] = [];
   const rpcCalls: { fn: string; args: Record<string, unknown> }[] = [];
   // operator_alerts rows the sender enqueues (review pass 18, #1).
   const alerts: Record<string, unknown>[] = [];
+  // sms_opt_outs rows the sender records on a Twilio 21610 (pass 19, #14).
+  const optOutWrites: Record<string, unknown>[] = [];
   const supabase = {
     rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
       rpcCalls.push({ fn, args });
@@ -70,6 +72,19 @@ function makeMockSupabase(
       return { data: null, error: { message: `unexpected rpc ${fn}` } };
     }),
     from: vi.fn((table: string) => {
+      if (table === "sms_opt_outs") {
+        return {
+          select: () => ({
+            eq: (_c: string, phone: unknown) => ({
+              maybeSingle: async () => ({ data: (options.optedOut ?? []).includes(String(phone)) ? { revoked_at: null } : null, error: null }),
+            }),
+          }),
+          upsert: async (payload: Record<string, unknown>) => {
+            optOutWrites.push(payload);
+            return { error: null };
+          },
+        };
+      }
       if (table === "businesses") {
         return {
           select: () => ({
@@ -135,7 +150,7 @@ function makeMockSupabase(
       };
     }),
   } as unknown as SupabaseClient<Database>;
-  return { supabase, updates, rpcCalls, alerts };
+  return { supabase, updates, rpcCalls, alerts, optOutWrites };
 }
 
 // Renewal now happens via RPC, so provider-path updates are [outcome].
@@ -177,7 +192,7 @@ describe("drainPendingNotifications", () => {
       claimant: CLAIMANT,
       log: noopLog,
     });
-    expect(result).toEqual({ claimed: 0, sent: 0, failed: 0, leftPending: 0, skippedLostClaim: 0 });
+    expect(result).toEqual({ claimed: 0, sent: 0, failed: 0, leftPending: 0, skippedLostClaim: 0, deferredChannelProblem: 0, deferredUnapproved: 0, failedOptedOut: 0 });
     expect(supabase.rpc).not.toHaveBeenCalled();
   });
 
@@ -231,7 +246,7 @@ describe("drainPendingNotifications", () => {
       log: noopLog,
     });
 
-    expect(result).toEqual({ claimed: 2, sent: 2, failed: 0, leftPending: 0, skippedLostClaim: 0 });
+    expect(result).toEqual({ claimed: 2, sent: 2, failed: 0, leftPending: 0, skippedLostClaim: 0, deferredChannelProblem: 0, deferredUnapproved: 0, failedOptedOut: 0 });
 
     // The idempotency key is recipient-scoped (notification_id:recipient)
     // so a retry to the same recipient dedupes but a corrected recipient
@@ -292,7 +307,7 @@ describe("drainPendingNotifications", () => {
       claimant: CLAIMANT,
       log: noopLog,
     });
-    expect(result).toEqual({ claimed: 1, sent: 0, failed: 0, leftPending: 1, skippedLostClaim: 0 });
+    expect(result).toEqual({ claimed: 1, sent: 0, failed: 0, leftPending: 1, skippedLostClaim: 0, deferredChannelProblem: 0, deferredUnapproved: 0, failedOptedOut: 0 });
     // Retry release is now an RPC with DB-time exponential backoff:
     // attempts 0 → 60s delay.
     const release = rpcCalls.find((c) => c.fn === "release_notification_for_retry");
@@ -578,7 +593,7 @@ describe("end-to-end through the REAL provider adapters (mocked fetch)", () => {
       log: noopLog,
     });
 
-    expect(result).toEqual({ claimed: 2, sent: 2, failed: 0, leftPending: 0, skippedLostClaim: 0 });
+    expect(result).toEqual({ claimed: 2, sent: 2, failed: 0, leftPending: 0, skippedLostClaim: 0, deferredChannelProblem: 0, deferredUnapproved: 0, failedOptedOut: 0 });
     // The real adapters were exercised: Twilio got the frozen body as the
     // SMS Body param, SendGrid got it as plain-text content.
     expect(fetchCalls[0].url).toContain("api.twilio.com");
@@ -767,6 +782,62 @@ describe("final-attempt long park", () => {
       expect(result.failed).toBe(1);
       expect(alerts).toHaveLength(0);
       expect(log.error.mock.calls.some((c) => String(c[1]).includes("operator alert was NOT queued"))).toBe(true);
+    });
+  });
+
+  describe("STOP opt-outs (review pass 19, #14) and deferral counters (#5)", () => {
+    const OPERATOR = "+15555550142";
+    it("an opted-out recipient's row is failed without calling the provider, and the operator is texted", async () => {
+      const row = makeRow();
+      const { supabase, updates, alerts } = makeMockSupabase([row], { optedOut: [row.recipient] });
+      const sms = okSms();
+      const result = await drainPendingNotifications({ supabase, providers: { sms, email: null }, claimant: CLAIMANT, log: noopLog, operatorAlertPhone: OPERATOR });
+      expect(result).toMatchObject({ failed: 1, failedOptedOut: 1, sent: 0 });
+      expect(updates[OUTCOME].values).toMatchObject({ delivery_status: "failed" });
+      expect(String(updates[OUTCOME].values.failure_reason)).toContain("replied STOP");
+      // Only the operator text went out; the lead text was never attempted.
+      expect(sms.calls.map((c) => c.to)).toEqual([OPERATOR]);
+      expect(alerts).toHaveLength(1);
+      expect(String(alerts[0].body)).toContain("could NOT be sent");
+    });
+
+    it("a Twilio 21610 on a send records the opt-out in the register", async () => {
+      const row = makeRow();
+      const { supabase, optOutWrites } = makeMockSupabase([row]);
+      const sms: SmsProvider = {
+        name: "mock-sms",
+        send: vi.fn(async (args: { to: string }) =>
+          args.to === OPERATOR
+            ? { ok: true as const, providerMessageId: "op-1" }
+            : { ok: false as const, error: 'HTTP 400: {"code": 21610, "message": "Attempt to send to unsubscribed recipient"}', retryable: false }
+        ),
+      };
+      const result = await drainPendingNotifications({ supabase, providers: { sms, email: null }, claimant: CLAIMANT, log: noopLog, operatorAlertPhone: OPERATOR });
+      expect(result.failed).toBe(1);
+      expect(optOutWrites).toHaveLength(1);
+      expect(optOutWrites[0]).toMatchObject({ phone: row.recipient, source: "provider_21610", revoked_at: null });
+    });
+
+    it("a channel-level rejection is counted as deferredChannelProblem, not silently leftPending", async () => {
+      const rows = [makeRow(), makeRow({ notification_id: "aaaaaaaa-0000-0000-0000-000000000002" })];
+      const { supabase } = makeMockSupabase(rows);
+      const sms: SmsProvider = { name: "mock-sms", send: vi.fn(async () => ({ ok: false as const, error: "HTTP 404: not found", retryable: true, authFailure: true })) };
+      const result = await drainPendingNotifications({ supabase, providers: { sms, email: null }, claimant: CLAIMANT, log: noopLog });
+      expect(result).toMatchObject({ leftPending: 2, deferredChannelProblem: 2, failed: 0 });
+    });
+
+    it("an unapproved business's row is counted as deferredUnapproved", async () => {
+      const { supabase } = makeMockSupabase([makeRow()]);
+      const sms = okSms();
+      const result = await drainPendingNotifications({
+        supabase,
+        providers: { sms, email: null },
+        claimant: CLAIMANT,
+        log: noopLog,
+        approvedRecipientsForBusiness: async () => null,
+      });
+      expect(result).toMatchObject({ leftPending: 1, deferredUnapproved: 1 });
+      expect(sms.calls).toEqual([]);
     });
   });
 });

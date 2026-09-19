@@ -42,7 +42,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, NotificationsRow } from "./supabase";
 import { deliverOperatorAlertNow, enqueueOperatorAlert } from "./operatorAlerts";
-import { toGsmSafePunctuation } from "./notificationProviders";
+import { extractTwilioErrorCode, toGsmSafePunctuation } from "./notificationProviders";
+import { isSmsRecipientOptedOut, recordSmsOptOut } from "./smsOptOuts";
 import type { ConfiguredProviders, ProviderSendResult, SmsProvider } from "./notificationProviders";
 
 export const MAX_SEND_ATTEMPTS = 8;
@@ -137,6 +138,15 @@ export type DrainResult = {
   sent: number;
   failed: number;
   leftPending: number;
+  // Review pass 19 (#5): the two "left pending" reasons that mean NO
+  // lead is going out until a human acts — a dead/misconfigured channel
+  // (credentials, sender, wrong account) and a business whose signature
+  // or recipient does not verify. Counted separately so the cron can
+  // mark its run failed on them instead of exiting 0 forever.
+  deferredChannelProblem: number;
+  deferredUnapproved: number;
+  // Review pass 19 (#14): rows failed because the recipient replied STOP.
+  failedOptedOut: number;
   // Rows whose claim was no longer this run's at the pre-send renewal —
   // reclaimed by another worker after a slow batch, or invalidated/
   // retargeted by a settings change. The provider was NOT invoked for
@@ -417,7 +427,7 @@ export async function drainPendingNotifications(params: DrainPendingNotification
     approvedRecipientsForBusiness,
     operatorAlertPhone,
   } = params;
-  const result: DrainResult = { claimed: 0, sent: 0, failed: 0, leftPending: 0, skippedLostClaim: 0 };
+  const result: DrainResult = { claimed: 0, sent: 0, failed: 0, leftPending: 0, skippedLostClaim: 0, deferredChannelProblem: 0, deferredUnapproved: 0, failedOptedOut: 0 };
 
   if (providers.sms === null && providers.email === null) {
     // Refuse outright rather than claiming rows this run can do nothing
@@ -466,7 +476,10 @@ export async function drainPendingNotifications(params: DrainPendingNotification
           { notificationId: row.notification_id, err: outcome.error },
           "failed to release row on dead channel"
         );
-      else result.leftPending += 1;
+      else {
+        result.leftPending += 1;
+        result.deferredChannelProblem += 1;
+      }
       continue;
     }
     // Every attempt against this row in this run is logged with its id —
@@ -572,11 +585,39 @@ export async function drainPendingNotifications(params: DrainPendingNotification
             { notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim },
             "failed to release drifted-recipient notification"
           );
-        else result.leftPending += 1;
+        else {
+          result.leftPending += 1;
+          result.deferredUnapproved += 1;
+        }
         log.error(
           { notificationId: row.notification_id, type: row.type },
           "renewed recipient is not the SIGNED approved destination for this channel (or the business approval signature did not verify) — provider NOT invoked, row released for a later run under approved state"
         );
+        continue;
+      }
+    }
+
+    // Review pass 19 (#14): a recipient who replied STOP is refused by
+    // Twilio anyway (21610). Fail the row now with a reason a human can
+    // read, alert the operator through the same path as any permanent
+    // failure, and never spend the provider call. An unreadable register
+    // is logged and the send proceeds — it must not block every lead.
+    if (row.type === "sms") {
+      const optOut = await isSmsRecipientOptedOut(supabase, frozenRecipient);
+      if ("error" in optOut) {
+        log.error({ notificationId: row.notification_id, err: optOut.error }, "sms opt-out register unreadable — sending anyway");
+      } else if (optOut.optedOut) {
+        const reason = "recipient opted out of SMS (replied STOP) — not sent; texts to them resume only after they reply START. Reach them another way.";
+        const failedAt = new Date().toISOString();
+        const outcome = await markFailed(supabase, row, claimant, reason, true, failedAt);
+        if (!outcome.ok) {
+          log.error({ notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim }, "failed to mark opted-out notification failed");
+        } else {
+          result.failed += 1;
+          result.failedOptedOut += 1;
+          log.error({ notificationId: row.notification_id, businessId: row.business_id }, "notification NOT sent — recipient is opted out (STOP)");
+          await raiseSendFailureOperatorAlert({ supabase, smsProvider: providers.sms, operatorPhone: operatorAlertPhone, row, reason, attempts: row.attempts + 1, failedAt, log });
+        }
         continue;
       }
     }
@@ -653,9 +694,10 @@ export async function drainPendingNotifications(params: DrainPendingNotification
         );
       else {
         result.leftPending += 1;
+        result.deferredChannelProblem += 1;
         log.error(
           { notificationId: row.notification_id, type: row.type, err: sendResult.error },
-          "provider rejected credentials — channel deferred, notification left pending; fix the credentials"
+          "provider rejected credentials/configuration — channel deferred, notification left pending; fix the channel"
         );
       }
       continue;
@@ -672,6 +714,14 @@ export async function drainPendingNotifications(params: DrainPendingNotification
       const reason = sendResult.retryable
         ? `retry budget exhausted after ${attemptsAfterThis} attempts — last error: ${sendResult.error}`
         : sendResult.error;
+      // Review pass 19 (#14): Twilio 21610 = the recipient is blocked by
+      // their own STOP. Record it so later rows fail fast with the plain
+      // reason above instead of each burning a provider call.
+      if (row.type === "sms" && !sendResult.retryable && extractTwilioErrorCode(sendResult.error) === 21610) {
+        const recorded = await recordSmsOptOut(supabase, { phone: frozenRecipient, source: "provider_21610", keyword: null });
+        if (!recorded.ok) log.error({ notificationId: row.notification_id, err: recorded.error }, "could not record the 21610 opt-out");
+        else log.error({ notificationId: row.notification_id, businessId: row.business_id }, "Twilio 21610: recipient has opted out (STOP) — recorded in sms_opt_outs");
+      }
       const failedAt = new Date().toISOString();
       const outcome = await markFailed(supabase, row, claimant, reason, true, failedAt);
       if (!outcome.ok)

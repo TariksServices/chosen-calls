@@ -358,7 +358,11 @@ describe("tenant isolation — notification delivery", () => {
         }
         return { data: null, error: { message: `unexpected rpc ${fn}` } };
       }),
-      from: vi.fn(() => {
+      from: vi.fn((table: string) => {
+        if (table === "sms_opt_outs") {
+          // Nobody opted out in this scenario (review pass 19, #14).
+          return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) };
+        }
         const chain = {
           update: () => chain,
           eq: () => chain,

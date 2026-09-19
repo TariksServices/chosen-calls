@@ -40,6 +40,8 @@ import { resolveConfiguredProviders, smsStatusCallbackUrl } from "../src/lib/not
 import { drainPendingNotifications } from "../src/lib/notificationSender";
 import { drainOperatorAlerts } from "../src/lib/operatorAlerts";
 import { sweepUnconfirmedSmsReceipts } from "../src/lib/receiptSweep";
+import { isSmsRecipientOptedOut } from "../src/lib/smsOptOuts";
+import { checkNotificationBacklog } from "../src/lib/notificationBacklog";
 import { createSupabaseUsageAlertStore, runUsageAlertPass } from "../src/lib/usageAlerts";
 import { isValidE164PhoneNumber } from "../src/config/fixedAllowlists";
 import {
@@ -120,6 +122,27 @@ async function main(): Promise<void> {
     })(),
   });
   log.info({ ...result }, "notification drain pass complete");
+  // Review pass 19 (#5): rows this run could not send because the
+  // channel or the business approval is broken are a FAILED run. Before
+  // this, a rotated Twilio secret the cron never received left every
+  // lead cycling claim -> release with exit 0 and nothing else watching.
+  if (result.deferredChannelProblem > 0 || result.deferredUnapproved > 0) {
+    log.error(
+      { deferredChannelProblem: result.deferredChannelProblem, deferredUnapproved: result.deferredUnapproved },
+      "LEADS NOT DELIVERED — notifications deferred by a channel problem (credentials/sender/account) or an unapproved business; nothing will send until it is fixed; run marked failed"
+    );
+    process.exitCode = 1;
+  }
+  try {
+    const backlog = await checkNotificationBacklog(supabase);
+    if ("error" in backlog) log.error({ err: backlog.error }, "notification backlog check failed");
+    else if (backlog.overdue > 0) {
+      log.error({ overdue: backlog.overdue, oldestAgeMinutes: backlog.oldestAgeMinutes }, backlog.problems[0]);
+      process.exitCode = 1;
+    }
+  } catch (err) {
+    log.error({ err: err instanceof Error ? err.message : String(err) }, "notification backlog check crashed");
+  }
 
   // Piggybacked monthly minute-cap usage check (2026-09-05) — rides this
   // cron because the SMS provider is already resolved here and the check
@@ -191,6 +214,20 @@ async function main(): Promise<void> {
     return;
   }
 
+
+  // Review pass 19 (#14): an operator number that replied STOP cannot
+  // be texted by anyone — say so and mark the run failed rather than
+  // retrying the usage text every two minutes forever.
+  try {
+    const operatorOptOut = await isSmsRecipientOptedOut(supabase, operatorPhone);
+    if ("optedOut" in operatorOptOut && operatorOptOut.optedOut) {
+      log.error({ operatorPhoneEndsIn: operatorPhone.slice(-2) }, "OPERATOR_ALERT_PHONE has opted out of texts (STOP) — no operator alert can be delivered until it replies START; usage alerts skipped; run marked failed");
+      process.exitCode = 1;
+      return;
+    }
+  } catch (err) {
+    log.error({ err: err instanceof Error ? err.message : String(err) }, "operator opt-out check crashed");
+  }
 
   try {
     const usageResult = await runUsageAlertPass({

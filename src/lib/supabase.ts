@@ -745,6 +745,19 @@ export type SmsConsentRecordsRow = {
   verified_at: string | null;
   sms_consent: boolean;
 };
+// SMS opt-out register (20260919100000, review pass 19 #14) — service
+// role only; written by /webhooks/twilio-sms-inbound and the sender.
+export type SmsOptOutsRow = {
+  phone: string;
+  opted_out_at: string;
+  source: "inbound_stop" | "provider_21610" | "operator";
+  last_keyword: string | null;
+  revoked_at: string | null;
+  updated_at: string;
+};
+export type SmsOptOutsInsert = Omit<SmsOptOutsRow, "opted_out_at" | "updated_at" | "last_keyword" | "revoked_at"> &
+  Partial<Pick<SmsOptOutsRow, "opted_out_at" | "updated_at" | "last_keyword" | "revoked_at">>;
+
 export type SmsConsentRecordsInsert = {
   business_name: string;
   contact_name: string;
@@ -827,6 +840,12 @@ export interface Database {
         Row: SmsConsentRecordsRow;
         Insert: SmsConsentRecordsInsert;
         Update: Partial<SmsConsentRecordsRow>;
+        Relationships: [];
+      };
+      sms_opt_outs: {
+        Row: SmsOptOutsRow;
+        Insert: SmsOptOutsInsert;
+        Update: Partial<SmsOptOutsRow>;
         Relationships: [];
       };
       usage_alerts: {

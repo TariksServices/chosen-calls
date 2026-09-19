@@ -168,6 +168,36 @@ carrier as spam (Twilio error 30007) and nothing noticed. Now:
   refused by the platform), so every migration must revoke explicitly
   and the census catches the one that forgets.
 
+### Review pass 19 additions (2026-09-19)
+
+- **STOP / START handling:** `POST /webhooks/twilio-sms-inbound`
+  (Twilio-signed) records a recipient's STOP in `sms_opt_outs`
+  (migration 20260919100000) and texts the operator once, naming the
+  business; START lifts it. The sender checks the register before every
+  SMS and fails an opted-out row at once with a plain reason (plus the
+  usual operator alert) instead of burning a Twilio call that returns
+  21610; a 21610 seen on a send records the opt-out too. The sending
+  number's Twilio "A message comes in" webhook must point at
+  `PUBLIC_BASE_URL/webhooks/twilio-sms-inbound` (set 2026-09-19 on
+  +15717081709, the number lead texts go out from).
+- **Stuck queue is a failed run:** the notifications cron exits 1 when
+  rows were deferred by a channel problem (credentials, sender, wrong
+  account) or an unapproved business, and when any pending-and-due
+  notification is older than 30 minutes (`src/lib/notificationBacklog.ts`).
+  `/health` reports `notification_backlog` and goes `degraded` on it; the
+  daily drift text includes it.
+- **Twilio 4xx classification:** every 4xx except 400/408/429 (404 wrong
+  Account SID, 405/410/415/422 wrong endpoint) now defers the channel
+  without spending an attempt; only 400 fails the row.
+- **Urgency and team-lead evidence:** negated wording ("no rush", "not
+  urgent", "not in the next 30 days"), day words in past context ("saw
+  your sign today"), and far-horizon "by the end of next year" no longer
+  read as urgent; a request verb after a negated or unrelated mention of
+  the team lead no longer verifies a callback-from-lead claim.
+- **Scripts:** `create-agent-sabrina.ts` refuses to run when her number
+  is already assigned or her agent exists; `update-agent-spamvendor.ts`
+  is retired (it re-enabled the rolled-back `force_pre_tool_speech`).
+
 ### Review pass 18 additions (2026-09-16)
 
 - **Send failures alert the operator too:** a notification row that ends

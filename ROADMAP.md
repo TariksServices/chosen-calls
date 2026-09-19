@@ -280,6 +280,47 @@ repeat).
   "12:30 UTC = 08:30 ET" is EDT-only. Pass 15 added to (14): a reused
   self-signed-up user may be email-unconfirmed, so the client cannot
   sign in even after set:dashboard-password — warn on reuse.
+- **Batched from review pass 19 (2026-09-19, Tarik's triage), items
+  7-13 and 15-21 — do together in one cycle:** (7) normalizeBudget
+  rewrites "three or four hundred" -> "3 or $400K", "3.5 percent" ->
+  "$3.5M percent", and a renter's "900" -> "$900K" (rental path shares
+  the normalizer). (8) update-agent-queued.ts hard-assigns the
+  buyer_property_requirements description and strips the RENTAL RULE
+  the Cal.com script appended. (9) the approval gate remembers ONE
+  previous version; a quick double arm (kill switch off/on) refuses the
+  mid-flight call's webhook and replay alike. (10) verify-agent-prompt
+  never runs the phone-number->agent binding check that /health and the
+  request gate run — PASS while the gate blocks. (11) client_role_exposure()
+  reads grants and RLS on/off, never policy content (pg_policies qual/
+  with_check, private.get_my_business_ids body, storage.objects) — add a
+  policy-identity branch with md5 of qual/with_check and allowlist.
+  (12) operator_alerts rows are marked sent on Twilio acceptance; no
+  receipt tracking (apply_sms_delivery_receipt only looks up
+  notifications). (13) a Retry-After of 1-30 days parks a lead that long
+  with no attempt spent and no alert. (15) normalizeEmail accepts a
+  trailing period ("john@example.com.") — splits caller profiles.
+  (16) a withdrawn-consent caller is still stored qualified_buyer/medium
+  (qualification computed before the number is nulled). (17)
+  caller_category is validated without trim. (18) update-agent-endcall's
+  BUSINESS_NAME map is a third registry; a new agent gets "Thanks for
+  calling undefined" and the crash skips the arm remedy. (19)
+  update-agent-limits writes daily_limit=50 unconditionally (un-kills)
+  and does not arm. (20) Sabrina's FAQ block is never structurally
+  parsed (config.ts parses the demo file only). (21) 20260824120000
+  revoked EXECUTE from anon/authenticated but not PUBLIC, so every new
+  function ships RPC-callable until its own `revoke ... from public` —
+  one migration: `alter default privileges in schema public revoke
+  execute on functions from public` + fix redact_last_2.
+- **Parked from review pass 19 (2026-09-19, Tarik's triage), items 22-24
+  and the reset-template check:** (22) publicConsent.ts rate-limit maps
+  never drop keys (one entry per distinct IP forever, on the web service
+  that serves the call webhooks). (23) Twilio's error text carries the
+  client's recipient phone into logs and the operator text (against the
+  last-two-digits convention). (24) an email-only deployment would strand
+  the send-failure alert (drain runs only with SMS). Reset-template: the
+  dashboard's reset-password/confirm page expects a customized recovery
+  email carrying token_hash; if the live Supabase template is the
+  default, self-serve reset dead-ends — one manual check.
 - **Batched from review pass 18 (2026-09-16, Tarik's triage), items 4,
   5, 7-10, 14 — do together in one cycle:** (4) a missing/invalid
   OPERATOR_ALERT_PHONE on the WEB service flips an undelivered row with
