@@ -20,6 +20,8 @@
  * The "ww1" in <Play digits>: two half-second waits, then DTMF 1. On a
  * Google-forwarded call that answers Google's prompt; on a direct call
  * to the front-door number it is a harmless beep before the bridge.
+ * The <Pause> after it (2026-09-21) lets Google finish connecting the
+ * caller before the agent is rung — see bridgeTwiml.
  *
  * Security model (mirrors src/routes/webhooks.ts):
  *   - Every request must carry a valid X-Twilio-Signature (HMAC over
@@ -76,8 +78,20 @@ const TWIML_CONTENT_TYPE = "text/xml; charset=utf-8";
 // the caller. Used for every "this call must not bridge" outcome.
 const REJECT_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response><Reject/></Response>';
 
+// The <Pause> between the keypress and the bridge (2026-09-21): after
+// we press 1, Google still has to connect the ORIGINAL caller's audio to
+// our leg, which routinely takes 1-2 s. Without a pause we dialed the
+// agent at once, ElevenLabs answered within ~1 s (Twilio's child call
+// and the conversation had the same duration on Sabrina's 2026-09-20
+// call, i.e. zero ring time) and began the greeting before the caller
+// was connected — she heard "...Keller Williams" and not the front of
+// it. Two seconds gives Google's bridge time to land before the agent
+// is even rung. Direct calls to the agent line never pass through here,
+// so they are unaffected.
+export const FRONTDOOR_POST_ACCEPT_PAUSE_SECONDS = 2;
+
 function bridgeTwiml(agentNumber: string): string {
-  return `<?xml version="1.0" encoding="UTF-8"?><Response><Play digits="ww1"/><Dial>${agentNumber}</Dial></Response>`;
+  return `<?xml version="1.0" encoding="UTF-8"?><Response><Play digits="ww1"/><Pause length="${FRONTDOOR_POST_ACCEPT_PAUSE_SECONDS}"/><Dial>${agentNumber}</Dial></Response>`;
 }
 
 // Test-injection seam, same reasoning as WebhookRouteDeps in

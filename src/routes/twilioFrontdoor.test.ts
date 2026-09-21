@@ -163,7 +163,7 @@ describe("POST /webhooks/twilio-frontdoor", () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers["content-type"]).toContain("text/xml");
     expect(res.body).toBe(
-      '<?xml version="1.0" encoding="UTF-8"?><Response><Play digits="ww1"/><Dial>+15717081709</Dial></Response>'
+      '<?xml version="1.0" encoding="UTF-8"?><Response><Play digits="ww1"/><Pause length="2"/><Dial>+15717081709</Dial></Response>'
     );
   });
 
