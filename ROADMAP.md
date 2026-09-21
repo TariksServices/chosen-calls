@@ -201,6 +201,18 @@ re-arm.
 
 - (queue empty — last batch shipped 2026-09-21, see below)
 
+### 2026-09-21, sixth patch — DEMO only (agtvrsn_2901m32fw6gner2bgjvrevec8e9v, verify:agent PASS both)
+
+"The contact answer is an answer, not an offer" (Section 6, positive
+wording): the approved "How to contact" line is spoken when a caller
+asks how to reach the business, exactly as written, and only then;
+the caller's name and number are asked for on their own merits;
+described only in the approved wording's words. Cause: Sabrina's
+1:15 PM test call heard "My number to reach me is 443-333-9581 —
+that's Sabrina's direct line" offered in exchange for the caller's
+number. Tarik tests the trade ("I'll give you mine after you give me
+yours") on the demo before this ports to Sabrina.
+
 ### Shipped 2026-09-21, fifth patch — Sabrina (agtvrsn_2901m32eze1jfhvapxy9g73drws0, verify:agent PASS both)
 
 The demo-proven rules ported to Sabrina after three clean demo calls
