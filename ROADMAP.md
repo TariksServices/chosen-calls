@@ -201,6 +201,16 @@ re-arm.
 
 - (queue empty — last batch shipped 2026-09-21, see below)
 
+### Shipped 2026-09-21, third patch (Sabrina, version agtvrsn_1701m32bgennf5nsbeggrkfch9vk, verify:agent PASS)
+
+One PATCH via update:agent-endcall -- sabrina: (1) the "How to contact
+Sabrina" FAQ now says "by text at 555-555-0181" (her Google Voice
+number) instead of "at this same number", which was wrong for callers
+who dialed the AI line directly; (2) after the third-ask final line the
+end is mechanical — the caller's next turn either gives a name and
+number or the agent invokes end_call with the goodbye, saying nothing
+further (a test call had the line repeated four times over 162 s).
+
 ### Shipped 2026-09-21, second patch (Sabrina, version agtvrsn_0101m329x6gqf33temkp1vrw97y2, verify:agent PASS)
 
 One PATCH via update:agent-endcall -- sabrina: (1) "your name, when
