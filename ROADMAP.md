@@ -199,7 +199,20 @@ re-arm.
 
 ## Queued for the NEXT agent prompt patch (ride along, don't burn a cycle)
 
-- (queue empty — last batch shipped 2026-09-04, see below)
+- (queue empty — last batch shipped 2026-09-21, see below)
+
+### Shipped 2026-09-21 (Sabrina, version agtvrsn_8501m328tgmxfk69dhs9y2ssjwfb, verify:agent PASS)
+
+One PATCH via update:agent-endcall -- sabrina: the "accept a clearly
+stated location as stated" rule (Section 2 + the 4.1 area question).
+Cause: on a 2026-09-21 test call the agent asked a caller who said
+"Fairfax, Virginia" whether they meant somewhere in Maryland, then
+apologized. "All of Maryland" is the service-areas FAQ answer, not a
+filter; out-of-state places are recorded verbatim and fit is
+Sabrina's call on the callback. Same day, separately: voice changed to
+premade "Sarah" (agtvrsn_8101m327x05ce2qa0xq9wv79782k, superseded by
+the prompt version above); front door now pauses 2 s after accepting
+Google's prompt so the greeting is not clipped.
 
 ### Shipped 2026-09-04 (version agtvrsn_9701m1pad7hsf0jrxbtwhzc3spw0, verify:agent PASS)
 
