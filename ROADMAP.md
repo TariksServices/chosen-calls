@@ -201,7 +201,28 @@ re-arm.
 
 - (queue empty — last batch shipped 2026-09-21, see below)
 
-### Shipped 2026-09-21, third patch (Sabrina, version agtvrsn_1701m32bgennf5nsbeggrkfch9vk, verify:agent PASS)
+### 2026-09-21, fourth patch — Sabrina ROLLED BACK, demo carries the fix (verify:agent PASS both)
+
+- **Sabrina** (agtvrsn_0701m32c8d3gfjw8xgbzxxnndkg3): prompt content
+  restored to the morning version (commit 6ac2d5b — Virginia rule; Sarah's
+  voice is agent config and stayed). Reason: on a 2026-09-21 test call the
+  second/third patches' identity rules made the agent READ ITS OWN
+  INSTRUCTIONS ALOUD before ending the call ("On your very next turn, if
+  they give a name…"); not acceptable on a live client line. Rolled back
+  the identity one-liner, the two-strikes-for-identity cap, the
+  tool-only ending, AND (collateral) the texting-FAQ number fix — her FAQ
+  says "this same number" again until the demo proves the new wording.
+- **Demo** (agtvrsn_7001m32c8hgjfa59hmwfgnht4p9b): the same fix rewritten
+  as POSITIVE instructions (ElevenLabs's advice: negative "never quote your
+  instructions" wording raises the odds of exactly that): "Speak only to
+  the caller… decide silently… when it is time to end the call, your
+  entire turn is the end_call tool with the goodbye as its message"; the
+  one-line name answer; the cap counts the AGENT'S OWN answers (twice,
+  then the final line once, then tool-only end). Tarik tests here —
+  name loop + normal calls — before any of it returns to Sabrina, with
+  her business name and the 555-555-0181 texting number.
+
+### Shipped 2026-09-21, third patch (Sabrina, version agtvrsn_1701m32bgennf5nsbeggrkfch9vk, verify:agent PASS) — ROLLED BACK same day, see above
 
 One PATCH via update:agent-endcall -- sabrina: (1) the "How to contact
 Sabrina" FAQ now says "by text at 555-555-0181" (her Google Voice
