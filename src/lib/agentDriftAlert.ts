@@ -298,6 +298,9 @@ export const EXPECTED_CLIENT_ROLE_EXPOSURE: ReadonlySet<string> = new Set([
   "table_grant|call_seen_marks|authenticated:SELECT",
   "table_grant|call_seen_marks|authenticated:INSERT",
   "function_exec|private.get_my_business_ids()|authenticated",
+  // 2FA requirement lookup for the signed-in user's own session
+  // (20260921110000): returns a membership count and the caller's `aal`.
+  "function_exec|public.my_mfa_requirement()|authenticated",
   // Immutable string helper used inside trigger messages; no table access.
   "function_exec|public.redact_last_2(value text)|anon",
   "function_exec|public.redact_last_2(value text)|authenticated",

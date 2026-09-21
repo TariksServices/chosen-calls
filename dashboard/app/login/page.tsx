@@ -24,7 +24,11 @@ export default function LoginPage() {
       setBusy(false);
       return;
     }
-    router.push("/calls");
+    // A verified second factor sends the session to the code prompt
+    // first (security assessment 2026-09-21, #1); the middleware would
+    // do the same, this just avoids the bounce.
+    const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    router.push(aal?.nextLevel === "aal2" && aal.currentLevel !== "aal2" ? "/mfa" : "/calls");
     router.refresh();
   }
 

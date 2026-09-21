@@ -170,6 +170,22 @@ carrier as spam (Twilio error 30007) and nothing noticed. Now:
 
 ### Security assessment fixes (2026-09-21)
 
+- **In-app two-factor authentication (TOTP):** `Settings → Two-factor`
+  enrolls an authenticator app (Supabase Auth MFA); `/mfa` asks for the
+  6-digit code after a password sign-in whenever the account has a
+  verified factor. **Required for any account that belongs to more than
+  one business** (the operator), optional for single-business clients.
+  Enforced in three places: `dashboard/middleware.ts` routes to the
+  prompt/enrollment; `private.get_my_business_ids()` (migration
+  20260921110000) returns NO rows to a multi-business session below
+  AAL2, so bypassing the middleware yields an empty dashboard, not a
+  full one; and `public.my_mfa_requirement()` (authenticated-only,
+  allowlisted in the exposure census, probed by
+  `verify:dashboard-isolation`) tells the session what it needs. A
+  lost authenticator is an operator task: remove the factor from the
+  user in the Supabase dashboard (Authentication → Users → the user →
+  MFA factors) and the account re-enrolls at next sign-in.
+
 - **Dashboard security headers:** `dashboard/next.config.mjs` now sends
   a Content-Security-Policy (`frame-ancestors 'none'`, no third-party
   script hosts, `connect-src` = the Supabase origin only), X-Frame-Options

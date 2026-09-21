@@ -58,3 +58,6 @@ tr.seen td a { color: #a0764f; }
 thead th { position: sticky; top: 0; background: #faf6ee; z-index: 1; }
 .logout-form { display: inline; }
 .logout-form button { margin: 0; padding: 0.25rem 0.9rem; font-size: 0.85rem; background: #6f6455; }
+
+/* Inline text-styled button (the "Sign out" on the 2FA prompt). */
+button.link { background: none; border: none; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
