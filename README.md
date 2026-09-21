@@ -168,6 +168,22 @@ carrier as spam (Twilio error 30007) and nothing noticed. Now:
   refused by the platform), so every migration must revoke explicitly
   and the census catches the one that forgets.
 
+### Security assessment fixes (2026-09-21)
+
+- **Dashboard security headers:** `dashboard/next.config.mjs` now sends
+  a Content-Security-Policy (`frame-ancestors 'none'`, no third-party
+  script hosts, `connect-src` = the Supabase origin only), X-Frame-Options
+  DENY, X-Content-Type-Options nosniff, Referrer-Policy and a
+  Permissions-Policy. Framing the dashboard (click-jacking a signed-in
+  client) is refused by the browser.
+- **Consent-form Verify sends are capped in the database:** migration
+  20260921100000 adds `sms_consent_records.verification_code_sent_at`;
+  the route allows at most 100 codes per rolling 24 h globally and 2 per
+  phone number, counted from that column (survives deploys, no IP
+  rotation bypass), and fails closed on a read error.
+- **Rate-limit maps are bounded:** stale IP keys are pruned past 256
+  entries and the map is cleared above 10,000 (pass 19 #22).
+
 ### Review pass 19 additions (2026-09-19)
 
 - **STOP / START handling:** `POST /webhooks/twilio-sms-inbound`

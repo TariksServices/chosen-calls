@@ -742,6 +742,10 @@ export type SmsConsentRecordsRow = {
   // 'consent_declined' (20260825140000): the box was left unchecked —
   // contact record only, never consent evidence, never verifiable.
   verification_status: "unverified" | "verified" | "consent_declined";
+  // When a Twilio Verify code was actually sent for this row (20260921100000).
+  // Null = never sent (declined signup, cap reached, or send failed). The
+  // per-day and per-number send caps count non-null values.
+  verification_code_sent_at: string | null;
   verified_at: string | null;
   sms_consent: boolean;
 };
@@ -768,6 +772,7 @@ export type SmsConsentRecordsInsert = {
   verification_status?: "unverified" | "verified" | "consent_declined";
   verified_at?: string | null;
   sms_consent?: boolean;
+  verification_code_sent_at?: string | null;
 };
 
 export interface Database {
