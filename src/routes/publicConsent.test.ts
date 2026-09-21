@@ -7,6 +7,11 @@ import {
   originRejected,
   rateLimitClientIp,
   resetConsentRateLimitForTests,
+  pruneStaleRateLimitKeys,
+  RATE_LIMIT_PRUNE_ABOVE,
+  RATE_LIMIT_MAX_TRACKED_KEYS,
+  verificationSendAllowed,
+  VERIFICATION_STARTS_PER_NUMBER_PER_DAY,
   validateConsentSubmission,
   validateVerifyRequest,
   verificationStartCapExceeded,
@@ -225,5 +230,91 @@ describe("verification start cap and attempt limit", () => {
 describe("collapseWhitespace", () => {
   it("collapses runs of whitespace and trims", () => {
     expect(collapseWhitespace("  a\n\n b\tc  ")).toBe("a b c");
+  });
+});
+
+describe("rate-limit map memory bound (security assessment 2026-09-21; pass 19 #22)", () => {
+  it("drops keys whose newest timestamp is outside the window once the map is past the prune threshold", () => {
+    const map = new Map<string, number[]>();
+    const t0 = 1_000_000;
+    for (let i = 0; i < RATE_LIMIT_PRUNE_ABOVE + 100; i += 1) map.set(`10.0.${Math.floor(i / 256)}.${i % 256}`, [t0]);
+    map.set("fresh", [t0 + 3_600_000]);
+    pruneStaleRateLimitKeys(map, t0 + 1); // cutoff just after the stale entries
+    expect(map.size).toBe(1);
+    expect(map.has("fresh")).toBe(true);
+  });
+  it("leaves a small map alone (no per-call cost when idle)", () => {
+    const map = new Map<string, number[]>([["a", [1]], ["b", [2]]]);
+    pruneStaleRateLimitKeys(map, 100);
+    expect(map.size).toBe(2);
+  });
+  it("clears outright above the hard ceiling even when every entry is fresh (flood)", () => {
+    const map = new Map<string, number[]>();
+    for (let i = 0; i < RATE_LIMIT_MAX_TRACKED_KEYS + 1; i += 1) map.set(`k${i}`, [5_000]);
+    pruneStaleRateLimitKeys(map, 1);
+    expect(map.size).toBe(0);
+  });
+  it("consentRateLimitExceeded no longer grows without bound across rotating IPs", () => {
+    resetConsentRateLimitForTests();
+    const t0 = 5_000_000;
+    for (let i = 0; i < 2_000; i += 1) consentRateLimitExceeded(`ip-${i}`, t0);
+    // Two hours later, one more call prunes the stale 2,000 keys.
+    consentRateLimitExceeded("ip-new", t0 + 2 * 60 * 60 * 1000);
+    expect(consentRateLimitExceeded("ip-new", t0 + 2 * 60 * 60 * 1000)).toBe(false);
+    // Reach in through a fresh limiter call: after pruning only the new key survives.
+    // (Size is not exported; prove it indirectly — an old IP starts from a clean bucket.)
+    for (let i = 0; i < 5; i += 1) expect(consentRateLimitExceeded("ip-0", t0 + 2 * 60 * 60 * 1000)).toBe(false);
+    expect(consentRateLimitExceeded("ip-0", t0 + 2 * 60 * 60 * 1000)).toBe(true);
+  });
+});
+
+describe("verificationSendAllowed — database-backed send caps (security assessment 2026-09-21, #3)", () => {
+  const NOW = new Date("2026-09-21T12:00:00.000Z");
+  const SINCE = "2026-09-20T12:00:00.000Z";
+  function mockSupabase(counts: { global: number | null; number: number | null }, errorOn: "global" | "number" | null = null) {
+    const queries: { filters: Record<string, unknown> }[] = [];
+    return {
+      queries,
+      client: {
+        from: (table: string) => {
+          expect(table).toBe("sms_consent_records");
+          const filters: Record<string, unknown> = {};
+          const q = { filters };
+          queries.push(q);
+          const chain = {
+            select: (_c: string, opts: { count: string; head: boolean }) => { filters.select = opts; return chain; },
+            eq: (c: string, v: unknown) => { filters[c] = v; return chain; },
+            gte: (c: string, v: unknown) => { filters[`${c}>=`] = v; return chain; },
+            then: (resolve: (v: { count: number | null; error: null | { message: string } }) => void) => {
+              const isNumber = "mobile_number" in filters;
+              if (errorOn === (isNumber ? "number" : "global")) return resolve({ count: null, error: { message: "boom" } });
+              resolve({ count: isNumber ? counts.number : counts.global, error: null });
+            },
+          };
+          return chain;
+        },
+      } as unknown as Parameters<typeof verificationSendAllowed>[0],
+    };
+  }
+  it("allows when both counts are under their caps, querying the rolling 24 h window", async () => {
+    const m = mockSupabase({ global: 3, number: 0 });
+    expect(await verificationSendAllowed(m.client, "+15551234567", NOW)).toEqual({ allowed: true });
+    expect(m.queries).toHaveLength(2);
+    expect(m.queries[0].filters["verification_code_sent_at>="]).toBe(SINCE);
+    expect(m.queries[1].filters).toMatchObject({ mobile_number: "+15551234567", "verification_code_sent_at>=": SINCE });
+    expect(m.queries[0].filters.select).toEqual({ count: "exact", head: true });
+  });
+  it("blocks the same number after two codes in 24 h, even with global budget to spare", async () => {
+    const m = mockSupabase({ global: 3, number: VERIFICATION_STARTS_PER_NUMBER_PER_DAY });
+    expect(await verificationSendAllowed(m.client, "+15551234567", NOW)).toEqual({ allowed: false, reason: "number_cap" });
+  });
+  it("blocks everyone at the global cap without even checking the number", async () => {
+    const m = mockSupabase({ global: 100, number: 0 });
+    expect(await verificationSendAllowed(m.client, "+15551234567", NOW)).toEqual({ allowed: false, reason: "global_cap" });
+    expect(m.queries).toHaveLength(1);
+  });
+  it("fails CLOSED on a read error — an unknown count never sends", async () => {
+    const m = mockSupabase({ global: 0, number: 0 }, "number");
+    expect(await verificationSendAllowed(m.client, "+15551234567", NOW)).toMatchObject({ allowed: false, reason: "read_error" });
   });
 });

@@ -312,9 +312,8 @@ repeat).
   one migration: `alter default privileges in schema public revoke
   execute on functions from public` + fix redact_last_2.
 - **Parked from review pass 19 (2026-09-19, Tarik's triage), items 22-24
-  and the reset-template check:** (22) publicConsent.ts rate-limit maps
-  never drop keys (one entry per distinct IP forever, on the web service
-  that serves the call webhooks). (23) Twilio's error text carries the
+  and the reset-template check:** (22) DONE 2026-09-21 (security
+  assessment): rate-limit maps pruned/bounded. (23) Twilio's error text carries the
   client's recipient phone into logs and the operator text (against the
   last-two-digits convention). (24) an email-only deployment would strand
   the send-failure alert (drain runs only with SMS). Reset-template: the

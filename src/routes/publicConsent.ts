@@ -186,8 +186,29 @@ const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
 const RATE_LIMIT_MAX_PER_WINDOW = 5;
 const submissionTimesByIp = new Map<string, number[]>();
 
+// Memory bound (security assessment 2026-09-21; review pass 19 #22):
+// the maps used to keep one entry per distinct IP forever — only the
+// timestamps INSIDE a key were pruned, and only when that same IP came
+// back. A rotating-IP flood grew them without limit on the web service
+// that also answers call webhooks. Now every call past a small size
+// drops keys whose newest timestamp is outside the window, and a hard
+// ceiling clears the map outright under a flood (the rate limit is a
+// junk bound, not a security boundary — see above; the cost bounds
+// below are database-backed and unaffected).
+export const RATE_LIMIT_PRUNE_ABOVE = 256;
+export const RATE_LIMIT_MAX_TRACKED_KEYS = 10_000;
+export function pruneStaleRateLimitKeys(map: Map<string, number[]>, cutoffMs: number): void {
+  if (map.size <= RATE_LIMIT_PRUNE_ABOVE) return;
+  for (const [key, times] of map) {
+    const newest = times.length === 0 ? -Infinity : times[times.length - 1];
+    if (newest <= cutoffMs) map.delete(key);
+  }
+  if (map.size > RATE_LIMIT_MAX_TRACKED_KEYS) map.clear();
+}
+
 export function consentRateLimitExceeded(ip: string, nowMs: number): boolean {
   const cutoff = nowMs - RATE_LIMIT_WINDOW_MS;
+  pruneStaleRateLimitKeys(submissionTimesByIp, cutoff);
   const times = (submissionTimesByIp.get(ip) ?? []).filter((t) => t > cutoff);
   if (times.length >= RATE_LIMIT_MAX_PER_WINDOW) {
     submissionTimesByIp.set(ip, times);
@@ -206,6 +227,7 @@ const verifyAttemptTimesByIp = new Map<string, number[]>();
 
 export function verifyAttemptLimitExceeded(ip: string, nowMs: number): boolean {
   const cutoff = nowMs - RATE_LIMIT_WINDOW_MS;
+  pruneStaleRateLimitKeys(verifyAttemptTimesByIp, cutoff);
   const times = (verifyAttemptTimesByIp.get(ip) ?? []).filter((t) => t > cutoff);
   if (times.length >= VERIFY_ATTEMPT_MAX_PER_WINDOW) {
     verifyAttemptTimesByIp.set(ip, times);
@@ -236,6 +258,48 @@ export function verificationStartCapExceeded(now: Date): boolean {
   }
   verificationStartCount += 1;
   return false;
+}
+
+// Database-backed send caps (security assessment 2026-09-21, finding 3).
+// The in-memory counter above resets on every deploy and knows nothing
+// per number: an attacker rotating IPs could aim the whole daily budget
+// at ONE victim's phone. Both caps below are counted from
+// sms_consent_records.verification_code_sent_at (20260921100000), so
+// they hold across restarts and instances:
+//   - global: at most VERIFICATION_STARTS_PER_DAY_MAX codes in any
+//     rolling 24 h (the toll-fraud bound);
+//   - per number: at most VERIFICATION_STARTS_PER_NUMBER_PER_DAY codes
+//     to one number in 24 h (the harassment bound — a real signer-up
+//     needs one, maybe a retry).
+// Fail CLOSED on a read error: not sending a code costs a signer-up a
+// follow-up; sending under an unknown count is exactly the exposure.
+export const VERIFICATION_STARTS_PER_NUMBER_PER_DAY = 2;
+const CAP_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export type VerificationSendDecision =
+  | { allowed: true }
+  | { allowed: false; reason: "global_cap" | "number_cap" | "read_error"; detail?: string };
+
+export async function verificationSendAllowed(
+  supabase: typeof SupabaseClientInstance,
+  phoneE164: string,
+  now: Date
+): Promise<VerificationSendDecision> {
+  const since = new Date(now.getTime() - CAP_WINDOW_MS).toISOString();
+  const global = await supabase
+    .from("sms_consent_records")
+    .select("consent_id", { count: "exact", head: true })
+    .gte("verification_code_sent_at", since);
+  if (global.error) return { allowed: false, reason: "read_error", detail: global.error.message };
+  if ((global.count ?? 0) >= VERIFICATION_STARTS_PER_DAY_MAX) return { allowed: false, reason: "global_cap" };
+  const perNumber = await supabase
+    .from("sms_consent_records")
+    .select("consent_id", { count: "exact", head: true })
+    .eq("mobile_number", phoneE164)
+    .gte("verification_code_sent_at", since);
+  if (perNumber.error) return { allowed: false, reason: "read_error", detail: perNumber.error.message };
+  if ((perNumber.count ?? 0) >= VERIFICATION_STARTS_PER_NUMBER_PER_DAY) return { allowed: false, reason: "number_cap" };
+  return { allowed: true };
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -422,12 +486,33 @@ export async function publicConsentRoutes(
     // rather than shown a fake success, and the row can be verified
     // later through operator follow-up.
     let codeSent = false;
-    if (verificationStartCapExceeded(new Date())) {
-      log.warn("sms-consent: daily verification-start cap reached — code not sent");
+    const now = new Date();
+    // In-memory counter stays as the zero-latency first gate; the
+    // database caps below are the ones that hold across restarts and
+    // per number.
+    const decision = verificationStartCapExceeded(now)
+      ? ({ allowed: false, reason: "global_cap" } as VerificationSendDecision)
+      : await verificationSendAllowed(deps.supabase, submission.mobileNumber, now);
+    if (!decision.allowed) {
+      // No caller-provided values in logs; the number's last two digits
+      // only, so a per-number block is recognisable without the number.
+      log.warn(
+        { reason: decision.reason, numberEndsIn: submission.mobileNumber.slice(-2), detail: decision.detail ?? null },
+        "sms-consent: verification code NOT sent — send cap"
+      );
     } else {
       const started = await deps.startSmsVerification(submission.mobileNumber);
       if (started.ok) {
         codeSent = true;
+        const { error: stampError } = await deps.supabase
+          .from("sms_consent_records")
+          .update({ verification_code_sent_at: now.toISOString() })
+          .eq("consent_id", consentId);
+        if (stampError) {
+          // The code went out; the cap counter is now one short. Loud,
+          // because a stuck stamp would silently loosen the cap.
+          log.error({ err: stampError.message }, "sms-consent: code sent but verification_code_sent_at could not be stamped");
+        }
       } else {
         log.error({ err: started.reason }, "sms-consent: verification code send failed");
       }
