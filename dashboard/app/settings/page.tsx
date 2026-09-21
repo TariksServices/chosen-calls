@@ -52,6 +52,14 @@ export default async function SettingsPage() {
         </dd>
       </dl>
 
+      <h2>Two-factor authentication</h2>
+      <p className="muted">
+        {business.error === null && business.data.length > 1
+          ? "Required for this account (it manages more than one business). "
+          : "Recommended. "}
+        <Link href="/settings/two-factor">Manage two-factor authentication</Link>
+      </p>
+
       <h2>Change password</h2>
       <ChangePasswordForm email={user.email} />
     </main>

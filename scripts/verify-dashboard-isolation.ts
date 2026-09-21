@@ -585,6 +585,30 @@ async function main(): Promise<void> {
       ["apply_sms_delivery_receipt", { p_provider_message_id: "SMprobe", p_provider_status: "delivered", p_error_code: null, p_error_message: null }],
       ["claim_pending_operator_alerts", { p_batch: 1, p_lease_seconds: 60 }],
     ];
+    // my_mfa_requirement (20260921110000) is the ONE function a signed-in
+    // user may call: it must answer for the caller (a single-business
+    // tenant: not required, count 1, aal1) and be refused to anon. A
+    // future over-grant to anon, or a body that leaks another account's
+    // membership, fails here.
+    {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const { data: mine, error: mineError } = await (rawA as any).rpc("my_mfa_requirement");
+      const row = Array.isArray(mine) ? mine[0] : mine;
+      record(
+        "adversarial",
+        "RPC my_mfa_requirement answers for the signed-in single-business tenant (not required, count 1)",
+        mineError === null && row?.required === false && row?.business_count === 1 && row?.aal === "aal1",
+        mineError?.message?.slice(0, 80) ?? JSON.stringify(row)
+      );
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const { error: anonError } = await (anon as any).rpc("my_mfa_requirement");
+      record(
+        "adversarial",
+        "RPC my_mfa_requirement is permission-denied for anon",
+        anonError !== null && /permission denied for function/i.test(anonError.message ?? ""),
+        anonError?.message?.slice(0, 80) ?? "CALL SUCCEEDED"
+      );
+    }
     for (const [rpc, args] of RPC_PROBES) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const { error } = await (rawA as any).rpc(rpc, args);
