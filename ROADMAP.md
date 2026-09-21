@@ -199,7 +199,14 @@ re-arm.
 
 ## Queued for the NEXT agent prompt patch (ride along, don't burn a cycle)
 
-- (queue empty — last batch shipped 2026-09-21, see below)
+- **Uninterruptible first message** (queued 2026-09-21, Tarik): set
+  `conversation_config.agent.disable_first_message_interruptions = true`
+  so the greeting — the "automated assistant" disclosure — always
+  finishes even when the caller talks over it (a 2:40 PM test call cut
+  it at "this is an automated..."). Script ready:
+  `npm run update:agent-first-message-lock -- demo`, test by talking
+  over the greeting, then `-- sabrina`. Config-only: no fingerprint
+  change. One temp-key ritual for both.
 
 ### Shipped 2026-09-21, eighth patch — Sabrina (agtvrsn_8401m32m0snfe7nswby80qsxgm66, verify:agent PASS both)
 
