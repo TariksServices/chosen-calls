@@ -201,6 +201,18 @@ re-arm.
 
 - (queue empty — last batch shipped 2026-09-21, see below)
 
+### Shipped 2026-09-21, eighth patch — Sabrina (agtvrsn_8401m32m0snfe7nswby80qsxgm66, verify:agent PASS both)
+
+The generalized repeat cap ported to Sabrina after the 2:28 PM demo
+call proved it across two questions at once (number twice, hours
+twice, final line, goodbye — 117 s). Both agents now carry identical
+behavior rules apart from the business name: speak only to the caller
+/ decide silently / ending is the end_call tool; one-line identity
+answer; the contact answer is an answer, not an offer; any
+already-answered question is answered once more, then the final line,
+then the call ends. END OF THE 2026-09-21 PROMPT WORK — the queue is
+empty again.
+
 ### 2026-09-21, seventh patch — Sabrina + demo (verify:agent PASS both)
 
 - **Sabrina** (agtvrsn_6101m32h9dqje1x97zd6z0net9yj): the contact-answer
