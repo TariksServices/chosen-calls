@@ -65,7 +65,9 @@ async function main(): Promise<void> {
   }
   const labels = (voice.json.labels as Dict | undefined) ?? {};
   console.log(`voice ${voiceId}: "${String(voice.json.name)}" (${String(voice.json.category)}) labels=${JSON.stringify(labels)}`);
-  if (String(voice.json.name).toLowerCase() !== expectName.toLowerCase()) {
+  // Premade names carry a descriptor suffix ("Sarah - Mature, Reassuring,
+  // Confident"); the plain name is enough to prove it is the right voice.
+  if (!String(voice.json.name).toLowerCase().startsWith(expectName.toLowerCase())) {
     console.error(`REFUSING: voice name is "${String(voice.json.name)}", expected "${expectName}". Nothing was patched.`);
     process.exit(1);
   }
