@@ -201,6 +201,17 @@ re-arm.
 
 - (queue empty — last batch shipped 2026-09-21, see below)
 
+### Shipped 2026-09-21, second patch (Sabrina, version agtvrsn_0101m329x6gqf33temkp1vrw97y2, verify:agent PASS)
+
+One PATCH via update:agent-endcall -- sabrina: (1) "your name, when
+asked" — one clear answer, "I'm Sabrina's automated assistant.", then
+the next open question (no personal name; "are you a real person?"
+still always answered honestly); (2) the Section 7a two-strikes rule
+now covers repeated identity questions — third ask gets the final line
++ one callback offer, then the call ends. Cause: a 2026-09-21 test call
+asked the assistant's name fifteen times and the agent deflected
+politely for four minutes until the hard time limit.
+
 ### Shipped 2026-09-21 (Sabrina, version agtvrsn_8501m328tgmxfk69dhs9y2ssjwfb, verify:agent PASS)
 
 One PATCH via update:agent-endcall -- sabrina: the "accept a clearly
