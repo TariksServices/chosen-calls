@@ -201,6 +201,21 @@ re-arm.
 
 - (queue empty — last batch shipped 2026-09-21, see below)
 
+### 2026-09-21, seventh patch — Sabrina + demo (verify:agent PASS both)
+
+- **Sabrina** (agtvrsn_6101m32h9dqje1x97zd6z0net9yj): the contact-answer
+  rule ported ("The contact answer is an answer, not an offer" — the
+  555-555-0181 texting wording is spoken when a caller asks how to
+  reach her, exactly, and only then), after two clean demo calls.
+- **Demo** (agtvrsn_5401m32h9mfserqv4gnmg8zc2nt1): the repeat cap
+  GENERALIZED — any already-answered question (name, contact, hours,
+  anything with an approved answer or the fallback line) is answered
+  once more, the third time gets the generic final line ("I've shared
+  what I can on that. If you'd like the team to call you back…"), the
+  next time ends the call. Cause: the 1:26 PM demo call asked for the
+  business's number seven times with no cap. Tarik tests on the demo
+  before it goes to Sabrina.
+
 ### 2026-09-21, sixth patch — DEMO only (agtvrsn_2901m32fw6gner2bgjvrevec8e9v, verify:agent PASS both)
 
 "The contact answer is an answer, not an offer" (Section 6, positive
