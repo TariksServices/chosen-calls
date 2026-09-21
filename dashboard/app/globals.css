@@ -61,3 +61,6 @@ thead th { position: sticky; top: 0; background: #faf6ee; z-index: 1; }
 
 /* Inline text-styled button (the "Sign out" on the 2FA prompt). */
 button.link { background: none; border: none; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+
+/* Auto-refresh status under the header actions (calls list). */
+.auto-refresh { text-align: right; font-size: 0.8rem; margin: 0 0 0.5rem; }
