@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { createSupabaseServerClient } from "../../lib/supabase/server";
 import { getMyBusiness, listCalls, listSeenCallIds, type CallListItem } from "../../lib/queries";
+import { AutoRefresh } from "./auto-refresh";
 
 export const dynamic = "force-dynamic";
 
@@ -120,6 +121,7 @@ export default async function CallsPage({
           <p className="muted" style={{ textAlign: "right", marginBottom: "0.5rem" }}>
             <Link href="/settings">Settings</Link>
           </p>
+          <AutoRefresh />
           <form className="logout-form" action="/logout" method="post">
             <button type="submit">Log out</button>
           </form>
