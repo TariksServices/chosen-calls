@@ -345,6 +345,18 @@ repeat).
 
 ## Also parked (pre-existing, kept here so one list rules them all)
 
+- **Parked 2026-09-22 (Tarik, from the ElevenLabs support thread):**
+  (a) a turn_eagerness A/B test — compare "patient" (current, both
+  agents) against "normal"/"eager" on the demo line for the stall-
+  before-reply feel; (b) ghost-turn flagging — detect user turns
+  transcribed as "..." (empty/silence turns the ASR reported as speech)
+  in the post-call pipeline and flag the call for review / count them
+  per agent, so the ghost-transcription rate is measurable instead of
+  anecdotal. Not now. Also noted from the same thread: the
+  `{"type":"system","name":"end_call"}` entry in the deprecated
+  prompt.tools array is a CONFIRMED-expected mirror of built_in_tools —
+  leave it alone; scripts already never send `tools`.
+
 - **Per-business decision rules (parked 2026-09-08 triage, review pass
   13 finding 2):** notification categories, urgent categories, and
   buyer/seller qualification rules are process-global env config — a
