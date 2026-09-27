@@ -405,6 +405,30 @@ repeat).
   "12:30 UTC = 08:30 ET" is EDT-only. Pass 15 added to (14): a reused
   self-signed-up user may be email-unconfirmed, so the client cannot
   sign in even after set:dashboard-password — warn on reuse.
+- **Batched 2026-09-27 (old Codex finding #1, re-verified against
+  current code) — approve step must require a verified consent row
+  for the text recipient. Ride the next batch cycle.** Today
+  `sms_consent_records` is A2P opt-in evidence only: no business_id (by
+  design — submitters are prospects), and neither `approve:business`
+  nor the notification sender reads it. Sending is gated by the signed
+  approved recipient + the STOP register, so consent is enforced by the
+  operator's sign-off, not by a record. Live gap found 2026-09-27:
+  Sabrina's approved SMS recipient had 12 lead texts delivered with no
+  consent row (only Tarik's test numbers have rows). Fix: in
+  `scripts/approve-business.ts`, before signing, look up
+  `sms_consent_records` where `mobile_number` = the business's
+  `notification_recipient_phone` AND `sms_consent` AND
+  `verification_status = 'verified'`; refuse to sign (exit 1, plain
+  message naming the last two digits) when none exists. Add an
+  explicit `--consent-recorded-offline "<where>"` escape hatch that
+  writes the reason into the approval note, so a client who consented
+  on paper can still be approved with the evidence named. Keep the
+  sender unchanged (approval-time gate is enough; the sender already
+  compares against the signed recipient). Test: unit test for the
+  lookup + refusal; live: re-run approve for both businesses after
+  Sabrina submits the form. Not a fingerprint change. Immediate
+  interim (2026-09-27): Sabrina asked to submit the public signup form
+  once with her recipient number so a verified row exists.
 - **Batched from review pass 19 (2026-09-19, Tarik's triage), items
   7-13 and 15-21 — do together in one cycle:** (7) normalizeBudget
   rewrites "three or four hundred" -> "3 or $400K", "3.5 percent" ->
