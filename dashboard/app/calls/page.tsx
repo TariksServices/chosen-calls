@@ -133,7 +133,7 @@ export default async function CallsPage({
           {page === 1 ? "No calls recorded yet." : "No more calls on this page."}
         </p>
       ) : (
-        <table>
+        <table className="calls">
           <thead>
             <tr>
               <th aria-label="new-call indicator"></th>
@@ -164,12 +164,16 @@ export default async function CallsPage({
                   return (
                     <tr key={call.call_id} className={unseen ? "unseen" : "seen"}>
                       <td className="dot-cell">{unseen ? <span className="new-dot" title="Not viewed yet" /> : null}</td>
-                      <td>
+                      <td className="c-time">
                         <Link href={`/calls/${call.call_id}`}>{formatTime(call.start_time, tzFor(call.business_id))}</Link>
                         {high ? <span className="badge-high">HIGH</span> : null}
                       </td>
-                      {multiBusiness && <td>{bizById.get(call.business_id)?.name ?? "—"}</td>}
-                      <td>
+                      {multiBusiness && (
+                        <td className="c-biz" title={bizById.get(call.business_id)?.name ?? undefined}>
+                          {bizById.get(call.business_id)?.name ?? "—"}
+                        </td>
+                      )}
+                      <td className="c-caller">
                         {call.callback_permission_withdrawn ? (
                           <span className="badge-high" title="The caller asked not to be contacted. Their number is hidden on purpose.">
                             DO NOT CONTACT
@@ -181,7 +185,7 @@ export default async function CallsPage({
                           <span className="dur"> · {formatDuration(call.duration_seconds)}</span>
                         ) : null}
                       </td>
-                      <td>
+                      <td className="c-cat">
                         <span className={`pill pill-${call.caller_category}`}>{call.caller_category}</span>
                       </td>
                     </tr>
