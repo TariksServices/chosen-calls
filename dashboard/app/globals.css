@@ -18,12 +18,16 @@ h2 { font-size: 1.1rem; margin-top: 1.8rem; color: #5e3719; }
 .muted { color: #6f6455; font-size: 0.95rem; }
 header.site {
   display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
   justify-content: space-between;
   align-items: baseline;
   border-bottom: 1px solid #e6dccb;
   padding-bottom: 0.75rem;
   margin-bottom: 1.5rem;
 }
+header.site > div:first-child { flex: 1 1 22rem; min-width: 0; }
+header.site > div:last-child { flex: 0 0 auto; text-align: right; }
 table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
 th, td { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid #e6dccb; font-size: 0.95rem; }
 th { color: #6f6455; font-weight: normal; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; }
@@ -55,8 +59,10 @@ tr.unseen td { font-weight: bold; }
 tr.unseen td .pill { font-weight: normal; }
 tr.seen td { color: #8a8272; }
 tr.seen td a { color: #a0764f; }
-.pill-buyer, .pill-seller { background: #7a4a24; border-color: #7a4a24; color: #fff; }
-.pill-spam, .pill-wrong_number { background: #eceae6; border-color: #dcd8d0; color: #8a857c; }
+/* Category labels stay quiet so the caller leads the row (2026-10-04):
+   outline only; buyer/seller keep the brand brown as text, not fill. */
+.pill-buyer, .pill-seller { background: transparent; border-color: #d9c3a8; color: #7a4a24; }
+.pill-spam, .pill-wrong_number { background: transparent; border-color: #e6e2da; color: #9a917f; }
 .badge-high { display: inline-block; margin-left: 0.45rem; padding: 0.05rem 0.4rem; border-radius: 3px; font-size: 0.7rem; font-weight: bold; background: #b3261e; color: #fff; letter-spacing: 0.05em; vertical-align: middle; }
 .dur { color: #9a917f; font-size: 0.85rem; font-weight: normal; }
 thead th { position: sticky; top: 0; background: #faf6ee; z-index: 1; }
@@ -68,3 +74,39 @@ button.link { background: none; border: none; padding: 0; color: inherit; text-d
 
 /* Auto-refresh status under the header actions (calls list). */
 .auto-refresh { text-align: right; font-size: 0.8rem; margin: 0 0 0.5rem; }
+
+/* Calls list (2026-10-04 polish): compact rows, one-line caller cell. */
+table.calls th, table.calls td { padding: 0.3rem 0.6rem; line-height: 1.35; vertical-align: middle; }
+table.calls tr.day-separator td { padding: 0.3rem 0.6rem; }
+table.calls .pill { padding: 0 0.5rem; font-size: 0.78rem; line-height: 1.5; background: transparent; }
+table.calls .c-time, table.calls .c-caller, table.calls .c-cat { white-space: nowrap; }
+table.calls .c-caller { font-variant-numeric: tabular-nums; }
+table.calls .c-biz { max-width: 15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Phone: each call becomes a two-line row — time + category, then the
+   caller (and, for the operator view, the business). */
+@media (max-width: 40rem) {
+  body { padding: 1rem 1rem 3rem; }
+  header.site > div:last-child { width: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+  header.site > div:last-child .muted, header.site .auto-refresh { margin: 0; text-align: left !important; }
+  table.calls, table.calls tbody { display: block; }
+  table.calls thead { display: none; }
+  table.calls tr.day-separator { display: block; }
+  table.calls tr.day-separator td { display: block; }
+  table.calls tr:not(.day-separator) {
+    display: grid;
+    grid-template-columns: 0.9rem auto 1fr;
+    grid-template-areas: "dot time cat" ". caller caller" ". biz biz";
+    column-gap: 0.4rem;
+    row-gap: 0.1rem;
+    padding: 0.45rem 0.25rem;
+    border-bottom: 1px solid #e6dccb;
+  }
+  table.calls tr:not(.day-separator) td { border-bottom: none; padding: 0; }
+  table.calls td.dot-cell { grid-area: dot; align-self: center; }
+  table.calls .c-time { grid-area: time; }
+  table.calls .c-cat { grid-area: cat; justify-self: end; }
+  table.calls .c-caller { grid-area: caller; }
+  table.calls .c-biz { grid-area: biz; max-width: none; font-size: 0.85rem; color: #6f6455; }
+  table.calls tr:hover td { background: transparent; }
+}
