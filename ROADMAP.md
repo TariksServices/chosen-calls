@@ -406,7 +406,7 @@ repeat).
   self-signed-up user may be email-unconfirmed, so the client cannot
   sign in even after set:dashboard-password — warn on reuse.
 - **Batched from review pass 20 (2026-10-03, Tarik's triage), items
-  5-13 — do together in one cycle:** (5) optional 2FA is UI-only for
+  5-14 — do together in one cycle:** (5) optional 2FA is UI-only for
   single-business accounts: `private.get_my_business_ids()`
   (20260921110000) admits AAL1 when membership count <= 1 even if the
   user has a VERIFIED factor, so a stolen password + anon key reads the
@@ -452,9 +452,11 @@ repeat).
   approve-business never validates it, while sms_opt_outs is E.164-only
   — a non-E.164 recipient slips past the STOP register and the
   business-named STOP alert. Fix: CHECK + approve-time validation.
-  Item (14) — OPTOUT/REVOKE possibly missing from OPT_OUT_KEYWORDS
-  (smsOptOuts.ts:25; Twilio still blocks them) — was NOT in Tarik's
-  triage: untriaged, waiting for a call. Note from the pass: ROADMAP
+  (14) batched 2026-10-04 (Tarik): OPTOUT/REVOKE possibly missing from
+  OPT_OUT_KEYWORDS (smsOptOuts.ts:25) — Twilio still blocks the sender,
+  but our register and the business-named STOP alert only learn of it
+  on the next send's 21610. Fix: check Twilio's current default opt-out
+  keyword list and add whatever is missing. Note from the pass: ROADMAP
   pass-18 item (16) looks stale — the current trigger + purge
   (20260825130000) already strip data_collection_results and rationale
   text unless both content flags are on; re-check before working it.
