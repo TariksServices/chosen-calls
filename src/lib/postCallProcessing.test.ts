@@ -410,6 +410,67 @@ describe("processPostCallTranscription", () => {
     expect(call.summary).toBeNull();
   });
 
+  // Review pass 20 #3: the buyer's reason and timeline are two answers;
+  // a "not" ending the reason must not cancel the timeline's window.
+  it("a negatively phrased buyer reason does not cancel a short timeline (review pass 20, #3)", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-u", already_existed: false }], error: null });
+    await processPostCallTranscription({
+      supabase: makeMockSupabase(rpc),
+      business: makeBusiness(),
+      conversationId: "conv-urgency-join",
+      rawBody: makePayload({
+        caller_category: "buyer",
+        buyer_name: "Dana",
+        buyer_reason_for_calling: "Not happy renting anymore",
+        buyer_timeline: "within 30 days",
+      }),
+      log: noopLog,
+    });
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+    expect((args.p_lead as Record<string, unknown>).urgency).toBe("high");
+  });
+
+  // Review pass 20 #1: caller_summary is model-written summary content —
+  // with store_summaries off it must reach neither leads.follow_up_action
+  // nor any frozen notification body (both are stored rows).
+  describe("store_summaries=false keeps the model's caller_summary out of the lead and the notification", () => {
+    const SUMMARY = "Caller wants to discuss a private family matter.";
+    async function run(category: string, storeSummaries: boolean, extra: Record<string, unknown> = {}) {
+      const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-s", already_existed: false }], error: null });
+      await processPostCallTranscription({
+        supabase: makeMockSupabase(rpc),
+        business: makeBusiness({ store_summaries: storeSummaries }),
+        conversationId: `conv-sum-${category}-${storeSummaries}`,
+        rawBody: makePayload({ caller_category: category, caller_name: "Dana", caller_summary: SUMMARY, ...extra }),
+        log: noopLog,
+      });
+      const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>];
+      const lead = args.p_lead as Record<string, unknown> | null;
+      const bodies = ((args.p_notifications as Record<string, unknown>[] | null) ?? []).map((n) => String(n.message_body));
+      return { lead, bodies };
+    }
+
+    it("unclear: summary stored and sent when the flag is on", async () => {
+      const { lead, bodies } = await run("unclear", true);
+      expect(lead?.follow_up_action).toBe(SUMMARY);
+      expect(bodies.length).toBeGreaterThan(0);
+      expect(bodies.some((b) => b.includes(SUMMARY))).toBe(true);
+    });
+
+    it("unclear: no summary anywhere when the flag is off", async () => {
+      const { lead, bodies } = await run("unclear", false);
+      expect(lead?.follow_up_action ?? null).toBeNull();
+      expect(bodies.length).toBeGreaterThan(0);
+      for (const b of bodies) expect(b).not.toContain(SUMMARY);
+    });
+
+    it("vendor: keeps the company (caller's own answer) but drops the summary when the flag is off", async () => {
+      const { lead, bodies } = await run("vendor", false, { vendor_company: "Acme Roofing" });
+      expect(lead?.follow_up_action).toBe("Company: Acme Roofing");
+      for (const b of bodies) expect(b).not.toContain(SUMMARY);
+    });
+  });
+
   it("falls back to unclear (still notifying, per default notifyOnCategories) on a malformed caller_category", async () => {
     const rpc = vi.fn().mockResolvedValue({ data: [{ call_id: "call-6", already_existed: false }], error: null });
     const supabase = makeMockSupabase(rpc);

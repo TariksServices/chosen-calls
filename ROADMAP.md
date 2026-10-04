@@ -405,6 +405,75 @@ repeat).
   "12:30 UTC = 08:30 ET" is EDT-only. Pass 15 added to (14): a reused
   self-signed-up user may be email-unconfirmed, so the client cannot
   sign in even after set:dashboard-password — warn on reuse.
+- **Batched from review pass 20 (2026-10-03, Tarik's triage), items
+  5-13 — do together in one cycle:** (5) optional 2FA is UI-only for
+  single-business accounts: `private.get_my_business_ids()`
+  (20260921110000) admits AAL1 when membership count <= 1 even if the
+  user has a VERIFIED factor, so a stolen password + anon key reads the
+  client's rows straight from PostgREST; the two-factor page promises
+  otherwise. Fix: also require aal2 when `auth.mfa_factors` has a
+  verified factor for auth.uid(). (6) `approve:business` signs the
+  current row immediately and shows recipients only as last-2 — a
+  DB-only writer can swap in a recipient with the same last two digits
+  and the routine "run approve:business" remedy blesses it. Fix: print
+  full recipient values (operator terminal) and require a typed
+  confirmation (or `--yes` with the expected recipient echoed back).
+  (7) change-password (`dashboard/app/settings/change-password-form.tsx`)
+  re-verifies via signInWithPassword, which downgrades the session to
+  AAL1, and the reset flow's verifyOtp is AAL1 too — Supabase likely
+  refuses updateUser({password}) for an MFA user below AAL2
+  (`insufficient_aal`), so password change/reset may be impossible for
+  2FA accounts (operator included). PLAUSIBLE — confirm live first. (8)
+  every hard gate keys on APP_MODE alone: APP_MODE=development on
+  Render (NODE_ENV=production) silently disables readiness/live-agent
+  gates, keeps /health green, and lets a blank/invalid
+  APPROVED_CONFIG_HMAC_KEY fall back to the public dev constant
+  (approvedConfigSignature.ts:194-199, send-notifications.ts:78,
+  reconcile-conversations.ts:63). Fix: treat NODE_ENV=production as
+  gated regardless of APP_MODE, refuse the dev key there. (9) seven
+  agent-update scripts have NO live==approved drift guard
+  (update-agent-extraction, -fields, -queued, -rentercategory,
+  -rollback-pretool, -calcom, -limits) — pass-18 #14's "every other
+  script has one" is false; running one folds dashboard drift into a
+  version the operator then arms. Fix: shared guard, or retire the
+  one-shot scripts. (10) the consent form texts a Verify code to ANY
+  E.164 number (any country; bare 10 digits -> +1 incl. Caribbean NANP
+  premium codes) — SMS-pumping exposure bounded by the 100/day cap.
+  Fix: allow US/CA only in normalize for this route; also check Twilio
+  Verify Geo Permissions/Fraud Guard. (11) the in-memory daily Verify
+  counter increments BEFORE the DB caps run (publicConsent.ts
+  verificationStartCapExceeded), so refused/failed sends burn it — 100
+  submissions for one number block every real signup until UTC
+  midnight. Fix: count only actual sends. (12) consent rate-limit key is
+  the RIGHTMOST X-Forwarded-For entry; if Render's edge adds more than
+  one hop it is a shared proxy address and visitors share one bucket.
+  PLAUSIBLE — log the entry count on one real request first. (13)
+  `businesses.notification_recipient_phone` has no E.164 CHECK and
+  approve-business never validates it, while sms_opt_outs is E.164-only
+  — a non-E.164 recipient slips past the STOP register and the
+  business-named STOP alert. Fix: CHECK + approve-time validation.
+  Item (14) — OPTOUT/REVOKE possibly missing from OPT_OUT_KEYWORDS
+  (smsOptOuts.ts:25; Twilio still blocks them) — was NOT in Tarik's
+  triage: untriaged, waiting for a call. Note from the pass: ROADMAP
+  pass-18 item (16) looks stale — the current trigger + purge
+  (20260825130000) already strip data_collection_results and rationale
+  text unless both content flags are on; re-check before working it.
+- **Parked from review pass 20 (2026-10-03, Tarik's triage), items
+  15-18:** (15) /mfa <-> middleware redirect loop after a factor is
+  deleted elsewhere: middleware reads factors from the cookie session,
+  /mfa from a fresh listFactors(); disagreement ping-pongs until the
+  access token refreshes (~1h), and /logout is POST-only. (16) nothing
+  stops `businesses.phone_number` (the front door's <Dial> target) from
+  equalling its own or another business's `frontdoor_number` — call loop
+  or cross-tenant bridge on an operator typo that gets signed; add a
+  CHECK/approve-time guard. (17) a reconciled (late-recovered) call's
+  webhook_events row gets received_at = recovery time, so its raw
+  payload outlives the business's retention by up to the recovery lag
+  (both tenants strip transcript/data-collection from raw_payload
+  today). (18) the reconciliation floor uses the CURRENT
+  data_retention_days, so raising retention after a long list-request
+  outage can re-record (and re-text) conversations the purge already
+  deleted.
 - **Batched 2026-09-27 (old Codex finding #1, re-verified against
   current code) — approve step must require a verified consent row
   for the text recipient. Ride the next batch cycle.** Today

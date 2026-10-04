@@ -283,15 +283,39 @@ export function normalizeCallerName(name: string | null): string | null {
 // ("no rush", "not urgent", "nothing urgent", "no hurry", "no
 // deadline/timeline", "whenever works") overrides every token — they
 // answered the question themselves.
-const NEGATION_LOOKBACK =
-  /\b(?:no|not|nothing|never|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|doesn'?t|didn'?t|won'?t|without|hardly|rather than)\b(?:(?!\b(?:but|however|although|though|except)\b)[^.!?;]){0,40}$/i;
-const PAST_CONTEXT_LOOKBACK =
-  /\b(?:saw|seen|noticed|drove (?:by|past)|passed|got|received|spoke|talked|heard|found|visited|looked at|toured|met|read|earlier|already)\b[^.!?;,]{0,30}$/i;
+// Review pass 20 #2: the lookbacks used to span whole run-on sentences —
+// any "won't"/"don't"/"not" up to 40 characters back cancelled a real
+// deadline in an UNRELATED clause ("the seller won't sign and closing is
+// tomorrow", "not sure who to call, I need help ASAP"), and "got" read the
+// obligation "we've got to be out by Friday" as past context. Both
+// lookbacks now stop at a clause break: sentence punctuation, a comma, or
+// a joining/contrast word. "so" is deliberately NOT a break ("not so
+// urgent" must stay negated).
+const CLAUSE_BREAK = String.raw`(?:[.!?;,]|\b(?:and|but|however|although|though|except|because|while|whereas)\b)`;
+// A bare "no" opening a reply ("no I need help today", "no the closing is
+// tomorrow") is an interjection, not a negation of what follows.
+const NEGATION_WORD = String.raw`(?:no\b(?!\s+(?:i|i'm|im|we|we're|you|it|it's|its|this|that|the|my|our|he|she|they)\b)|(?:not|nothing|never|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|doesn'?t|didn'?t|won'?t|without|hardly|rather than)\b)`;
+const NEGATION_LOOKBACK = new RegExp(String.raw`\b${NEGATION_WORD}(?:(?!${CLAUSE_BREAK})[\s\S]){0,40}$`, "i");
+const PAST_CONTEXT_LOOKBACK = new RegExp(
+  String.raw`\b(?:saw|seen|noticed|drove (?:by|past)|passed|got(?!\s+to\b)|received|spoke|talked|heard|found|visited|looked at|toured|met|read|earlier|already)\b(?:(?!${CLAUSE_BREAK})[\s\S]){0,30}$`,
+  "i"
+);
 const NON_URGENT_STATEMENT =
-  /\b(?:no rush|no hurry|not (?:in (?:a|any) )?(?:rush|hurry)|not (?:really |that |very |particularly |at all )?urgent|nothing urgent|isn'?t urgent|no (?:real |particular |specific |hard )?(?:deadline|timeline|time ?frame|time pressure)|no time pressure|whenever (?:works|is convenient|you can|you get a chance)|(?:not|isn'?t) time[- ]sensitive)\b/i;
+  /\b(?:no rush|no hurry|not (?:in (?:a|any) )?(?:rush|hurry)|not (?:really |that |so |very |particularly |at all )?urgent|nothing urgent|isn'?t urgent|no (?:real |particular |specific |hard )?(?:deadline|timeline|time ?frame|time pressure)|no time pressure|whenever (?:works|is convenient|you can|you get a chance)|(?:not|isn'?t) time[- ]sensitive)\b/i;
+const CONTRAST_WORD = /\b(?:but|however|although|though|except|actually)\b/gi;
 
+// The caller said in their own words that it is not urgent. Review pass
+// 20 #2: when they then CORRECT themselves after a contrast word ("no
+// rush on the search, but we need to be out by Friday"), the later clause
+// decides — the statement only vetoes when it sits in the final
+// contrast-separated part of what they said. Tokens are still scanned
+// with the per-match negation guard either way.
 export function statesNonUrgency(text: string): boolean {
-  return NON_URGENT_STATEMENT.test(text);
+  if (!NON_URGENT_STATEMENT.test(text)) return false;
+  let lastContrastEnd = -1;
+  for (const m of text.matchAll(CONTRAST_WORD)) lastContrastEnd = (m.index ?? 0) + m[0].length;
+  if (lastContrastEnd === -1) return true;
+  return NON_URGENT_STATEMENT.test(text.slice(lastContrastEnd));
 }
 
 // True when `regex` (which MUST carry the global flag) matches somewhere

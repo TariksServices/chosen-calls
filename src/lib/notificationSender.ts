@@ -410,7 +410,45 @@ export function providerIdempotencyKey(row: Pick<NotificationsRow, "notification
   return `${row.notification_id}:${row.recipient}`;
 }
 
+// Review pass 20 #4 (cross-tenant starvation): the claim always takes
+// the OLDEST due rows. A row from a business whose approval signature
+// does not verify used to be released straight back — same created_at,
+// so the very next claim (this run's or the next run's) took it again,
+// and >= batchSize such rows starved every newer row of every OTHER
+// business forever. Now such rows stay CLAIMED (held) for the rest of
+// the run while further batches are claimed past them, and are released
+// together at the end — their schedule is untouched, so the backlog
+// check and /health still count them as overdue.
+export const MAX_DRAIN_ROUNDS = 5;
+
 export async function drainPendingNotifications(params: DrainPendingNotificationsParams): Promise<DrainResult> {
+  const held: NotificationsRow[] = [];
+  const total: DrainResult = { claimed: 0, sent: 0, failed: 0, leftPending: 0, skippedLostClaim: 0, deferredChannelProblem: 0, deferredUnapproved: 0, failedOptedOut: 0 };
+  try {
+    for (let round = 0; round < MAX_DRAIN_ROUNDS; round += 1) {
+      const heldBefore = held.length;
+      const r = await drainOneBatch(params, held);
+      for (const key of Object.keys(total) as (keyof DrainResult)[]) total[key] += r[key];
+      // Another batch only when this one held rows for an unapproved
+      // business (they may be shadowing newer rows) and nothing points
+      // at a channel-wide problem (released dead-channel rows would just
+      // be re-claimed).
+      if (r.claimed === 0 || held.length === heldBefore || r.deferredChannelProblem > 0) break;
+    }
+  } finally {
+    for (const row of held) {
+      const outcome = await releaseUntouched(params.supabase, row, params.claimant);
+      if (!outcome.ok)
+        params.log.error(
+          { notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim },
+          "failed to release held unapproved-business notification (its lease expires on its own)"
+        );
+    }
+  }
+  return total;
+}
+
+async function drainOneBatch(params: DrainPendingNotificationsParams, held: NotificationsRow[]): Promise<DrainResult> {
   // Default batch deliberately small relative to the lease: 10 rows ×
   // even a pathological ~30s provider timeout stays inside the 300s
   // lease, so later rows in a batch don't silently become reclaimable
@@ -579,19 +617,14 @@ export async function drainPendingNotifications(params: DrainPendingNotification
       const approved = await approvedRecipientsForBusiness(row.business_id);
       const approvedForChannel = approved === null ? null : row.type === "sms" ? approved.sms : approved.email;
       if (approvedForChannel === null || frozenRecipient !== approvedForChannel) {
-        const outcome = await releaseUntouched(supabase, row, claimant);
-        if (!outcome.ok)
-          log.error(
-            { notificationId: row.notification_id, err: outcome.error, lostClaim: outcome.lostClaim },
-            "failed to release drifted-recipient notification"
-          );
-        else {
-          result.leftPending += 1;
-          result.deferredUnapproved += 1;
-        }
+        // Held, not released here — drainPendingNotifications releases
+        // every held row after the run's last batch (review pass 20 #4).
+        held.push(row);
+        result.leftPending += 1;
+        result.deferredUnapproved += 1;
         log.error(
           { notificationId: row.notification_id, type: row.type },
-          "renewed recipient is not the SIGNED approved destination for this channel (or the business approval signature did not verify) — provider NOT invoked, row released for a later run under approved state"
+          "renewed recipient is not the SIGNED approved destination for this channel (or the business approval signature did not verify) — provider NOT invoked, row held and released at the end of this run for a later run under approved state"
         );
         continue;
       }
