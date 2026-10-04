@@ -28,6 +28,7 @@ import {
   isSellerQualified,
   resolveLeadUrgency,
   expressedUrgencyIndicatesUrgent,
+  buyerSellerWordsIndicateUrgent,
   reconcileBuyerSellerField,
   transcriptShowsCallerNeverSpoke,
   extractCallbackPermissionWithdrawn,
@@ -1321,6 +1322,37 @@ describe("buyer/seller explicit urgency — high regardless of category (2026-08
       expect(resolveLeadUrgency("buyer", "unclear", false, null, "I need to move before Friday")).toBe("high");
       expect(resolveLeadUrgency("existing_client", "unclear", false, "the inspection is tomorrow", null)).toBe("high");
       expect(resolveLeadUrgency("existing_client", "unclear", false, "this cannot wait until next week", null)).toBe("high");
+    });
+  });
+
+  // Review pass 20 (2026-10-03, #2): a negation or past verb in a
+  // DIFFERENT clause must not cancel a real deadline, "got to" is an
+  // obligation, and a later "but ..." overrides an earlier "no rush".
+  describe("a negation in another clause does not cancel real urgency (review pass 20, #2)", () => {
+    it("existing clients with a problem phrased negatively still read urgent", () => {
+      expect(expressedUrgencyIndicatesUrgent("The seller won't sign and closing is tomorrow")).toBe(true);
+      expect(expressedUrgencyIndicatesUrgent("I don't have the keys and we close tomorrow")).toBe(true);
+      expect(expressedUrgencyIndicatesUrgent("The lockbox doesn't work and the showing is today")).toBe(true);
+      expect(expressedUrgencyIndicatesUrgent("Not sure who to call, I need help ASAP")).toBe(true);
+      expect(expressedUrgencyIndicatesUrgent("No I need help today")).toBe(true);
+    });
+    it("buyers/sellers with a negatively phrased reason still read urgent", () => {
+      expect(buyerSellerWordsIndicateUrgent("Our offer fell through and we didn't get the house, need to be out by Friday")).toBe(true);
+      expect(buyerSellerWordsIndicateUrgent("Lease isn't renewing, need something in 3 weeks")).toBe(true);
+      expect(buyerSellerWordsIndicateUrgent("We've got to be out by Friday")).toBe(true);
+      expect(buyerSellerWordsIndicateUrgent("Not happy renting anymore. within 30 days")).toBe(true);
+    });
+    it("a correction after 'but' overrides an earlier 'no rush'", () => {
+      expect(buyerSellerWordsIndicateUrgent("No rush on the search, but we need to be out by Friday")).toBe(true);
+      // ...and the reverse: ending on non-urgency still wins.
+      expect(buyerSellerWordsIndicateUrgent("We could do Friday, but honestly no rush")).toBe(false);
+      expect(expressedUrgencyIndicatesUrgent("Not urgent, though I'd like a call back")).toBe(false);
+    });
+    it("a negation in the SAME clause still cancels", () => {
+      expect(expressedUrgencyIndicatesUrgent("the inspection isn't tomorrow")).toBe(false);
+      expect(buyerSellerWordsIndicateUrgent("not so urgent")).toBe(false);
+      expect(buyerSellerWordsIndicateUrgent("we don't need to move by Friday")).toBe(false);
+      expect(buyerSellerWordsIndicateUrgent("I got the keys today")).toBe(false);
     });
   });
 });

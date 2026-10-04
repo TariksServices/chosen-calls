@@ -134,8 +134,16 @@ function buildLeadFollowUpAction(
   seller: ReturnType<typeof extractSellerAnswers>,
   existingClient: ReturnType<typeof extractExistingClientAnswers>,
   vendor: ReturnType<typeof extractVendorAnswers>,
-  shared: ReturnType<typeof extractSharedAnswers>
+  shared: ReturnType<typeof extractSharedAnswers>,
+  // Review pass 20 #1: shared.summary is the MODEL-WRITTEN caller_summary
+  // — summary content, so it follows the business's store_summaries flag
+  // exactly like calls.summary does. With summaries off it never reaches
+  // leads.follow_up_action or the frozen notification body; the
+  // caller's own structured answers (buyer reason, existing-client
+  // urgency, vendor company) are not summaries and are unaffected.
+  storeSummaries: boolean
 ): string | null {
+  const summary = storeSummaries ? shared.summary : null;
   switch (category) {
     case "buyer":
       return buyer.reasonForCalling;
@@ -149,10 +157,10 @@ function buildLeadFollowUpAction(
       // column rather than dropped, since it's the one piece of §9.1's
       // vendor-specific extraction leads has anywhere to put.
       return vendor.company !== null
-        ? `Company: ${vendor.company}${shared.summary !== null ? ` — ${shared.summary}` : ""}`
-        : shared.summary;
+        ? `Company: ${vendor.company}${summary !== null ? ` — ${summary}` : ""}`
+        : summary;
     case "unclear":
-      return shared.summary;
+      return summary;
     default:
       return null;
   }
@@ -530,7 +538,11 @@ export async function processPostCallTranscription(
   // the caller's OWN captured answers — never the model's summary.
   const buyerSellerOwnWords =
     category === "buyer"
-      ? [buyer.reasonForCalling, buyer.timeline].filter((v): v is string => v !== null).join(" ") || null
+      ? // Review pass 20 #3: two separate answers, joined as two
+        // sentences — with a bare space, a "not" ending the reason fell
+        // inside the timeline's negation lookback ("Not happy renting
+        // anymore within 30 days" read as not-urgent).
+        [buyer.reasonForCalling, buyer.timeline].filter((v): v is string => v !== null).join(". ") || null
       : category === "seller"
         ? seller.reasonOrTimeline
         : null;
@@ -617,7 +629,7 @@ export async function processPostCallTranscription(
       follow_up_action:
         leadType === "no_response"
           ? "No response from caller — the call connected but the caller never spoke and no information was collected."
-          : buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared),
+          : buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared, business.store_summaries),
       // Buyer property requirements (2026-08-29, the open-house caller gap) —
       // beds/baths/type/must-haves in the caller's own words.
       property_requirements:
@@ -701,7 +713,7 @@ export async function processPostCallTranscription(
         sellerPropertyAddress: category === "seller" ? seller.propertyAddress : null,
         sellerListingStatus: category === "seller" ? (leadInsert?.listing_status ?? null) : null,
         sellerReasonOrTimeline: category === "seller" ? seller.reasonOrTimeline : null,
-        reasonForCalling: buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared),
+        reasonForCalling: buildLeadFollowUpAction(category, buyer, seller, existingClient, vendor, shared, business.store_summaries),
         callerNotes: shared.notes,
         // Same source as leadInsert's booked_consultation_at — the
         // composer formats it and adjusts the Next recommendation.

@@ -46,6 +46,7 @@ function makeMockSupabase(
   const alerts: Record<string, unknown>[] = [];
   // sms_opt_outs rows the sender records on a Twilio 21610 (pass 19, #14).
   const optOutWrites: Record<string, unknown>[] = [];
+  const claimedIds = new Set<string>();
   const supabase = {
     rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
       rpcCalls.push({ fn, args });
@@ -54,9 +55,17 @@ function makeMockSupabase(
         return { data: a ? [a] : [], error: null };
       }
       if (fn === "claim_pending_notifications") {
-        // Mirrors the real per-channel type filter.
+        // Mirrors the real per-channel type filter, and the real lease
+        // exclusion: a row this mock already handed out is still under
+        // its 300s claim, so a later claim in the same run skips it
+        // (review pass 20 #4 claims further batches past held rows).
         const types = args.p_types as string[];
-        return { data: claimRows.filter((r) => types.includes(r.type)), error: null };
+        const batch = claimRows
+          .filter((r) => types.includes(r.type) && !claimedIds.has(r.notification_id))
+          .sort((a, b) => a.created_at.localeCompare(b.created_at))
+          .slice(0, typeof args.p_batch_size === "number" ? args.p_batch_size : Infinity);
+        for (const r of batch) claimedIds.add(r.notification_id);
+        return { data: batch, error: null };
       }
       if (fn === "renew_notification_claim") {
         // Real shape (20260814110000): empty set = claim lost; otherwise
@@ -838,6 +847,48 @@ describe("final-attempt long park", () => {
       });
       expect(result).toMatchObject({ leftPending: 1, deferredUnapproved: 1 });
       expect(sms.calls).toEqual([]);
+    });
+
+    // Review pass 20 #4: a full batch of an unapproved business's OLDER
+    // rows used to be claimed and released on every run, so another
+    // business's newer row was never claimed at all.
+    it("an unapproved business's older rows do not starve another business's newer row", async () => {
+      const UNAPPROVED = "dddddddd-0000-0000-0000-00000000000d";
+      const APPROVED = "51bc7979-0000-0000-0000-000000000005";
+      const old = (i: number) => new Date(Date.UTC(2026, 9, 1, 12, 0, i)).toISOString();
+      const blocked = Array.from({ length: 10 }, (_, i) =>
+        makeRow({
+          notification_id: `aaaaaaaa-0000-0000-0000-0000000001${String(i).padStart(2, "0")}`,
+          business_id: UNAPPROVED,
+          recipient: "+15555550111",
+          created_at: old(i),
+        })
+      );
+      const fresh = makeRow({
+        notification_id: "aaaaaaaa-0000-0000-0000-000000000999",
+        business_id: APPROVED,
+        recipient: "+15555550122",
+        created_at: new Date(Date.UTC(2026, 9, 1, 13, 0, 0)).toISOString(),
+      });
+      const { supabase, updates } = makeMockSupabase([...blocked, fresh], { renewedRecipient: undefined });
+      const sms = okSms();
+      const result = await drainPendingNotifications({
+        supabase,
+        providers: { sms, email: null },
+        claimant: CLAIMANT,
+        log: noopLog,
+        batchSize: 10,
+        approvedRecipientsForBusiness: async (id) => (id === APPROVED ? { sms: "+15555550122", email: null } : null),
+      });
+      expect(sms.calls.map((c: { to: string }) => c.to)).toEqual(["+15555550122"]);
+      expect(result).toMatchObject({ sent: 1, deferredUnapproved: 10, leftPending: 10 });
+      // Every held row is released at the end (claim cleared, schedule untouched).
+      const blockedIds = new Set(blocked.map((r) => r.notification_id));
+      const releases = updates.filter(
+        (u) => blockedIds.has(String(u.filters.notification_id)) && u.values.claimed_at === null && u.values.claimed_by === null
+      );
+      expect(releases).toHaveLength(10);
+      for (const r of releases) expect(r.values).not.toHaveProperty("next_attempt_at");
     });
   });
 });
