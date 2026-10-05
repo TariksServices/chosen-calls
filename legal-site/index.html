@@ -26,13 +26,16 @@
   .hero p.lede { font-size: 1.15rem; color: #2e2820; max-width: 38rem; }
   .hero p.small { color: #6f6455; font-size: 0.95rem; }
   section.quote { padding: 3rem 0 0.5rem; }
-  section.quote figure { margin: 0; max-width: 38rem; }
-  section.quote blockquote { margin: 0; position: relative; padding-left: 2.6rem; font-size: 1.6rem; line-height: 1.35; font-style: italic; color: #5e3719; }
-  section.quote blockquote::before { content: "\201C"; position: absolute; left: 0; top: -0.55rem; font-size: 4rem; line-height: 1; font-style: normal; color: #c9a77f; }
-  section.quote blockquote p { margin: 0; }
-  section.quote figcaption { margin-top: 0.85rem; padding-left: 2.6rem; color: #6f6455; font-size: 0.95rem; }
-  section.quote figcaption strong { color: #2e2820; font-weight: bold; }
-  @media (max-width: 480px) { section.quote blockquote { font-size: 1.35rem; padding-left: 2.1rem; } section.quote figcaption { padding-left: 2.1rem; } section.quote blockquote::before { font-size: 3.3rem; } }
+  section.quote .eyebrow { margin: 0 0 0.75rem; font-size: 0.8rem; letter-spacing: 0.08em; text-transform: uppercase; color: #6f6455; }
+  .review { margin: 0; max-width: 34rem; background: #fffdf8; border: 1px solid #e6dccb; border-radius: 10px; padding: 1.5rem 1.75rem 1.35rem; box-shadow: 0 1px 2px rgba(94, 55, 25, 0.06), 0 6px 18px rgba(94, 55, 25, 0.06); }
+  .review blockquote { margin: 0; font-size: 1.45rem; line-height: 1.4; font-style: italic; color: #5e3719; }
+  .review blockquote p { margin: 0; }
+  .review figcaption { display: flex; align-items: center; gap: 0.75rem; margin-top: 1.1rem; padding-top: 1rem; border-top: 1px solid #efe6d6; }
+  .review .avatar { flex: none; width: 2.5rem; height: 2.5rem; border-radius: 999px; background: #7a4a24; color: #fff; display: grid; place-items: center; font-size: 0.95rem; font-weight: bold; letter-spacing: 0.03em; }
+  .review .who { font-size: 0.98rem; color: #6f6455; line-height: 1.4; }
+  .review .who strong { color: #2e2820; }
+  .review .nowrap { white-space: nowrap; }
+  @media (max-width: 480px) { .review { padding: 1.25rem 1.2rem 1.1rem; } .review blockquote { font-size: 1.25rem; } }
   section.why { padding: 2.5rem 0 0; }
   section.why h2 { font-size: 1.4rem; color: #5e3719; margin-top: 0; }
   .stats { display: grid; gap: 1.5rem; grid-template-columns: 1fr; margin-top: 1.5rem; }
@@ -134,9 +137,13 @@
        her permission (confirmed by Tarik, 2026-10-05). -->
   <section class="quote">
     <div class="wrap">
-      <figure>
-        <blockquote><p>I feel like I have my own secretary! 😃</p></blockquote>
-        <figcaption><strong>Sabrina McKinney</strong> · Keller Williams</figcaption>
+      <p class="eyebrow">What clients say</p>
+      <figure class="review">
+        <blockquote><p>“I feel like I have my own secretary! 😃”</p></blockquote>
+        <figcaption>
+          <span class="avatar" aria-hidden="true">SM</span>
+          <span class="who">— <strong>Sabrina McKinney</strong>, <span class="nowrap">Keller Williams</span></span>
+        </figcaption>
       </figure>
     </div>
   </section>
