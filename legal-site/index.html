@@ -25,6 +25,14 @@
   .hero h1 { font-size: 2.1rem; line-height: 1.25; margin: 0 0 1rem; color: #5e3719; }
   .hero p.lede { font-size: 1.15rem; color: #2e2820; max-width: 38rem; }
   .hero p.small { color: #6f6455; font-size: 0.95rem; }
+  section.quote { padding: 3rem 0 0.5rem; }
+  section.quote figure { margin: 0; max-width: 38rem; }
+  section.quote blockquote { margin: 0; position: relative; padding-left: 2.6rem; font-size: 1.6rem; line-height: 1.35; font-style: italic; color: #5e3719; }
+  section.quote blockquote::before { content: "\201C"; position: absolute; left: 0; top: -0.55rem; font-size: 4rem; line-height: 1; font-style: normal; color: #c9a77f; }
+  section.quote blockquote p { margin: 0; }
+  section.quote figcaption { margin-top: 0.85rem; padding-left: 2.6rem; color: #6f6455; font-size: 0.95rem; }
+  section.quote figcaption strong { color: #2e2820; font-weight: bold; }
+  @media (max-width: 480px) { section.quote blockquote { font-size: 1.35rem; padding-left: 2.1rem; } section.quote figcaption { padding-left: 2.1rem; } section.quote blockquote::before { font-size: 3.3rem; } }
   section.why { padding: 2.5rem 0 0; }
   section.why h2 { font-size: 1.4rem; color: #5e3719; margin-top: 0; }
   .stats { display: grid; gap: 1.5rem; grid-template-columns: 1fr; margin-top: 1.5rem; }
@@ -119,6 +127,17 @@
           they want, how urgent it is, and the number to call back.</p>
         </div>
       </div>
+    </div>
+  </section>
+
+  <!-- Client testimonial: quoted verbatim, name and brokerage used with
+       her permission (confirmed by Tarik, 2026-10-05). -->
+  <section class="quote">
+    <div class="wrap">
+      <figure>
+        <blockquote><p>I feel like I have my own secretary! 😃</p></blockquote>
+        <figcaption><strong>Sabrina McKinney</strong> · Keller Williams</figcaption>
+      </figure>
     </div>
   </section>
 
