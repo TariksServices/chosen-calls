@@ -459,27 +459,75 @@ function repoSpokenPrompt(promptFile: string): string | null {
   return cachedRepoPrompts.get(promptFile) ?? null;
 }
 
-export async function getCachedLiveAgentConsistency(params: {
+// Stale-while-revalidate (2026-10-09, Render "HTTP health check failed
+// (timed out after 5 seconds)"): once the 10-minute TTL expired, the
+// NEXT caller — usually Render's health probe — awaited the full
+// ElevenLabs refresh (per-fetch timeout 15s). One slow ElevenLabs moment
+// was enough to blow Render's 5s health-check budget, and repeated
+// failures make Render restart the instance mid-call. Now an expired
+// cache is still answered immediately while ONE background refresh
+// runs. Staleness is bounded: past LIVE_AGENT_MAX_STALE_MS (or with no
+// verdict at all, e.g. right after a restart) gating callers await a
+// fresh check exactly as before, so a dead ElevenLabs API can never
+// leave an old "ok" in force indefinitely.
+export const LIVE_AGENT_MAX_STALE_MS = 30 * 60_000;
+
+function startLiveAgentRefresh(params: {
   supabase: SupabaseClient<Database>;
   apiKey: string | null;
   fetchImpl?: typeof fetch;
 }): Promise<LiveAgentConsistencyResult> {
-  const now = Date.now();
-  if (liveAgentCache !== null && now - liveAgentCache.at < LIVE_AGENT_CACHE_TTL_MS) {
-    return liveAgentCache.result;
-  }
-  if (liveAgentInFlight !== null) {
-    return liveAgentInFlight;
-  }
+  if (liveAgentInFlight !== null) return liveAgentInFlight;
+  const startedAt = Date.now();
   liveAgentInFlight = checkLiveAgentConsistency(params)
     .then((result) => {
-      liveAgentCache = { at: now, result };
+      liveAgentCache = { at: startedAt, result };
       return result;
     })
     .finally(() => {
       liveAgentInFlight = null;
     });
   return liveAgentInFlight;
+}
+
+function refreshInBackground(params: Parameters<typeof startLiveAgentRefresh>[0]): void {
+  startLiveAgentRefresh(params).catch((err) => {
+    // The previous verdict stays in place (bounded by MAX_STALE); say why.
+    console.warn(
+      `[liveAgentConsistency] background refresh failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  });
+}
+
+export async function getCachedLiveAgentConsistency(params: {
+  supabase: SupabaseClient<Database>;
+  apiKey: string | null;
+  fetchImpl?: typeof fetch;
+}): Promise<LiveAgentConsistencyResult> {
+  if (liveAgentCache !== null) {
+    const age = Date.now() - liveAgentCache.at;
+    if (age < LIVE_AGENT_CACHE_TTL_MS) return liveAgentCache.result;
+    if (age < LIVE_AGENT_MAX_STALE_MS) {
+      refreshInBackground(params);
+      return liveAgentCache.result;
+    }
+  }
+  return startLiveAgentRefresh(params);
+}
+
+// Never awaits — for /health, which must answer inside Render's 5s
+// budget no matter what ElevenLabs is doing. Returns the last verdict
+// (any age; an expired one starts a background refresh) or null when no
+// check has completed yet in this process (one is started).
+export function peekLiveAgentConsistency(params: {
+  supabase: SupabaseClient<Database>;
+  apiKey: string | null;
+  fetchImpl?: typeof fetch;
+}): { result: LiveAgentConsistencyResult; ageMs: number } | null {
+  if (liveAgentCache === null || Date.now() - liveAgentCache.at >= LIVE_AGENT_CACHE_TTL_MS) {
+    refreshInBackground(params);
+  }
+  return liveAgentCache === null ? null : { result: liveAgentCache.result, ageMs: Date.now() - liveAgentCache.at };
 }
 
 // Exported (2026-09-09) for the daily drift-check cron
