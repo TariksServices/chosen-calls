@@ -189,27 +189,38 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { supabase } = require("../lib/supabase");
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { getCachedLiveAgentConsistency, liveAgentStateBlocks } = require("../lib/liveAgentConsistency");
-        const liveAgent = await getCachedLiveAgentConsistency({
+        const { peekLiveAgentConsistency, liveAgentStateBlocks, LIVE_AGENT_MAX_STALE_MS } = require("../lib/liveAgentConsistency");
+        // Never awaits ElevenLabs (2026-10-09): the last verdict, refreshed
+        // in the background — see peekLiveAgentConsistency.
+        const peeked = peekLiveAgentConsistency({
           supabase,
           apiKey: process.env.ELEVENLABS_API_KEY ?? null,
         });
-        body.live_agent = liveAgent.status === "ok" ? "consistent" : liveAgent.status;
-        if (liveAgent.status !== "ok" && detailedErrorsAllowed) {
-          body.live_agent_detail = liveAgent.status === "mismatch" ? liveAgent.problems : liveAgent.message;
-        }
-        // 2026-09-15 (outage): this used to be a 503. Render treats a
-        // failing health check as a dead instance and stops routing to
-        // it — so a proven agent drift took down EVERY route, including
-        // the Google Voice front door (which the drift gate deliberately
-        // exempts), for as long as the drift lasted. The instance is
-        // alive and the request-level gate in src/index.ts already
-        // refuses the calls that must be refused; /health now reports
-        // the drift loudly in the body and stays 200. Config and
-        // database failures still 503 above (nothing can serve then).
-        if (readinessGateRequired && liveAgentStateBlocks(liveAgent)) {
-          body.status = "degraded";
-          body.live_agent_blocking = true;
+        if (peeked === null) {
+          // First check since this instance started is still running.
+          body.live_agent = "checking";
+        } else {
+          const liveAgent = peeked.result;
+          if (peeked.ageMs >= LIVE_AGENT_MAX_STALE_MS) {
+            body.live_agent_stale_minutes = Math.floor(peeked.ageMs / 60_000);
+          }
+          body.live_agent = liveAgent.status === "ok" ? "consistent" : liveAgent.status;
+          if (liveAgent.status !== "ok" && detailedErrorsAllowed) {
+            body.live_agent_detail = liveAgent.status === "mismatch" ? liveAgent.problems : liveAgent.message;
+          }
+          // 2026-09-15 (outage): this used to be a 503. Render treats a
+          // failing health check as a dead instance and stops routing to
+          // it — so a proven agent drift took down EVERY route, including
+          // the Google Voice front door (which the drift gate deliberately
+          // exempts), for as long as the drift lasted. The instance is
+          // alive and the request-level gate in src/index.ts already
+          // refuses the calls that must be refused; /health now reports
+          // the drift loudly in the body and stays 200. Config and
+          // database failures still 503 above (nothing can serve then).
+          if (readinessGateRequired && liveAgentStateBlocks(liveAgent)) {
+            body.status = "degraded";
+            body.live_agent_blocking = true;
+          }
         }
       } catch (err) {
         body.live_agent = "error";

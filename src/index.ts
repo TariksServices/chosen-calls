@@ -502,6 +502,22 @@ async function main(): Promise<void> {
   const port = parsePort(process.env.PORT);
   const host = "0.0.0.0";
   await server.listen({ port, host });
+
+  // Warm the live-agent verdict right away (2026-10-09) so the first
+  // health probes and webhooks after a deploy don't wait on ElevenLabs.
+  // Fire-and-forget: failures are logged by the check itself and the
+  // gate still awaits a fresh verdict when none exists.
+  if (supabaseState.status === "ok") {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { peekLiveAgentConsistency } = require("./lib/liveAgentConsistency");
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { supabase } = require("./lib/supabase");
+      peekLiveAgentConsistency({ supabase, apiKey: process.env.ELEVENLABS_API_KEY ?? null });
+    } catch (err) {
+      server.log.warn({ err: err instanceof Error ? err.message : String(err) }, "live-agent warm-up could not start");
+    }
+  }
 }
 
 main().catch((err) => {

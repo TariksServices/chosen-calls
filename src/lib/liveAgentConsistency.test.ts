@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./supabase";
 import {
@@ -7,6 +7,8 @@ import {
   significantLines,
   liveAgentStateBlocks,
   getCachedLiveAgentConsistency,
+  peekLiveAgentConsistency,
+  LIVE_AGENT_MAX_STALE_MS,
   resetLiveAgentConsistencyForTests,
   LIVE_AGENT_ERROR_GRACE_MS,
   AGENT_PROMPT_FILES,
@@ -510,6 +512,74 @@ describe("multi-business verdicts and number-to-agent binding (review pass 14)",
     });
     expect(result).toEqual({ status: "ok" });
     expect(deletes).toContain("live_agent_check_error_streak");
+  });
+
+  // 2026-10-09 (Render "health check timed out after 5 seconds"):
+  // stale-while-revalidate — an expired verdict is answered immediately
+  // while ONE background refresh runs; staleness is bounded.
+  describe("background refresh (2026-10-09)", () => {
+    const TTL_PLUS = 10 * 60_000 + 1_000;
+    const okFetch = () =>
+      routedFetch({ "/v1/convai/phone-numbers": { status: 200, body: numbersOk }, [`/agents/${DEMO_ID}`]: { status: 200, body: goodA } });
+    const mismatchFetch = () =>
+      routedFetch({ "/v1/convai/phone-numbers": { status: 200, body: numbersOk }, [`/agents/${DEMO_ID}`]: { status: 200, body: recordingA } });
+    function held(inner: typeof fetch) {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const calls = { n: 0 };
+      const f = (async (...args: Parameters<typeof fetch>) => {
+        calls.n += 1;
+        await gate;
+        return inner(...args);
+      }) as typeof fetch;
+      return { f, release, calls };
+    }
+    const flush = async () => {
+      for (let i = 0; i < 30; i += 1) await new Promise((r) => setImmediate(r));
+    };
+    let clock = 1_800_000_000_000;
+    beforeEach(() => {
+      clock = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => clock);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("an expired verdict is answered immediately while one background refresh runs", async () => {
+      const { supabase } = supabaseWith([rowA]);
+      expect(await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: okFetch() })).toEqual({ status: "ok" });
+      clock += TTL_PLUS;
+      const slow = held(mismatchFetch());
+      const answered = await Promise.race([
+        getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: slow.f }),
+        new Promise((r) => setTimeout(() => r("waited"), 50)),
+      ]);
+      expect(answered).toEqual({ status: "ok" }); // last verdict, not a wait
+      // A second caller during the refresh does not start another one.
+      await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: slow.f });
+      await flush();
+      const fetchesAfterTwoCallers = slow.calls.n;
+      slow.release();
+      await flush();
+      expect(slow.calls.n).toBe(fetchesAfterTwoCallers + 1); // the same refresh finishing its second fetch, no new refresh
+      expect((await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: okFetch() })).status).toBe("mismatch");
+    });
+
+    it("past the staleness limit the gate waits for a fresh verdict", async () => {
+      const { supabase } = supabaseWith([rowA]);
+      await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: okFetch() });
+      clock += LIVE_AGENT_MAX_STALE_MS + 1_000;
+      expect((await getCachedLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: mismatchFetch() })).status).toBe("mismatch");
+    });
+
+    it("peek never waits: null before the first verdict, then the verdict with its age", async () => {
+      const { supabase } = supabaseWith([rowA]);
+      const slow = held(okFetch());
+      expect(peekLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: slow.f })).toBeNull();
+      slow.release();
+      await flush();
+      clock += 5_000;
+      expect(peekLiveAgentConsistency({ supabase, apiKey: "k", fetchImpl: okFetch() })).toEqual({ result: { status: "ok" }, ageMs: 5_000 });
+    });
   });
 
   it("a proven mismatch on one business is NOT masked by another business's fetch failure", async () => {
