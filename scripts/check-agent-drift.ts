@@ -17,6 +17,10 @@
  * credentials, NOTIFICATION_SMS_PROVIDER=twilio with its credentials,
  * and OPERATOR_ALERT_PHONE — the same env group as every other worker.
  *
+ * Also checks the Twilio prepaid balance (src/lib/twilioBalance.ts):
+ * texts below $10; a suspended account cannot be texted about, so the
+ * nonzero exit (Render's failed-run email) is the signal there.
+ *
  * Usage: npm run drift:check   (Render cron: daily 12:30 UTC, render.yaml)
  */
 
@@ -34,6 +38,7 @@ import {
 } from "../src/lib/agentDriftAlert";
 import { getApprovedConfigHmacKey } from "../src/lib/approvedConfigSignature";
 import { checkNotificationBacklog } from "../src/lib/notificationBacklog";
+import { checkTwilioBalance } from "../src/lib/twilioBalance";
 
 const log = {
   info: (obj: Record<string, unknown>, msg: string) => console.log(msg, JSON.stringify(obj)),
@@ -106,7 +111,21 @@ async function main(): Promise<void> {
       // alertable problem — the daily text says so.
       const backlogResult = await checkNotificationBacklog(supabase);
       const backlog = "error" in backlogResult ? backlogResult : { problems: backlogResult.problems };
-      return mergeSignatureCensus(mergeSignatureCensus(mergeSignatureCensus(live, census), exposure), backlog);
+      // Twilio prepaid balance (2026-10-11): a $0 balance suspended the
+      // whole account and took the client's line down unnoticed.
+      const twilioBalance = await checkTwilioBalance({
+        accountSid: process.env.TWILIO_ACCOUNT_SID?.trim() || null,
+        apiKeySid: process.env.TWILIO_API_KEY_SID?.trim() || null,
+        apiKeySecret: process.env.TWILIO_API_KEY_SECRET?.trim() || null,
+      });
+      if (!("error" in twilioBalance) && twilioBalance.balance !== null) {
+        log.info({ balanceUsd: twilioBalance.balance }, "twilio balance read");
+      }
+      const balance = "error" in twilioBalance ? twilioBalance : { problems: twilioBalance.problems };
+      return mergeSignatureCensus(
+        mergeSignatureCensus(mergeSignatureCensus(mergeSignatureCensus(live, census), exposure), backlog),
+        balance
+      );
     },
     store: createSupabaseDriftAlertStore(supabase),
     sms,

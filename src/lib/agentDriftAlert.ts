@@ -94,6 +94,11 @@ function nameProblems(problems: string[], businessNames: ReadonlyMap<string, str
   });
 }
 
+const OPERATIONAL_PROBLEM_PREFIXES = ["Twilio balance", "Twilio account", "notification backlog:"];
+export function isOperationalProblem(problem: string): boolean {
+  return OPERATIONAL_PROBLEM_PREFIXES.some((prefix) => problem.startsWith(prefix));
+}
+
 export function composeDriftAlertSms(args: {
   result: Exclude<LiveAgentConsistencyResult, { status: "ok" }>;
   businessNames: ReadonlyMap<string, string>;
@@ -102,6 +107,16 @@ export function composeDriftAlertSms(args: {
   const { result, businessNames, now } = args;
   const stamp = now.toISOString().replace("T", " ").slice(0, 16) + " UTC";
   const lines: string[] = [];
+  // Operational problems (Twilio balance/suspension, lead-text backlog)
+  // are not agent drift: when they are ALL there is, say so plainly
+  // instead of claiming the ElevenLabs config is wrong (2026-10-11).
+  if (result.status === "mismatch" && result.problems.every(isOperationalProblem)) {
+    lines.push(`Chosen Calls ALERT (${stamp})`);
+    lines.push("Action needed:");
+    for (const problem of result.problems) lines.push(`- ${problem}`);
+    lines.push(SMS_OPT_OUT_LINE);
+    return boundSmsBody(lines.join("\n"));
+  }
   if (result.status === "mismatch") {
     lines.push(`Chosen Calls DRIFT ALERT (${stamp})`);
     lines.push(
