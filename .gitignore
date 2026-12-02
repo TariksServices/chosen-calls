@@ -14,3 +14,7 @@ dashboard/tsconfig.tsbuildinfo
 
 # ElevenLabs support trace pulls (contain caller numbers/transcripts) — send, never commit
 docs/support/otlp/
+
+# Personal records — kept locally, never committed (2026-12-02)
+EXPENSES.md
+docs/WIND-DOWN.md
