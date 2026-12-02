@@ -139,13 +139,13 @@ real phone number.
 | Database migrations | 97 |
 | Code review passes | 20, plus a security assessment |
 | Build period | July 31 – October 11, 2026 |
-| Production calls handled for the live client | 21 |
+| Calls handled on the live client's line | 21 (includes several test calls from the client's colleagues) |
 | Leads captured and delivered | 19 |
 | Lead text delivery rate | 100% |
 
 From the live client, a Keller Williams agent:
 
-> "I feel like I have my own secretary!"
+> "I feel like I have my own secretary! 😃"
 > — Sabrina McKinney, Keller Williams
 
 ---
@@ -154,8 +154,8 @@ From the live client, a Keller Williams agent:
 
 The product worked. The business didn't.
 
-Over two months I pitched agents in person at open houses, past the hundred-door
-mark, plus follow-ups by phone and email. That produced nine serious conversations
+Over two months I pitched agents in person at around 100 open houses, weekend
+after weekend, plus follow-ups by phone and email. That produced nine serious conversations
 and no paying customers.
 
 The problem was real — every agent described the same missed-call pain in the same
