@@ -32,7 +32,13 @@ Chosen Calls answered the line and:
 
 Each client business saw only its own calls, callers, and leads.
 
-<!-- Screenshots: add the operator call list and a call detail page here. -->
+![Call detail — extracted lead fields from a single call](docs/chosen-calls-call-detail.png)
+*A completed call: category, urgency, and lead fields extracted automatically.
+Caller identity redacted.*
+
+![Operator view — call list across two client businesses](docs/chosen-calls-operator-view.png)
+*Operator view across two tenants. Client names anonymized and the caller
+column removed.*
 
 ---
 
@@ -111,7 +117,7 @@ duplicate leads.
 
 ### Drift detection
 
-Nightly cron jobs compare each live ElevenLabs agent and phone-number binding
+A daily cron job compares each live ElevenLabs agent and phone-number binding
 against its approved configuration, and send an SMS alert when anything diverges.
 If the check can't reach a verdict, processing is gated after a grace window rather
 than assumed healthy.
@@ -119,7 +125,7 @@ than assumed healthy.
 ### SMS compliance
 
 A2P 10DLC brand and campaign registration, consent capture with code verification,
-STOP/HELP handling, and configurable recording and retention settings per business.
+STOP opt-out handling, and configurable recording and retention settings per business.
 Unglamorous, and the part that separates a demo from something you can point at a
 real phone number.
 
