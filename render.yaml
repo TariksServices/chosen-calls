@@ -62,7 +62,7 @@ services:
       # ever been deliverable. Lives here, per service, on purpose:
       # visible in the repo and applied by every Blueprint sync.
       - key: OPERATOR_ALERT_PHONE
-        value: "+15555550142"
+        sync: false # personal number: set in the Render dashboard, never committed
       # Public origin of this service — the SMS sender puts
       # PUBLIC_BASE_URL + /webhooks/twilio-sms-status on every Twilio
       # message as its StatusCallback, and this service receives the
@@ -91,7 +91,7 @@ services:
       # ever been deliverable. Lives here, per service, on purpose:
       # visible in the repo and applied by every Blueprint sync.
       - key: OPERATOR_ALERT_PHONE
-        value: "+15555550142"
+        sync: false # personal number: set in the Render dashboard, never committed
       # Same value as the web service: this cron is what actually posts
       # the SMS, so it is the one that must request the delivery receipt.
       - key: PUBLIC_BASE_URL
@@ -117,7 +117,7 @@ services:
       # ever been deliverable. Lives here, per service, on purpose:
       # visible in the repo and applied by every Blueprint sync.
       - key: OPERATOR_ALERT_PHONE
-        value: "+15555550142"
+        sync: false # personal number: set in the Render dashboard, never committed
 
   # Drains the pending recording-deletion queue (retention/storage-
   # preference purges enqueue; this actually deletes from Supabase
@@ -139,7 +139,7 @@ services:
       # ever been deliverable. Lives here, per service, on purpose:
       # visible in the repo and applied by every Blueprint sync.
       - key: OPERATOR_ALERT_PHONE
-        value: "+15555550142"
+        sync: false # personal number: set in the Render dashboard, never committed
 
   # Daily live-agent drift check with operator SMS alert (approved
   # 2026-09-08 after the dashboard-Publish drift incident). Runs the same
@@ -163,4 +163,4 @@ services:
       # ever been deliverable. Lives here, per service, on purpose:
       # visible in the repo and applied by every Blueprint sync.
       - key: OPERATOR_ALERT_PHONE
-        value: "+15555550142"
+        sync: false # personal number: set in the Render dashboard, never committed
