@@ -118,7 +118,7 @@ duplicate leads.
 ### Drift detection
 
 A daily cron job compares each live ElevenLabs agent and phone-number binding
-against its approved configuration, and send an SMS alert when anything diverges.
+against its approved configuration, and sends an SMS alert when anything diverges.
 If the check can't reach a verdict, processing is gated after a grace window rather
 than assumed healthy.
 
