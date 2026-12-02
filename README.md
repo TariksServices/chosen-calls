@@ -1,4 +1,8 @@
-# Checkmate AI Receptionist
+# Chosen Calls
+
+> **Chosen Calls** was the product name; "Checkmate AI Receptionist" was the
+> working title in this codebase (it shows up in file names and older notes).
+> The service ran from 2026 until it was shut down in December 2026.
 
 AI phone-answering backend for **Checkmate Group**, a real estate team. The
 system answers incoming calls, classifies callers, collects lead
