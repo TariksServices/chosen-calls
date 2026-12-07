@@ -57,7 +57,8 @@ const ELEVENLABS_API_BASE = "https://api.elevenlabs.io";
 // business (a mismatch, never a silent skip).
 export const AGENT_PROMPT_FILES: Record<string, string> = {
   agent_3301kzecrhn3ea4rvtc06p89z10m: join(__dirname, "..", "..", "agent", "checkmate-group", "system-prompt.md"),
-  agent_client_redacted: join(__dirname, "..", "..", "agent", "sabrina", "system-prompt.md"),
+  // The live client's agent entry is omitted from this public archive:
+  // its prompt file (agent/sabrina/) is kept private.
 };
 
 // Same extraction the paste flow performs: the region between the exact
