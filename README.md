@@ -185,4 +185,8 @@ public as a record of the work.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Copyright © 2026 Tarik Cil. All rights reserved. This code is public for viewing
+only; it may not be copied, reused, or deployed without written permission.
+See [LICENSE](LICENSE).
+
+The live client's agent configuration and onboarding notes are kept private.
